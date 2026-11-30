@@ -427,13 +427,13 @@ The current benchmark evaluates 500,000 BGL log lines containing 206,847 labeled
 
 | Mode    | Engine                | Precision | Recall |    F1 | Approx. throughput |
 | ------- | --------------------- | --------: | -----: | ----: | -----------------: |
-| `fast`  | Statistical           |     0.901 |  1.000 | 0.948 |     ~6,700 lines/s |
-| `turbo` | Optimized statistical |     0.901 |  1.000 | 0.948 |     ~7,300 lines/s |
-| `deep`  | Semantic embeddings   |     0.917 |  1.000 | 0.957 |     ~3,400 lines/s |
+| `fast`  | Statistical           |     0.898 |  1.000 | 0.946 |     ~6,700 lines/s |
+| `turbo` | Optimized statistical |    0.901¹ | 1.000¹ | 0.948¹ |     ~7,300 lines/s |
+| `deep`  | Semantic embeddings   |    0.917¹ | 1.000¹ | 0.957¹ |     ~3,400 lines/s |
 
 These figures are benchmark results on the specified dataset and configuration; they should not be interpreted as universal performance guarantees.
 
-> **Status (2026-11-25):** the 500k figures above were measured on the 2026-07-11 build and are being re-verified on v0.13.x. Two later changes affect this run: the parameter-anomaly detector (whose false positives on BGL are now fixed — see below) and the detection caps added in October, which only apply to large files. See [docs/BENCHMARK.md](docs/BENCHMARK.md) for details.
+`fast` re-measured on 2026-11-30 (best threshold of a sweep, 0.572). ¹ `turbo` and `deep` figures are from the 2026-07-11 build and have not been re-measured yet. Throughput is from the July measurement machine. Figures use BGL as LogLens parses it (date-only timestamps); see [docs/BENCHMARK.md](docs/BENCHMARK.md) for the full history, including a regression found and fixed in November.
 
 **Reproduce it yourself** (don't take our word for it):
 
@@ -441,7 +441,7 @@ These figures are benchmark results on the specified dataset and configuration; 
 loglens benchmark path/to/BGL.log --format bgl --supervised
 ```
 
-On the bundled 2,000-line sample (`benchmarks/BGL_2k.log`), the unsupervised path reaches **1.000 recall** with no training (precision 0.329, F1 0.496), and the supervised head scores **F1 0.941 ± 0.038** in 5-fold cross-validation (`loglens train benchmarks/BGL_2k.log --format bgl`) - see [BENCHMARKS.md](docs/BENCHMARKS.md) for the full measured baseline (accuracy, throughput, memory).
+On the bundled 2,000-line sample (`benchmarks/BGL_2k.log`), the unsupervised path reaches **1.000 recall** with no training (precision 0.360, F1 0.530), and the supervised head scores **F1 0.941 ± 0.038** in 5-fold cross-validation (`loglens train benchmarks/BGL_2k.log --format bgl`) - see [BENCHMARKS.md](docs/BENCHMARKS.md) for the full measured baseline (accuracy, throughput, memory).
 
 The complete methodology and reproduction instructions are available in [BENCHMARKS.md](docs/BENCHMARKS.md).
 

@@ -6,16 +6,18 @@ reproducible with the commands below. Algorithms in `fast` / `turbo` modes are
 written from scratch (no ML anomaly libraries); `deep` mode adds AI semantic
 embeddings.
 
-> **Status (2026-11-25): re-verification pending.** The 500k BGL figures on
-> this page were measured on the 2026-07-11 build. An independent QA run of the
-> commands below on v0.13.1 measured **F1 0.305** at threshold 0.8339 (recall
-> 0.258), with the best F1 of a threshold sweep at **0.820** (threshold 0.572).
-> Two later changes affect this run: the parameter-anomaly detector added on
-> 2026-09-30 (its false positives on BGL are fixed on `main`; on the 2k sample
-> this restored the July sweep results exactly), and the detection caps added on
-> 2026-10-08 (`LOGLENS_MAX_CLUSTER_GROUPS`, `LOGLENS_MAX_SYNONYM_VOCAB`), which
-> only apply to large files. These figures will be re-measured before the next
-> release; until then treat them as historical.
+> **Status (2026-11-30).** `fast` re-measured on the current code: **F1 0.946**
+> (P 0.898, R 1.000, 0 missed alerts) at the best threshold of a sweep (0.572).
+> `turbo` and `deep` rows below are still the 2026-07-11 figures. History: from
+> 2026-09-30 the `fast` result had fallen to 0.821. Bisecting found the cause in
+> the rate-burst detector (commit `95dfc53`), which judged bursts by line
+> position and flagged 75,613 normal BGL lines; it now measures bursts per
+> minute against each message's own history (see `src/loglens/detection/rate.py`).
+> The July threshold 0.8339 no longer applies because the score scale has
+> shifted since; use the sweep below. All figures use BGL as LogLens parses it,
+> which keeps only the date of each line. With BGL's full timestamps supplied,
+> `fast` scores F1 0.881 (rate detector on or off), which is still being
+> investigated.
 
 ## Headline
 
@@ -28,7 +30,7 @@ embeddings.
 
 | Mode  | Type          | Precision | Recall | F1    | Speed      | FN |
 |-------|---------------|-----------|--------|-------|------------|----|
-| fast  | from-scratch  | 0.901     | 1.000  | 0.948 | 6,691 l/s  | 0  |
+| fast  | from-scratch  | 0.898     | 1.000  | 0.946 | 6,691 l/s* | 0  |
 | turbo | from-scratch  | 0.901     | 1.000  | 0.948 | 7,282 l/s  | 0  |
 | deep  | AI embeddings | **0.917** | 1.000  | **0.957** | 3,351 l/s | 0 |
 
