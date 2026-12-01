@@ -148,6 +148,20 @@ console = Console()
 
 INFO_KEYWORDS = {"error", "fail", "timeout", "refused", "crash", "panic", "oom", "kill"}
 
+
+def _esc(value: object, limit: int | None = None) -> str:
+    """Log-derived text made safe for Rich markup, optionally clipped.
+
+    Log lines are data: a line containing `[/bold]` used to crash `analyze` and
+    `watch` with a MarkupError, and `[red]...` restyled the report. Clipping
+    also keeps Rich's highlighter off huge lines (a 1 MiB token took 36 s).
+    """
+    text = "" if value is None else str(value)
+    if limit is not None and len(text) > limit:
+        text = f"{text[:limit]} …[+{len(text) - limit:,} chars]"
+    return escape_markup(text)
+
+
 # Detectors built to find problems in INFO-level lines: rate bursts (B),
 # parameter outliers (P) and session/sequence anomalies (S). Their findings are
 # kept even without an error keyword.
@@ -1082,11 +1096,11 @@ def _run_parallel(
         for f in fams:
             svc = ", ".join(f.get("services", [])) or "-"
             table.add_row(
-                str(f.get("level", "")),
+                _esc(f.get("level", "")),
                 f"{f.get('count', 0):,}",
                 f"{float(f.get('score', 0.0)):.2f}",
-                svc[:24],
-                str(f.get("sample", ""))[:80],
+                _esc(svc[:24]),
+                _esc(str(f.get("sample", ""))[:80]),
             )
         console.print(table)
     console.print(
@@ -1408,10 +1422,10 @@ def analyze(
                 for a in display:
                     col = _level_color(a.level)
                     head = (
-                        f"[{col}][{a.level}][/{col}] [yellow]{a.service}[/yellow] "
-                        f"[dim](×{a.count:,}, score {a.score:.2f})[/dim]  {a.sample[:100]}"
+                        f"[{col}]\\[{_esc(a.level)}][/{col}] [yellow]{_esc(a.service)}[/yellow] "
+                        f"[dim](×{a.count:,}, score {a.score:.2f})[/dim]  {_esc(a.sample[:100])}"
                     )
-                    why = "; ".join(a.reasons) or "no signals"
+                    why = _esc("; ".join(a.reasons) or "no signals")
                     blocks.append(f"{head}\n   [dim]↳ why: {why}[/dim]")
                 console.print(
                     Panel(
@@ -1732,8 +1746,8 @@ def analyze(
                     "\n".join(
                         f"[bold]{getattr(e, 'anomaly_score', 0.0):.3f}[/bold] "
                         f"[{'red' if getattr(e, 'anomaly_score', 0) >= 0.70 else 'yellow'}]"
-                        f"[{e.level}][/] [cyan]{e.service}[/cyan] {e.message[:70]}\n"
-                        f"        [dim]{'; '.join(getattr(e, 'anomaly_reasons', [])) or 'no signals'}[/dim]"
+                        f"\\[{_esc(e.level)}][/] [cyan]{_esc(e.service)}[/cyan] {_esc(e.message[:70])}\n"
+                        f"        [dim]{_esc('; '.join(getattr(e, 'anomaly_reasons', [])) or 'no signals')}[/dim]"
                         for e in ranked
                     ),
                     title=f"[bold cyan]TOP {len(ranked)} SCORED ENTRIES "
@@ -1873,13 +1887,14 @@ def analyze(
                 _chip, _icol = _IMPACT_STYLE.get(_d.impact, ("❓ Unknown", "dim"))
                 head = (
                     f"[{_icol}]{_chip.split()[0]}[/{_icol}] "
-                    f"[{col}][{g.level}][/{col}] [yellow]{g.service}[/yellow] "
+                    f"[{col}]\\[{_esc(g.level)}][/{col}] [yellow]{_esc(g.service)}[/yellow] "
                     f"[dim](×{g.count:,} · score {g.max_score:.2f} · {_when_str(id(g), g.count)})[/dim]"
-                    f"  {g.sample[:100]}"
+                    f"  {_esc(g.sample[:100])}"
                 )
                 why = "; ".join(getattr(g, "reasons", []) or []) or "no signals"
                 if r is not None and r.note:
                     why = f"{why}; {r.note}"
+                why = _esc(why)
                 badge = (
                     f"   [dim]↳ why: {why}[/dim]  "
                     f"[[{_conf_color(conf)}]confidence: {conf}[/{_conf_color(conf)}]]"
@@ -2473,8 +2488,8 @@ def explain(
 
         chip = ilabel.split()[0]  # the emoji
         title = (
-            f"[{icolor}]{chip}[/{icolor}] [{col}]{rec['level']}[/{col}] · "
-            f"[yellow]{rec['service']}[/yellow] · {escape(rec['message'][:70])}"
+            f"[{icolor}]{chip}[/{icolor}] [{col}]{_esc(rec['level'])}[/{col}] · "
+            f"[yellow]{_esc(rec['service'])}[/yellow] · {escape(rec['message'][:70])}"
         )
         console.print()
         console.print(Panel("\n".join(lines), title=title, title_align="left", border_style=col))
@@ -3201,13 +3216,13 @@ def watch(
 
     def show(a):
         s = style.get(a.level.upper(), "cyan")
-        svc = f" [magenta]{a.service}[/magenta]" if a.service not in ("", "unknown") else ""
+        svc = f" [magenta]{_esc(a.service)}[/magenta]" if a.service not in ("", "unknown") else ""
         console.print(
-            f"[dim]{a.timestamp or '—'}[/dim] [{s}]\\[{a.level}][/{s}]{svc} "
-            f"[bold]{a.score:.2f}[/bold] {a.message}"
+            f"[dim]{_esc(a.timestamp or '—')}[/dim] [{s}]\\[{_esc(a.level)}][/{s}]{svc} "
+            f"[bold]{a.score:.2f}[/bold] {_esc(a.message, 500)}"
         )
         if a.reasons:
-            console.print(f"          [dim]{'; '.join(a.reasons[:3])}[/dim]")
+            console.print(f"          [dim]{_esc('; '.join(a.reasons[:3]))}[/dim]")
 
     async def _watch():
         reader = AsyncCommandReader(cmd)
