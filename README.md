@@ -428,12 +428,12 @@ The current benchmark evaluates 500,000 BGL log lines containing 206,847 labeled
 | Mode    | Engine                | Precision | Recall |    F1 | Approx. throughput |
 | ------- | --------------------- | --------: | -----: | ----: | -----------------: |
 | `fast`  | Statistical           |     0.898 |  1.000 | 0.946 |     ~6,700 lines/s |
-| `turbo` | Optimized statistical |    0.901¹ | 1.000¹ | 0.948¹ |     ~7,300 lines/s |
+| `turbo` | Optimized statistical |     0.898 |  1.000 | 0.946 |     ~7,300 lines/s |
 | `deep`  | Semantic embeddings   |    0.917¹ | 1.000¹ | 0.957¹ |     ~3,400 lines/s |
 
 These figures are benchmark results on the specified dataset and configuration; they should not be interpreted as universal performance guarantees.
 
-`fast` re-measured on 2026-11-30 (best threshold of a sweep, 0.572). ¹ `turbo` and `deep` figures are from the 2026-07-11 build and have not been re-measured yet. Throughput is from the July measurement machine. Figures use BGL as LogLens parses it (date-only timestamps); see [docs/BENCHMARK.md](docs/BENCHMARK.md) for the full history, including a regression found and fixed in November.
+`fast` and `turbo` re-measured on 2026-11-30 (best threshold of a sweep, 0.572). ¹ `deep` figures are from the 2026-07-11 build and have not been re-measured yet. Throughput is from the July measurement machine. Figures use BGL as LogLens parses it (date-only timestamps); see [docs/BENCHMARK.md](docs/BENCHMARK.md) for the full history, including a regression found and fixed in November.
 
 **Reproduce it yourself** (don't take our word for it):
 
@@ -447,7 +447,7 @@ The complete methodology and reproduction instructions are available in [BENCHMA
 
 ### Generalization Test
 
-A separate evaluation uses 500,000 normal lines from the Sandia Thunderbird dataset without retuning the detector.
+A separate evaluation uses 500,000 normal lines from the Sandia Thunderbird dataset without retuning the detector (2026-07-11 build; not yet re-measured).
 
 | Mode   | False-alarm rate | Specificity | Approx. throughput |
 | ------ | ---------------: | ----------: | -----------------: |
