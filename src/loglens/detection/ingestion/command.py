@@ -12,6 +12,51 @@ CmdType = str | Sequence[str]
 
 _EOF = object()
 
+# A line longer than this is cut, with a marker saying how much was dropped.
+# asyncio's own line reader raises on lines over 64 KiB; that killed the reader
+# task while the command kept writing, so the pipe filled and `watch` hung
+# forever on one long line (Stage 1 re-run F-04, a 10 MB line).
+MAX_LINE_BYTES = 1 << 20
+_CHUNK = 1 << 16
+
+
+def _finish_line(buf: bytearray, dropped: int) -> str:
+    line = buf.decode("utf-8", "replace").rstrip("\r\n")
+    if dropped:
+        line += f" …[{dropped:,} bytes truncated]"
+    return line
+
+
+async def iter_capped_lines(
+    stream: asyncio.StreamReader, max_bytes: int = MAX_LINE_BYTES
+) -> AsyncIterator[str]:
+    """Yield decoded lines from ``stream``, each at most ``max_bytes`` long.
+
+    Reads in fixed chunks, so the stream is always drained however long a line
+    is; the overflow of a long line is dropped, not buffered.
+    """
+    buf = bytearray()
+    dropped = 0
+    while True:
+        chunk = await stream.read(_CHUNK)
+        if not chunk:
+            break
+        start = 0
+        while start <= len(chunk):
+            nl = chunk.find(b"\n", start)
+            end = len(chunk) if nl < 0 else nl
+            room = max_bytes - len(buf)
+            take = min(room, end - start) if room > 0 else 0
+            buf += chunk[start : start + take]
+            dropped += (end - start) - take
+            if nl < 0:
+                break
+            yield _finish_line(buf, dropped)
+            buf, dropped = bytearray(), 0
+            start = nl + 1
+    if buf or dropped:
+        yield _finish_line(buf, dropped)
+
 
 class CommandError(RuntimeError):
     def __init__(self, cmd: str, returncode: int | None, stderr_tail: str = ""):
@@ -74,8 +119,7 @@ class AsyncCommandReader:
         async def pump(stream, is_stderr: bool):
             try:
                 if stream is not None:
-                    async for raw in stream:
-                        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                    async for line in iter_capped_lines(stream):
                         if is_stderr:
                             self._stderr_tail.append(line)
                             if len(self._stderr_tail) > 20:

@@ -310,6 +310,10 @@ Really serious lines (CRITICAL, FATAL, EMERGENCY) are shown **immediately**, wit
 - Something feels slow or broken and you want to stare at one clean feed of problems instead of a firehose of noise.
 - You want to keep an eye on a server overnight - leave `watch` running and check the summary in the morning.
 
+A single line longer than 1 MiB (a huge JSON blob, a binary dump) is cut at 1 MiB and
+ends with a marker such as `…[8,951,424 bytes truncated]`; the lines after it are read
+normally.
+
 ### Useful options
 
 | Option | What it means |
