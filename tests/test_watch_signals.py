@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
 
 def _alive(marker: str) -> bool:
@@ -25,13 +25,15 @@ def _alive(marker: str) -> bool:
     return r.returncode == 0
 
 
+@posix_only
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT], ids=["SIGTERM", "SIGINT"])
 def test_watch_prints_summary_and_stops_the_command(sig, tmp_path):
     marker = f"llwatchsig{os.getpid()}x{int(sig)}"
     child = (
         f'"{sys.executable}" -c "import time\n'
         "for i in range(30): print('2024-01-01 00:00:%02d INFO api ok %d' % (i, i), flush=True)\n"
-        "print('2024-01-01 00:01:00 CRITICAL api kernel panic', flush=True)\n"
+        # built at runtime so the text we wait for is not also in the `watching:` header
+        "print('2024-01-01 00:01:00 CRITICAL api kernel ' + 'panic', flush=True)\n"
         f'time.sleep(120)  # {marker}"'
     )
     out_path = tmp_path / "out.txt"
@@ -63,3 +65,16 @@ def test_watch_prints_summary_and_stops_the_command(sig, tmp_path):
     assert "WATCH SUMMARY" in text
     assert "lines analyzed: 31" in text
     assert not left_running, "the watched command was left running"
+
+
+def test_live_detector_idle_releases_the_held_back_line():
+    """The parser holds the newest line until the next one; idle() releases it."""
+    from loglens.application.live import LiveDetector
+
+    det = LiveDetector(window=50)
+    for i in range(20):
+        assert not [a for a in det.feed(f"2024-01-01 00:00:{i:02d} INFO api ok {i}") if a]
+    assert det.feed("2024-01-01 00:01:00 CRITICAL api kernel panic") == []  # held back
+    released = det.idle()
+    assert len(released) == 1 and "kernel panic" in released[0].message
+    assert det.idle() == []  # nothing left to release

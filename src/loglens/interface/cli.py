@@ -168,6 +168,11 @@ def _esc(value: object, limit: int | None = None) -> str:
 # kept even without an error keyword.
 _INFO_DETECTORS = ("B", "P", "S")
 
+# `watch`: after this many seconds without output, analyse the line the parser
+# is holding back (see LiveDetector.idle), so the last line before a silence
+# is reported now rather than when the next line arrives.
+_WATCH_IDLE_S = 0.5
+
 
 def _keep_info_anomaly(entry, flag_at: float = 0.70) -> bool:
     """Whether to show an anomaly, given the INFO false-positive filter.
@@ -3252,8 +3257,23 @@ def watch(
             )
         n = 0
         lines = reader.__aiter__()
+        nxt: asyncio.Future | None = None
         try:
-            async for line in lines:
+            while True:
+                if nxt is None:
+                    nxt = asyncio.ensure_future(lines.__anext__())
+                # Wait without cancelling the read, so a quiet stream can be
+                # handled (det.idle) and the same read resumed.
+                done, _ = await asyncio.wait({nxt}, timeout=_WATCH_IDLE_S)
+                if not done:
+                    for a in det.idle():
+                        show(a)
+                    continue
+                try:
+                    line = nxt.result()
+                except StopAsyncIteration:
+                    break
+                nxt = None
                 n += 1
                 for a in det.feed(line):
                     show(a)
@@ -3268,6 +3288,9 @@ def watch(
             if main is not None and hasattr(main, "uncancel"):  # Python 3.11+
                 main.uncancel()
         finally:
+            if nxt is not None and not nxt.done():
+                nxt.cancel()
+                await asyncio.gather(nxt, return_exceptions=True)
             await lines.aclose()  # stops the watched command
             try:
                 loop.remove_signal_handler(signal.SIGTERM)
