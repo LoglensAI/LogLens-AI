@@ -314,6 +314,10 @@ A single line longer than 1 MiB (a huge JSON blob, a binary dump) is cut at 1 Mi
 ends with a marker such as `…[8,951,424 bytes truncated]`; the lines after it are read
 normally.
 
+Stop it with Ctrl-C, or with SIGTERM (`kill`, `docker stop`, systemd, a CI timeout): either
+way the summary is printed and the watched command (including anything its shell started)
+is stopped too.
+
 ### Useful options
 
 | Option | What it means |

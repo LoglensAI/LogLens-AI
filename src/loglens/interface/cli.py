@@ -3,6 +3,7 @@ import functools
 import json
 import os
 import re
+import signal
 import sys
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -3224,23 +3225,54 @@ def watch(
         if a.reasons:
             console.print(f"          [dim]{_esc('; '.join(a.reasons[:3]))}[/dim]")
 
+    stopped_by: list[str] = []
+
     async def _watch():
+        # SIGTERM (`kill`, docker stop, systemd, CI timeouts) stops the watch the
+        # way Ctrl-C does, so the summary below is still printed. Without this
+        # the default action killed the process mid-stream with no summary.
+        loop = asyncio.get_running_loop()
+        main = asyncio.current_task()
+
+        def _on_sigterm() -> None:
+            stopped_by.append("SIGTERM")
+            if main is not None:
+                main.cancel()
+
+        try:
+            loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+        except (NotImplementedError, RuntimeError, AttributeError):
+            pass  # Windows / non-main thread: no POSIX signal handlers
+
         reader = AsyncCommandReader(cmd)
         if not quiet:
             console.print(
-                f"[bold cyan][LogLens][/bold cyan] watching: [bold]{cmd}[/bold] "
+                f"[bold cyan][LogLens][/bold cyan] watching: [bold]{_esc(cmd)}[/bold] "
                 f"[dim](window={window}, mode={mode}, Ctrl-C to stop)[/dim]"
             )
         n = 0
-        async for line in reader:
-            n += 1
-            for a in det.feed(line):
-                show(a)
-            if not quiet and n % 500 == 0:
-                s = det.summary()
-                console.print(
-                    f"[dim]… {s['entries']:,} lines, {s['anomalies']} anomalies so far[/dim]"
-                )
+        lines = reader.__aiter__()
+        try:
+            async for line in lines:
+                n += 1
+                for a in det.feed(line):
+                    show(a)
+                if not quiet and n % 500 == 0:
+                    s = det.summary()
+                    console.print(
+                        f"[dim]… {s['entries']:,} lines, {s['anomalies']} anomalies so far[/dim]"
+                    )
+        except asyncio.CancelledError:
+            if not stopped_by:
+                raise
+            if main is not None and hasattr(main, "uncancel"):  # Python 3.11+
+                main.uncancel()
+        finally:
+            await lines.aclose()  # stops the watched command
+            try:
+                loop.remove_signal_handler(signal.SIGTERM)
+            except (NotImplementedError, RuntimeError, AttributeError):
+                pass
 
     try:
         asyncio.run(_watch())

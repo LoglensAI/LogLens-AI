@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shlex
+import signal
 import sys
 from collections.abc import AsyncIterator, Sequence
 
@@ -100,11 +102,16 @@ class AsyncCommandReader:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=stderr,
                 )
+            # Own process group, so stopping it also stops what the shell
+            # started (`sh -c "a | b"`), not just the shell itself.
             return await asyncio.create_subprocess_shell(
-                self.cmd, stdout=asyncio.subprocess.PIPE, stderr=stderr
+                self.cmd, stdout=asyncio.subprocess.PIPE, stderr=stderr, start_new_session=True
             )
         return await asyncio.create_subprocess_exec(
-            *self.cmd, stdout=asyncio.subprocess.PIPE, stderr=stderr
+            *self.cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=stderr,
+            start_new_session=sys.platform != "win32",
         )
 
     async def __aiter__(self) -> AsyncIterator[str]:
@@ -152,6 +159,21 @@ class AsyncCommandReader:
         if self.returncode not in (0, None) and not produced_any:
             raise CommandError(self.display, self.returncode, "\n".join(self._stderr_tail[-5:]))
 
+    @staticmethod
+    def _signal(proc: asyncio.subprocess.Process, sig: int) -> bool:
+        """Signal the command's whole process group (it leads its own session)."""
+        try:
+            os.killpg(proc.pid, sig)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            try:
+                proc.send_signal(sig)
+                return True
+            except ProcessLookupError:
+                return False
+
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         if proc.returncode is not None:
             return
@@ -172,17 +194,12 @@ class AsyncCommandReader:
 
             await proc.wait()
             return
-        try:
-            proc.terminate()
-        except ProcessLookupError:
+        if not self._signal(proc, signal.SIGTERM):
             return
         try:
             await asyncio.wait_for(proc.wait(), timeout=self.kill_timeout)
         except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
+            self._signal(proc, signal.SIGKILL)
             try:
                 await proc.wait()
             except Exception as exc:
