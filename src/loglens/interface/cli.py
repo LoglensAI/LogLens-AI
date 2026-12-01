@@ -147,6 +147,29 @@ console = Console()
 
 INFO_KEYWORDS = {"error", "fail", "timeout", "refused", "crash", "panic", "oom", "kill"}
 
+# Detectors built to find problems in INFO-level lines: rate bursts (B),
+# parameter outliers (P) and session/sequence anomalies (S). Their findings are
+# kept even without an error keyword.
+_INFO_DETECTORS = ("B", "P", "S")
+
+
+def _keep_info_anomaly(entry, flag_at: float = 0.70) -> bool:
+    """Whether to show an anomaly, given the INFO false-positive filter.
+
+    Non-INFO anomalies are always kept. An INFO anomaly is kept when its text has
+    an error keyword, or when a specific detector flagged it on its own. The
+    keyword-only filter used to drop every INFO finding of those detectors, e.g.
+    a storm of "reconnecting to database" lines, so `analyze` reported nothing on
+    files where `bench-suite` (which has no such filter) scored 1.000.
+    """
+    if entry.level.upper() != "INFO":
+        return True
+    if any(kw in entry.message.lower() for kw in INFO_KEYWORDS):
+        return True
+    comps = (getattr(entry, "metadata", None) or {}).get("scores") or {}
+    return any(float(comps.get(k, 0.0)) >= flag_at for k in _INFO_DETECTORS)
+
+
 # --- CI/CD helpers: machine-readable output + build gating -------------------- #
 # Severity a --fail-on threshold maps to (fail if any anomaly is this bad or worse).
 _FAIL_ON_RANK = {
@@ -887,7 +910,9 @@ def _run_parallel(
     sup = ""
     if model:
         sup = " [green]+ supervised head[/green] " + (
-            "[dim](bundled default)[/dim]" if used_default else "[dim](your model)[/dim]"
+            "[dim](bundled default; BGL/HPC-format slices only)[/dim]"
+            if used_default
+            else "[dim](your model)[/dim]"
         )
     console.print(
         f"[bold cyan][LogLens][/bold cyan] Mode: [bold magenta]⧉ Parallel "
@@ -1568,8 +1593,16 @@ def analyze(
             try:
                 from importlib.resources import files
 
+                from loglens.application.api import default_head_applies
+
                 cand = files("loglens") / "assets" / "default_model.pkl"
-                if cand.is_file():
+                if not default_head_applies(fmt):
+                    console.print(
+                        "[bold cyan][LogLens][/bold cyan] Model:      [dim]none - the bundled "
+                        f"model is trained on BGL/HPC logs, not {fmt}; using unsupervised "
+                        "detection (`loglens train` builds one for your logs)[/dim]"
+                    )
+                elif cand.is_file():
                     model_path = str(cand)
                     used_default = True
             except Exception as exc:
@@ -1599,7 +1632,7 @@ def analyze(
                 console.print(
                     "[bold cyan][LogLens][/bold cyan] Model:      "
                     "[magenta]bundled default[/magenta] "
-                    "[dim](trained on infra logs; `loglens train` for your own; "
+                    "[dim](trained on BGL/HPC logs; `loglens train` for your own; "
                     "--no-model to disable)[/dim]"
                 )
             else:
@@ -1705,11 +1738,7 @@ def analyze(
         )
 
         # --- severity ranking (suppress INFO false positives) ---
-        filtered_anomalies = [
-            a
-            for a in anomalies
-            if a.level.upper() != "INFO" or any(kw in a.message.lower() for kw in INFO_KEYWORDS)
-        ]
+        filtered_anomalies = [a for a in anomalies if _keep_info_anomaly(a)]
 
         # Sort the *members* (affects which sample/reasons a family shows first).
         if sort_by == "severity":

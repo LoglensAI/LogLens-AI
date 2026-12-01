@@ -138,8 +138,10 @@ There are **two decision layers**, and this is the usual reason two modes report
 different anomaly counts on the same file:
 
 - **fast** and **deep** apply the **bundled supervised model** by default (a
-  RandomForest trained on infra logs) on top of the unsupervised score. It's more
-  conservative and tends to flag fewer, higher-confidence anomalies. Pass
+  RandomForest trained on Loghub BGL) on top of the unsupervised score, but only
+  to logs in the format it was trained on (BGL/HPC). On those it is more
+  conservative and tends to flag fewer, higher-confidence anomalies; on every other
+  format it is skipped and the run is unsupervised (the header says so). Pass
   `--no-model` to skip it and see the raw unsupervised policy, or `--model my.pkl`
   to use your own (`loglens train`).
 - **turbo** is **always unsupervised** - a fast count-based scan that never loads
