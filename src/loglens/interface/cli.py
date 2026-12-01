@@ -2,6 +2,7 @@ import asyncio
 import functools
 import json
 import os
+import re
 import sys
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -518,6 +519,67 @@ def _validate_analyze_options(sort_by: str, output_format: str, fail_on: str) ->
             f"{fail_on!r} is not one of: {', '.join(sorted(_FAIL_ON_RANK))}",
             param_hint="--fail-on",
         )
+
+
+_MODE_CHOICES = ("fast", "deep")  # watch / analyze-multi / bench-suite (turbo is analyze-only)
+_BENCH_MODE_CHOICES = ("fast", "turbo", "deep")
+_SENSITIVITY_CHOICES = ("low", "normal", "high")
+_OUT_CHOICES = ("terminal", "json")
+_IMPACT_CHOICES = ("blocking", "non-blocking", "unknown")
+_LABEL_FORMAT_CHOICES = ("bgl", "jsonl", "labeled")  # benchmark / train
+
+
+def _choice(value: str, choices: tuple[str, ...], flag: str, *, allow_empty: bool = False) -> str:
+    """Return ``value`` normalised to lower case, or fail with a usage error.
+
+    An unknown value used to be accepted silently and quietly replaced by a
+    default (e.g. `watch --mode bogus` ran fast mode and printed "mode=bogus").
+    """
+    v = (value or "").strip().lower()
+    if allow_empty and not v:
+        return v
+    if v not in choices:
+        raise typer.BadParameter(f"{value!r} is not one of: {', '.join(choices)}", param_hint=flag)
+    return v
+
+
+_DURATION_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)?\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|"
+    r"d|days?|w|weeks?)\s*)+$",
+    re.IGNORECASE,
+)
+
+
+def _parse_last(value: str):
+    """`explain --last`: a positive duration such as 24h, 90m, 2d or 1h30m."""
+    from loglens.detection.timeutil import parse_duration
+
+    dur = parse_duration(value) if _DURATION_RE.match(value or "") else None
+    if dur is None or dur.total_seconds() <= 0:
+        raise typer.BadParameter(
+            f"{value!r} is not a positive duration (e.g. 24h, 90m, 2d, 1h30m)", param_hint="--last"
+        )
+    return dur
+
+
+def _parse_bound(value: str, flag: str):
+    """`explain --since/--until`: a date or date-time; '' means not given."""
+    import datetime as _dt
+
+    from loglens.detection.timeutil import parse_ts
+
+    if not (value or "").strip():
+        return None
+    ts = parse_ts(value)
+    if ts is None:
+        try:
+            ts = _dt.datetime.strptime(value.strip(), "%Y-%m-%d")
+        except ValueError:
+            raise typer.BadParameter(
+                f"{value!r} is not a date or time (e.g. '2024-01-01' or '2024-01-01 13:00:00')",
+                param_hint=flag,
+            ) from None
+    return ts
 
 
 def _report_error(msg: str, as_json: bool) -> None:
@@ -1198,6 +1260,10 @@ def analyze(
 ):
     """Analyze a log file for anomalies (fast / turbo / deep, with CI/CD gating)."""
     _validate_analyze_options(sort_by, output_format, fail_on)
+    if provider:
+        from loglens.infrastructure.llm.config import SUPPORTED_PROVIDERS
+
+        _choice(provider, SUPPORTED_PROVIDERS, "--provider")
     _apply_cap_flags(max_cluster_groups, max_synonym_vocab)
     source = source or path or ""
     if not source:
@@ -2027,6 +2093,13 @@ def explain(
     (frequency + timeline), and where (polished stack trace / source location) —
     within a time window (default: the last 24h of the log)."""
     source = _require_source(source or path or "", "explain")
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
+    impact_filter = _choice(impact_filter, _IMPACT_CHOICES, "--impact", allow_empty=True)
+    dur = _parse_last(last)
+    since_dt = _parse_bound(since, "--since")
+    until_dt = _parse_bound(until, "--until")
+    if since_dt and until_dt and since_dt > until_dt:
+        raise typer.BadParameter(f"{since!r} is after --until {until!r}", param_hint="--since")
     import datetime as _dt
 
     from rich.markup import escape
@@ -2039,7 +2112,6 @@ def explain(
         bucketize,
         humanize_delta,
         humanize_span,
-        parse_duration,
         parse_ts,
         sparkline,
     )
@@ -2082,9 +2154,8 @@ def explain(
 
     newest = max((d for _, d in parsed), default=None)
     anchor = _dt.datetime.now() if now else newest
-    win_hi = parse_ts(until) if until else anchor
-    dur = parse_duration(last) or _dt.timedelta(hours=24)
-    win_lo = parse_ts(since) if since else (win_hi - dur if win_hi else None)
+    win_hi = until_dt or anchor
+    win_lo = since_dt or (win_hi - dur if win_hi else None)
 
     if win_lo is not None and win_hi is not None:
         in_window = [(a, d) for a, d in parsed if win_lo <= d <= win_hi]
@@ -2522,6 +2593,7 @@ def benchmark(
     min_f1: float = typer.Option(None, "--min-f1", help="Fail (exit 1) if baseline F1 below this"),
 ):
     """Measure detection accuracy (precision/recall/F1) on a labeled dataset."""
+    fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
     _load()
     console.print(
         f"\n[bold cyan][LogLens][/bold cyan] Benchmarking: [yellow]{dataset}[/yellow] "
@@ -2589,6 +2661,7 @@ def train(
     ),
 ):
     """Train a supervised model on labeled logs, for use with `analyze --model`."""
+    fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
     from loglens.detection.benchmark import cross_validate_supervised, load_labeled, train_and_save
 
     console.print(
@@ -2638,8 +2711,10 @@ def bench(
     out: str = typer.Option(None, "--out", help="Write markdown results to this file"),
 ):
     """Measure processing speed (throughput) across modes on a log file."""
+    mode_list = [_choice(m, _BENCH_MODE_CHOICES, "--modes") for m in modes.split(",") if m.strip()]
+    if not mode_list:
+        raise typer.BadParameter("give at least one mode", param_hint="--modes")
     _load()
-    mode_list = [m.strip() for m in modes.split(",") if m.strip()]
     console.print(
         f"\n[bold cyan][LogLens][/bold cyan] Benchmarking [yellow]{source}[/yellow] — modes: {mode_list}"
     )
@@ -2689,6 +2764,7 @@ def bench_suite(
     as_json: bool = typer.Option(False, "--json", help="Print the full JSON report to stdout"),
 ):
     """Score detection accuracy + throughput over a labeled suite (LogLens Bench)."""
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
     _load()
     _seed_everything(seed)
     # Unconditional: reset the shared console so a prior JSON run can't silence this one.
@@ -2924,6 +3000,7 @@ def bench_routineness(
 
     With ``--download bgl|thunderbird`` it fetches the dataset, evaluates, and removes
     everything afterwards (nothing persists on disk) unless ``--keep`` is given."""
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
     _load()
     import shutil
     import tempfile
@@ -3109,6 +3186,8 @@ def watch(
     ),
 ):
     """Watch a live command's output and flag anomalies in real time."""
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
+    sensitivity = _choice(sensitivity, _SENSITIVITY_CHOICES, "--sensitivity")
     _load()
 
     det = LiveDetector(window=window, mode=mode, sensitivity=sensitivity, threshold=threshold)
@@ -3262,7 +3341,10 @@ def analyze_multi(
         )
         raise typer.Exit(code=1)
 
-    as_json = output_format.lower() == "json"
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
+    sensitivity = _choice(sensitivity, _SENSITIVITY_CHOICES, "--sensitivity")
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
+    as_json = output_format == "json"
     console.quiet = as_json
 
     # Validate the overflow policy early (even though live streaming shedding is
