@@ -2,6 +2,8 @@ import asyncio
 import functools
 import json
 import os
+import re
+import signal
 import sys
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -77,7 +79,6 @@ if TYPE_CHECKING:
     from loglens.detection.speedbench import bench_file, to_markdown
     from loglens.detection.templates import TemplateRegistry
     from loglens.detection.turbo import scan_file as turbo_scan
-    from loglens.detection.worker import run_worker_pool
     from loglens.infrastructure.llm import LLMConfig, LLMError, run_ask, run_rca, save_report
     from loglens.infrastructure.output.html_report import render_html_report
 
@@ -106,7 +107,6 @@ def _load():
     from loglens.detection.speedbench import bench_file, to_markdown  # noqa: F401
     from loglens.detection.templates import TemplateRegistry  # noqa: F401
     from loglens.detection.turbo import scan_file as turbo_scan  # noqa: F401
-    from loglens.detection.worker import run_worker_pool  # noqa: F401
     from loglens.infrastructure.output.html_report import render_html_report  # noqa: F401
 
     try:
@@ -148,6 +148,48 @@ app = typer.Typer(
 console = Console()
 
 INFO_KEYWORDS = {"error", "fail", "timeout", "refused", "crash", "panic", "oom", "kill"}
+
+
+def _esc(value: object, limit: int | None = None) -> str:
+    """Log-derived text made safe for Rich markup, optionally clipped.
+
+    Log lines are data: a line containing `[/bold]` used to crash `analyze` and
+    `watch` with a MarkupError, and `[red]...` restyled the report. Clipping
+    also keeps Rich's highlighter off huge lines (a 1 MiB token took 36 s).
+    """
+    text = "" if value is None else str(value)
+    if limit is not None and len(text) > limit:
+        text = f"{text[:limit]} …[+{len(text) - limit:,} chars]"
+    return escape_markup(text)
+
+
+# Detectors built to find problems in INFO-level lines: rate bursts (B),
+# parameter outliers (P) and session/sequence anomalies (S). Their findings are
+# kept even without an error keyword.
+_INFO_DETECTORS = ("B", "P", "S")
+
+# `watch`: after this many seconds without output, analyse the line the parser
+# is holding back (see LiveDetector.idle), so the last line before a silence
+# is reported now rather than when the next line arrives.
+_WATCH_IDLE_S = 0.5
+
+
+def _keep_info_anomaly(entry, flag_at: float = 0.70) -> bool:
+    """Whether to show an anomaly, given the INFO false-positive filter.
+
+    Non-INFO anomalies are always kept. An INFO anomaly is kept when its text has
+    an error keyword, or when a specific detector flagged it on its own. The
+    keyword-only filter used to drop every INFO finding of those detectors, e.g.
+    a storm of "reconnecting to database" lines, so `analyze` reported nothing on
+    files where `bench-suite` (which has no such filter) scored 1.000.
+    """
+    if entry.level.upper() != "INFO":
+        return True
+    if any(kw in entry.message.lower() for kw in INFO_KEYWORDS):
+        return True
+    comps = (getattr(entry, "metadata", None) or {}).get("scores") or {}
+    return any(float(comps.get(k, 0.0)) >= flag_at for k in _INFO_DETECTORS)
+
 
 # --- CI/CD helpers: machine-readable output + build gating -------------------- #
 # Severity a --fail-on threshold maps to (fail if any anomaly is this bad or worse).
@@ -497,6 +539,67 @@ def _validate_analyze_options(sort_by: str, output_format: str, fail_on: str) ->
             f"{fail_on!r} is not one of: {', '.join(sorted(_FAIL_ON_RANK))}",
             param_hint="--fail-on",
         )
+
+
+_MODE_CHOICES = ("fast", "deep")  # watch / analyze-multi / bench-suite (turbo is analyze-only)
+_BENCH_MODE_CHOICES = ("fast", "turbo", "deep")
+_SENSITIVITY_CHOICES = ("low", "normal", "high")
+_OUT_CHOICES = ("terminal", "json")
+_IMPACT_CHOICES = ("blocking", "non-blocking", "unknown")
+_LABEL_FORMAT_CHOICES = ("bgl", "jsonl", "labeled")  # benchmark / train
+
+
+def _choice(value: str, choices: tuple[str, ...], flag: str, *, allow_empty: bool = False) -> str:
+    """Return ``value`` normalised to lower case, or fail with a usage error.
+
+    An unknown value used to be accepted silently and quietly replaced by a
+    default (e.g. `watch --mode bogus` ran fast mode and printed "mode=bogus").
+    """
+    v = (value or "").strip().lower()
+    if allow_empty and not v:
+        return v
+    if v not in choices:
+        raise typer.BadParameter(f"{value!r} is not one of: {', '.join(choices)}", param_hint=flag)
+    return v
+
+
+_DURATION_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)?\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|"
+    r"d|days?|w|weeks?)\s*)+$",
+    re.IGNORECASE,
+)
+
+
+def _parse_last(value: str):
+    """`explain --last`: a positive duration such as 24h, 90m, 2d or 1h30m."""
+    from loglens.detection.timeutil import parse_duration
+
+    dur = parse_duration(value) if _DURATION_RE.match(value or "") else None
+    if dur is None or dur.total_seconds() <= 0:
+        raise typer.BadParameter(
+            f"{value!r} is not a positive duration (e.g. 24h, 90m, 2d, 1h30m)", param_hint="--last"
+        )
+    return dur
+
+
+def _parse_bound(value: str, flag: str):
+    """`explain --since/--until`: a date or date-time; '' means not given."""
+    import datetime as _dt
+
+    from loglens.detection.timeutil import parse_ts
+
+    if not (value or "").strip():
+        return None
+    ts = parse_ts(value)
+    if ts is None:
+        try:
+            ts = _dt.datetime.strptime(value.strip(), "%Y-%m-%d")
+        except ValueError:
+            raise typer.BadParameter(
+                f"{value!r} is not a date or time (e.g. '2024-01-01' or '2024-01-01 13:00:00')",
+                param_hint=flag,
+            ) from None
+    return ts
 
 
 def _report_error(msg: str, as_json: bool) -> None:
@@ -889,7 +992,9 @@ def _run_parallel(
     sup = ""
     if model:
         sup = " [green]+ supervised head[/green] " + (
-            "[dim](bundled default)[/dim]" if used_default else "[dim](your model)[/dim]"
+            "[dim](bundled default; BGL/HPC-format slices only)[/dim]"
+            if used_default
+            else "[dim](your model)[/dim]"
         )
     console.print(
         f"[bold cyan][LogLens][/bold cyan] Mode: [bold magenta]⧉ Parallel "
@@ -900,6 +1005,12 @@ def _run_parallel(
     def _total_failure(r: dict) -> bool:
         # Every slice crashed (workers killed — usually OOM on a very large file).
         return r.get("faulted_slices", 0) > 0 and r.get("lines_parsed", 0) == 0
+
+    def _oom_like(r: dict) -> bool:
+        # A worker killed mid-run (OOM) shows up as a crash, not as a Python
+        # exception; an exception is a bug or bad input, and halving the
+        # workers won't help, so say what it was instead of guessing OOM.
+        return not r.get("fault_reason", "").startswith("exception")
 
     def _scan(nw: int, progress=None) -> dict:
         return parallel_analyze_file(
@@ -919,7 +1030,7 @@ def _run_parallel(
         nw = pw
         while True:
             result = _scan(nw)
-            if not _total_failure(result) or nw <= 1:
+            if not _total_failure(result) or nw <= 1 or not _oom_like(result):
                 break
             nw = max(1, nw // 2)
         result["elapsed_seconds"] = round(_time.perf_counter() - started, 3)
@@ -947,7 +1058,7 @@ def _run_parallel(
                 _bar.update(_task, completed=done, total=total)
 
             result = _scan(nw, _progress)
-        if not _total_failure(result) or nw <= 1:
+        if not _total_failure(result) or nw <= 1 or not _oom_like(result):
             break
         nw = max(1, nw // 2)
         console.print(
@@ -955,6 +1066,14 @@ def _run_parallel(
             f"retrying with [bold]{nw}[/bold] worker(s)…"
         )
 
+    if _total_failure(result) and not _oom_like(result):
+        console.print(
+            "[bold red][LogLens][/bold red] every slice failed: "
+            f"{_esc(result['fault_reason'])}\n"
+            "Try [bold]--no-auto-scale[/bold] for the exact single-pass run, and please report "
+            "this at https://github.com/LoglensAI/LogLens-AI/issues"
+        )
+        raise typer.Exit(code=1)
     if _total_failure(result):
         console.print(
             "[bold red][LogLens][/bold red] every slice failed even on a single worker — the "
@@ -997,11 +1116,11 @@ def _run_parallel(
         for f in fams:
             svc = ", ".join(f.get("services", [])) or "-"
             table.add_row(
-                str(f.get("level", "")),
+                _esc(f.get("level", "")),
                 f"{f.get('count', 0):,}",
                 f"{float(f.get('score', 0.0)):.2f}",
-                svc[:24],
-                str(f.get("sample", ""))[:80],
+                _esc(svc[:24]),
+                _esc(str(f.get("sample", ""))[:80]),
             )
         console.print(table)
     console.print(
@@ -1175,6 +1294,10 @@ def analyze(
 ):
     """Analyze a log file for anomalies (fast / turbo / deep, with CI/CD gating)."""
     _validate_analyze_options(sort_by, output_format, fail_on)
+    if provider:
+        from loglens.infrastructure.llm.config import SUPPORTED_PROVIDERS
+
+        _choice(provider, SUPPORTED_PROVIDERS, "--provider")
     _apply_cap_flags(max_cluster_groups, max_synonym_vocab)
     source = source or path or ""
     if not source:
@@ -1319,10 +1442,10 @@ def analyze(
                 for a in display:
                     col = _level_color(a.level)
                     head = (
-                        f"[{col}][{a.level}][/{col}] [yellow]{a.service}[/yellow] "
-                        f"[dim](×{a.count:,}, score {a.score:.2f})[/dim]  {a.sample[:100]}"
+                        f"[{col}]\\[{_esc(a.level)}][/{col}] [yellow]{_esc(a.service)}[/yellow] "
+                        f"[dim](×{a.count:,}, score {a.score:.2f})[/dim]  {_esc(a.sample[:100])}"
                     )
-                    why = "; ".join(a.reasons) or "no signals"
+                    why = _esc("; ".join(a.reasons) or "no signals")
                     blocks.append(f"{head}\n   [dim]↳ why: {why}[/dim]")
                 console.print(
                     Panel(
@@ -1570,8 +1693,16 @@ def analyze(
             try:
                 from importlib.resources import files
 
+                from loglens.application.api import default_head_applies
+
                 cand = files("loglens") / "assets" / "default_model.pkl"
-                if cand.is_file():
+                if not default_head_applies(fmt):
+                    console.print(
+                        "[bold cyan][LogLens][/bold cyan] Model:      [dim]none - the bundled "
+                        f"model is trained on BGL/HPC logs, not {fmt}; using unsupervised "
+                        "detection (`loglens train` builds one for your logs)[/dim]"
+                    )
+                elif cand.is_file():
                     model_path = str(cand)
                     used_default = True
             except Exception as exc:
@@ -1601,7 +1732,7 @@ def analyze(
                 console.print(
                     "[bold cyan][LogLens][/bold cyan] Model:      "
                     "[magenta]bundled default[/magenta] "
-                    "[dim](trained on infra logs; `loglens train` for your own; "
+                    "[dim](trained on BGL/HPC logs; `loglens train` for your own; "
                     "--no-model to disable)[/dim]"
                 )
             else:
@@ -1635,8 +1766,8 @@ def analyze(
                     "\n".join(
                         f"[bold]{getattr(e, 'anomaly_score', 0.0):.3f}[/bold] "
                         f"[{'red' if getattr(e, 'anomaly_score', 0) >= 0.70 else 'yellow'}]"
-                        f"[{e.level}][/] [cyan]{e.service}[/cyan] {e.message[:70]}\n"
-                        f"        [dim]{'; '.join(getattr(e, 'anomaly_reasons', [])) or 'no signals'}[/dim]"
+                        f"\\[{_esc(e.level)}][/] [cyan]{_esc(e.service)}[/cyan] {_esc(e.message[:70])}\n"
+                        f"        [dim]{_esc('; '.join(getattr(e, 'anomaly_reasons', [])) or 'no signals')}[/dim]"
                         for e in ranked
                     ),
                     title=f"[bold cyan]TOP {len(ranked)} SCORED ENTRIES "
@@ -1693,31 +1824,11 @@ def analyze(
                 f"[{color}]{lvl:<10}[/{color}] : [bold]{level_counts[lvl]:,}[/bold]"
             )
 
-        # --- worker pool ---
-        progress = LiveProgress(total=len(entries))
-        processed_count = 0
-
-        def process_fn(entry):
-            nonlocal processed_count
-            processed_count += 1
-            if not as_json:
-                progress.update(processed_count)
-
-        if not as_json:
-            progress.start()
-
-        async def entry_stream():
-            for e in entries:
-                yield e
-
-        stats = await run_worker_pool(
-            entry_stream(),
-            process_fn,
-            num_workers=(workers or 4),  # 0 = auto → the classic default
-        )
-
-        if not as_json:
-            progress.stop()
+        # Every entry has been parsed, embedded and scored by this point; this is
+        # only the tally shown to the user. It used to push each entry through a
+        # thread pool just to count it (~100 µs per entry, about a third of an
+        # exact-mode run on 100k lines).
+        stats = {"processed": len(entries), "skipped": 0}
 
         console.print(
             f"\n[bold cyan][LogLens][/bold cyan] Processed: [bold green]{stats['processed']:,}[/bold green]"
@@ -1727,11 +1838,7 @@ def analyze(
         )
 
         # --- severity ranking (suppress INFO false positives) ---
-        filtered_anomalies = [
-            a
-            for a in anomalies
-            if a.level.upper() != "INFO" or any(kw in a.message.lower() for kw in INFO_KEYWORDS)
-        ]
+        filtered_anomalies = [a for a in anomalies if _keep_info_anomaly(a)]
 
         # Sort the *members* (affects which sample/reasons a family shows first).
         if sort_by == "severity":
@@ -1800,13 +1907,14 @@ def analyze(
                 _chip, _icol = _IMPACT_STYLE.get(_d.impact, ("❓ Unknown", "dim"))
                 head = (
                     f"[{_icol}]{_chip.split()[0]}[/{_icol}] "
-                    f"[{col}][{g.level}][/{col}] [yellow]{g.service}[/yellow] "
+                    f"[{col}]\\[{_esc(g.level)}][/{col}] [yellow]{_esc(g.service)}[/yellow] "
                     f"[dim](×{g.count:,} · score {g.max_score:.2f} · {_when_str(id(g), g.count)})[/dim]"
-                    f"  {g.sample[:100]}"
+                    f"  {_esc(g.sample[:100])}"
                 )
                 why = "; ".join(getattr(g, "reasons", []) or []) or "no signals"
                 if r is not None and r.note:
                     why = f"{why}; {r.note}"
+                why = _esc(why)
                 badge = (
                     f"   [dim]↳ why: {why}[/dim]  "
                     f"[[{_conf_color(conf)}]confidence: {conf}[/{_conf_color(conf)}]]"
@@ -2020,6 +2128,13 @@ def explain(
     (frequency + timeline), and where (polished stack trace / source location) —
     within a time window (default: the last 24h of the log)."""
     source = _require_source(source or path or "", "explain")
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
+    impact_filter = _choice(impact_filter, _IMPACT_CHOICES, "--impact", allow_empty=True)
+    dur = _parse_last(last)
+    since_dt = _parse_bound(since, "--since")
+    until_dt = _parse_bound(until, "--until")
+    if since_dt and until_dt and since_dt > until_dt:
+        raise typer.BadParameter(f"{since!r} is after --until {until!r}", param_hint="--since")
     import datetime as _dt
 
     from rich.markup import escape
@@ -2032,7 +2147,6 @@ def explain(
         bucketize,
         humanize_delta,
         humanize_span,
-        parse_duration,
         parse_ts,
         sparkline,
     )
@@ -2075,9 +2189,8 @@ def explain(
 
     newest = max((d for _, d in parsed), default=None)
     anchor = _dt.datetime.now() if now else newest
-    win_hi = parse_ts(until) if until else anchor
-    dur = parse_duration(last) or _dt.timedelta(hours=24)
-    win_lo = parse_ts(since) if since else (win_hi - dur if win_hi else None)
+    win_hi = until_dt or anchor
+    win_lo = since_dt or (win_hi - dur if win_hi else None)
 
     if win_lo is not None and win_hi is not None:
         in_window = [(a, d) for a, d in parsed if win_lo <= d <= win_hi]
@@ -2395,8 +2508,8 @@ def explain(
 
         chip = ilabel.split()[0]  # the emoji
         title = (
-            f"[{icolor}]{chip}[/{icolor}] [{col}]{rec['level']}[/{col}] · "
-            f"[yellow]{rec['service']}[/yellow] · {escape(rec['message'][:70])}"
+            f"[{icolor}]{chip}[/{icolor}] [{col}]{_esc(rec['level'])}[/{col}] · "
+            f"[yellow]{_esc(rec['service'])}[/yellow] · {escape(rec['message'][:70])}"
         )
         console.print()
         console.print(Panel("\n".join(lines), title=title, title_align="left", border_style=col))
@@ -2515,6 +2628,7 @@ def benchmark(
     min_f1: float = typer.Option(None, "--min-f1", help="Fail (exit 1) if baseline F1 below this"),
 ):
     """Measure detection accuracy (precision/recall/F1) on a labeled dataset."""
+    fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
     _load()
     console.print(
         f"\n[bold cyan][LogLens][/bold cyan] Benchmarking: [yellow]{dataset}[/yellow] "
@@ -2582,6 +2696,7 @@ def train(
     ),
 ):
     """Train a supervised model on labeled logs, for use with `analyze --model`."""
+    fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
     from loglens.detection.benchmark import cross_validate_supervised, load_labeled, train_and_save
 
     console.print(
@@ -2631,8 +2746,10 @@ def bench(
     out: str = typer.Option(None, "--out", help="Write markdown results to this file"),
 ):
     """Measure processing speed (throughput) across modes on a log file."""
+    mode_list = [_choice(m, _BENCH_MODE_CHOICES, "--modes") for m in modes.split(",") if m.strip()]
+    if not mode_list:
+        raise typer.BadParameter("give at least one mode", param_hint="--modes")
     _load()
-    mode_list = [m.strip() for m in modes.split(",") if m.strip()]
     console.print(
         f"\n[bold cyan][LogLens][/bold cyan] Benchmarking [yellow]{source}[/yellow] — modes: {mode_list}"
     )
@@ -2682,6 +2799,7 @@ def bench_suite(
     as_json: bool = typer.Option(False, "--json", help="Print the full JSON report to stdout"),
 ):
     """Score detection accuracy + throughput over a labeled suite (LogLens Bench)."""
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
     _load()
     _seed_everything(seed)
     # Unconditional: reset the shared console so a prior JSON run can't silence this one.
@@ -2917,6 +3035,7 @@ def bench_routineness(
 
     With ``--download bgl|thunderbird`` it fetches the dataset, evaluates, and removes
     everything afterwards (nothing persists on disk) unless ``--keep`` is given."""
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
     _load()
     import shutil
     import tempfile
@@ -3102,6 +3221,8 @@ def watch(
     ),
 ):
     """Watch a live command's output and flag anomalies in real time."""
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
+    sensitivity = _choice(sensitivity, _SENSITIVITY_CHOICES, "--sensitivity")
     _load()
 
     det = LiveDetector(window=window, mode=mode, sensitivity=sensitivity, threshold=threshold)
@@ -3115,31 +3236,86 @@ def watch(
 
     def show(a):
         s = style.get(a.level.upper(), "cyan")
-        svc = f" [magenta]{a.service}[/magenta]" if a.service not in ("", "unknown") else ""
+        svc = f" [magenta]{_esc(a.service)}[/magenta]" if a.service not in ("", "unknown") else ""
         console.print(
-            f"[dim]{a.timestamp or '—'}[/dim] [{s}]\\[{a.level}][/{s}]{svc} "
-            f"[bold]{a.score:.2f}[/bold] {a.message}"
+            f"[dim]{_esc(a.timestamp or '—')}[/dim] [{s}]\\[{_esc(a.level)}][/{s}]{svc} "
+            f"[bold]{a.score:.2f}[/bold] {_esc(a.message, 500)}"
         )
         if a.reasons:
-            console.print(f"          [dim]{'; '.join(a.reasons[:3])}[/dim]")
+            console.print(f"          [dim]{_esc('; '.join(a.reasons[:3]))}[/dim]")
+
+    stopped_by: list[str] = []
+    notices: list[str] = []  # `tail -F` rotation/truncation notes, not log lines
 
     async def _watch():
-        reader = AsyncCommandReader(cmd)
+        # SIGTERM (`kill`, docker stop, systemd, CI timeouts) stops the watch the
+        # way Ctrl-C does, so the summary below is still printed. Without this
+        # the default action killed the process mid-stream with no summary.
+        loop = asyncio.get_running_loop()
+        main = asyncio.current_task()
+
+        def _on_sigterm() -> None:
+            stopped_by.append("SIGTERM")
+            if main is not None:
+                main.cancel()
+
+        try:
+            loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+        except (NotImplementedError, RuntimeError, AttributeError):
+            pass  # Windows / non-main thread: no POSIX signal handlers
+
+        def _notice(line: str) -> None:
+            notices.append(line)
+            if not quiet:
+                console.print(f"[dim]  ↻ {_esc(line, 300)}[/dim]")
+
+        reader = AsyncCommandReader(cmd, on_notice=_notice)
         if not quiet:
             console.print(
-                f"[bold cyan][LogLens][/bold cyan] watching: [bold]{cmd}[/bold] "
+                f"[bold cyan][LogLens][/bold cyan] watching: [bold]{_esc(cmd)}[/bold] "
                 f"[dim](window={window}, mode={mode}, Ctrl-C to stop)[/dim]"
             )
         n = 0
-        async for line in reader:
-            n += 1
-            for a in det.feed(line):
-                show(a)
-            if not quiet and n % 500 == 0:
-                s = det.summary()
-                console.print(
-                    f"[dim]… {s['entries']:,} lines, {s['anomalies']} anomalies so far[/dim]"
-                )
+        lines = reader.__aiter__()
+        nxt: asyncio.Future | None = None
+        try:
+            while True:
+                if nxt is None:
+                    nxt = asyncio.ensure_future(lines.__anext__())
+                # Wait without cancelling the read, so a quiet stream can be
+                # handled (det.idle) and the same read resumed.
+                done, _ = await asyncio.wait({nxt}, timeout=_WATCH_IDLE_S)
+                if not done:
+                    for a in det.idle():
+                        show(a)
+                    continue
+                try:
+                    line = nxt.result()
+                except StopAsyncIteration:
+                    break
+                nxt = None
+                n += 1
+                for a in det.feed(line):
+                    show(a)
+                if not quiet and n % 500 == 0:
+                    s = det.summary()
+                    console.print(
+                        f"[dim]… {s['entries']:,} lines, {s['anomalies']} anomalies so far[/dim]"
+                    )
+        except asyncio.CancelledError:
+            if not stopped_by:
+                raise
+            if main is not None and hasattr(main, "uncancel"):  # Python 3.11+
+                main.uncancel()
+        finally:
+            if nxt is not None and not nxt.done():
+                nxt.cancel()
+                await asyncio.gather(nxt, return_exceptions=True)
+            await lines.aclose()  # stops the watched command
+            try:
+                loop.remove_signal_handler(signal.SIGTERM)
+            except (NotImplementedError, RuntimeError, AttributeError):
+                pass
 
     try:
         asyncio.run(_watch())
@@ -3160,7 +3336,12 @@ def watch(
         Panel(
             f"lines analyzed: [bold]{s['entries']:,}[/bold]\n"
             f"anomalies:      [bold]{s['anomalies']}[/bold]  ({lvl})\n"
-            f"incident mode:  {'[bold red]YES[/bold red]' if s['incident'] else 'no'}",
+            f"incident mode:  {'[bold red]YES[/bold red]' if s['incident'] else 'no'}"
+            + (
+                f"\nfile events:    {len(notices)} (rotation/truncation, from tail)"
+                if notices
+                else ""
+            ),
             title="[bold cyan]WATCH SUMMARY[/bold cyan]",
             border_style="cyan",
         )
@@ -3255,7 +3436,10 @@ def analyze_multi(
         )
         raise typer.Exit(code=1)
 
-    as_json = output_format.lower() == "json"
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
+    sensitivity = _choice(sensitivity, _SENSITIVITY_CHOICES, "--sensitivity")
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
+    as_json = output_format == "json"
     console.quiet = as_json
 
     # Validate the overflow policy early (even though live streaming shedding is

@@ -140,6 +140,19 @@ def analyze_entries(
 DEFAULT_HEAD_PROTECT_SCORE = 0.90
 DEFAULT_HEAD_RARE_ERROR_SHARE = 0.10
 
+# The bundled model is a RandomForest trained on Loghub BGL, which parses as the
+# HPC format. Its verdict *replaces* the detector's, so on any other format it
+# is out of its domain: on testlogs/ it dropped 95% of the labelled anomalies
+# (recall 0.047; error bursts, rate bursts, parameter outliers and HDFS
+# sessions all removed) while the detector alone scored 1.000. It is applied
+# only to the formats it was trained on; `--model` (your own head) is not gated.
+DEFAULT_HEAD_FORMATS = frozenset({"HPC"})
+
+
+def default_head_applies(fmt: str | None) -> bool:
+    """Whether the bundled default model is in its domain for this log format."""
+    return (fmt or "").upper() in DEFAULT_HEAD_FORMATS
+
 
 def default_head_protected(entries: list[LogEntry], scores) -> np.ndarray:
     from loglens.domain.severity import get_severity
@@ -160,6 +173,8 @@ def apply_supervised_head(
 
     from loglens.detection.benchmark import SupervisedHead, build_feature_matrix
 
+    if is_default and not default_head_applies(res.format):
+        return res
     head = SupervisedHead.load(model_path)
     det = res.detection
     entries = res.entries

@@ -2,15 +2,63 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import re
 import shlex
+import signal
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 
 logger = logging.getLogger("loglens.ingestion.command")
 
 CmdType = str | Sequence[str]
 
 _EOF = object()
+
+# A line longer than this is cut, with a marker saying how much was dropped.
+# asyncio's own line reader raises on lines over 64 KiB; that killed the reader
+# task while the command kept writing, so the pipe filled and `watch` hung
+# forever on one long line (Stage 1 re-run F-04, a 10 MB line).
+MAX_LINE_BYTES = 1 << 20
+_CHUNK = 1 << 16
+
+
+def _finish_line(buf: bytearray, dropped: int) -> str:
+    line = buf.decode("utf-8", "replace").rstrip("\r\n")
+    if dropped:
+        line += f" …[{dropped:,} bytes truncated]"
+    return line
+
+
+async def iter_capped_lines(
+    stream: asyncio.StreamReader, max_bytes: int = MAX_LINE_BYTES
+) -> AsyncIterator[str]:
+    """Yield decoded lines from ``stream``, each at most ``max_bytes`` long.
+
+    Reads in fixed chunks, so the stream is always drained however long a line
+    is; the overflow of a long line is dropped, not buffered.
+    """
+    buf = bytearray()
+    dropped = 0
+    while True:
+        chunk = await stream.read(_CHUNK)
+        if not chunk:
+            break
+        start = 0
+        while start <= len(chunk):
+            nl = chunk.find(b"\n", start)
+            end = len(chunk) if nl < 0 else nl
+            room = max_bytes - len(buf)
+            take = min(room, end - start) if room > 0 else 0
+            buf += chunk[start : start + take]
+            dropped += (end - start) - take
+            if nl < 0:
+                break
+            yield _finish_line(buf, dropped)
+            buf, dropped = bytearray(), 0
+            start = nl + 1
+    if buf or dropped:
+        yield _finish_line(buf, dropped)
 
 
 class CommandError(RuntimeError):
@@ -24,11 +72,29 @@ class CommandError(RuntimeError):
         super().__init__(msg)
 
 
+# `tail -F` reports rotation, truncation and deletion on stderr ("tail: 'x' has
+# become inaccessible: No such file or directory", "...has appeared; following
+# new file", "x: file truncated"). Those are tail's diagnostics, not log lines:
+# counted as lines they made `watch` totals depend on timing (inotify merges
+# rapid events) and could be flagged as ERRORs (Stage 1 re-run F-07).
+TOOL_NOTICE_RE = re.compile(r"^tail: ")
+
+
 class AsyncCommandReader:
-    def __init__(self, cmd: CmdType, *, include_stderr: bool = True, kill_timeout: float = 3.0):
+    def __init__(
+        self,
+        cmd: CmdType,
+        *,
+        include_stderr: bool = True,
+        kill_timeout: float = 3.0,
+        on_notice: Callable[[str], None] | None = None,
+    ):
+        """``on_notice``: if given, stderr lines from tools such as ``tail -F``
+        (see TOOL_NOTICE_RE) go to it instead of being yielded as log lines."""
         self.cmd = cmd
         self.include_stderr = include_stderr
         self.kill_timeout = kill_timeout
+        self.on_notice = on_notice
         self.returncode: int | None = None
         self._stderr_tail: list[str] = []
 
@@ -55,11 +121,16 @@ class AsyncCommandReader:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=stderr,
                 )
+            # Own process group, so stopping it also stops what the shell
+            # started (`sh -c "a | b"`), not just the shell itself.
             return await asyncio.create_subprocess_shell(
-                self.cmd, stdout=asyncio.subprocess.PIPE, stderr=stderr
+                self.cmd, stdout=asyncio.subprocess.PIPE, stderr=stderr, start_new_session=True
             )
         return await asyncio.create_subprocess_exec(
-            *self.cmd, stdout=asyncio.subprocess.PIPE, stderr=stderr
+            *self.cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=stderr,
+            start_new_session=sys.platform != "win32",
         )
 
     async def __aiter__(self) -> AsyncIterator[str]:
@@ -74,12 +145,14 @@ class AsyncCommandReader:
         async def pump(stream, is_stderr: bool):
             try:
                 if stream is not None:
-                    async for raw in stream:
-                        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                    async for line in iter_capped_lines(stream):
                         if is_stderr:
                             self._stderr_tail.append(line)
                             if len(self._stderr_tail) > 20:
                                 self._stderr_tail.pop(0)
+                            if self.on_notice is not None and TOOL_NOTICE_RE.match(line):
+                                self.on_notice(line)
+                                continue
                         await queue.put(line)
             finally:
                 await queue.put(_EOF)
@@ -108,6 +181,21 @@ class AsyncCommandReader:
         if self.returncode not in (0, None) and not produced_any:
             raise CommandError(self.display, self.returncode, "\n".join(self._stderr_tail[-5:]))
 
+    @staticmethod
+    def _signal(proc: asyncio.subprocess.Process, sig: int) -> bool:
+        """Signal the command's whole process group (it leads its own session)."""
+        try:
+            os.killpg(proc.pid, sig)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            try:
+                proc.send_signal(sig)
+                return True
+            except ProcessLookupError:
+                return False
+
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         if proc.returncode is not None:
             return
@@ -128,17 +216,12 @@ class AsyncCommandReader:
 
             await proc.wait()
             return
-        try:
-            proc.terminate()
-        except ProcessLookupError:
+        if not self._signal(proc, signal.SIGTERM):
             return
         try:
             await asyncio.wait_for(proc.wait(), timeout=self.kill_timeout)
         except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
+            self._signal(proc, signal.SIGKILL)
             try:
                 await proc.wait()
             except Exception as exc:

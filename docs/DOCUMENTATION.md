@@ -138,8 +138,10 @@ There are **two decision layers**, and this is the usual reason two modes report
 different anomaly counts on the same file:
 
 - **fast** and **deep** apply the **bundled supervised model** by default (a
-  RandomForest trained on infra logs) on top of the unsupervised score. It's more
-  conservative and tends to flag fewer, higher-confidence anomalies. Pass
+  RandomForest trained on Loghub BGL) on top of the unsupervised score, but only
+  to logs in the format it was trained on (BGL/HPC). On those it is more
+  conservative and tends to flag fewer, higher-confidence anomalies; on every other
+  format it is skipped and the run is unsupervised (the header says so). Pass
   `--no-model` to skip it and see the raw unsupervised policy, or `--model my.pkl`
   to use your own (`loglens train`).
 - **turbo** is **always unsupervised** - a fast count-based scan that never loads
@@ -171,7 +173,7 @@ per-request values), so they are capped. Logs below the caps are unaffected.
   to between 10,000 and 160,000 groups. Synonym learning is bounded by CPU time,
   not memory, so it has no `auto`.
 - **Accuracy:** on `benchmarks/BGL_2k.log`, default, `auto` and raised caps all
-  give F1 0.426; see [docs/BENCHMARKS.md](BENCHMARKS.md#7-detection-caps).
+  give F1 0.530; see [docs/BENCHMARKS.md](BENCHMARKS.md#7-detection-caps).
 
 ### Examples
 
@@ -307,6 +309,20 @@ Really serious lines (CRITICAL, FATAL, EMERGENCY) are shown **immediately**, wit
 - You just deployed a new version and want to know *right away* if it starts failing.
 - Something feels slow or broken and you want to stare at one clean feed of problems instead of a firehose of noise.
 - You want to keep an eye on a server overnight - leave `watch` running and check the summary in the morning.
+
+A single line longer than 1 MiB (a huge JSON blob, a binary dump) is cut at 1 MiB and
+ends with a marker such as `…[8,951,424 bytes truncated]`; the lines after it are read
+normally.
+
+Stop it with Ctrl-C, or with SIGTERM (`kill`, `docker stop`, systemd, a CI timeout): either
+way the summary is printed and the watched command (including anything its shell started)
+is stopped too.
+
+When you watch `tail -F`, its own notices about the file (rotated, truncated, deleted,
+reappeared) are shown as dim `↻` notes and counted as "file events" in the summary; they are
+not analyzed as log lines. Note that a line written and then truncated or deleted before
+`tail` reads it is gone for any reader, so rotate with at least a moment between the last
+write and the truncate.
 
 ### Useful options
 

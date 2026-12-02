@@ -31,6 +31,19 @@ loglens benchmark benchmarks/BGL_2k.log --format bgl --supervised
   with 90% precision and 97% recall.
 - CI floor: unsupervised F1 must stay ≥ 0.45 (`--min-f1 0.45`).
 
+**Current release (v0.13.1 + fixes, measured 2026-11-30):** unsupervised
+P 0.360 · R 1.000 · **F1 0.530**; supervised head **F1 0.941 ± 0.038**
+(5-fold cross-validation, `loglens train benchmarks/BGL_2k.log --format bgl`).
+Between v0.9.0 and v0.13.1 the unsupervised F1 fell to 0.426: the
+parameter-anomaly detector (commit `0a071fe`) flagged normal kernel counters
+such as "N floating point alignment exceptions" — 95 false positives on this
+file, no true ones. It now measures spread on a log scale and ignores
+multi-modal slots. The rate-burst detector also flagged 37 normal lines here
+(scores just above 0.70); it now measures bursts per minute in real time and
+flags none. The CI floor is 0.51. The supervised number above comes from
+cross-validation because the single 60/40 split that `benchmark --supervised`
+uses moves by ±0.03 between versions on a 2,000-line file.
+
 ## 2. Throughput, latency & memory
 
 ```
@@ -49,6 +62,30 @@ loglens bench <file> --modes fast,turbo --workers 4
   at roughly **7× the throughput and ~40% the memory of fast mode**.
 - **1,000,000 log lines analyzed in ~19 seconds** on a 4-core machine.
 - **CLI cold-start: ~190 ms** (lazy-import; down from ~1.6 s pre-optimization).
+
+The table above is the v0.9.0 baseline and covers `turbo` only. The ~52,000
+lines/s figure is **turbo**; the default `analyze` (fast mode) is a different,
+slower engine and must not be compared against it.
+
+**Current release (measured 2026-12-02)** - 1,000,000 lines, `loglens analyze
+--source <file> --workers N [--turbo]`, one run each, WSL2 on a 12-thread
+machine, data on the Linux filesystem, package on `/mnt/c` (CLI startup 5.7 s,
+included in the wall-clock figures). Reproduce with
+`python throughput_matrix.py --workers 1,2,4,12` (Stage 1 QA tools).
+
+| Dataset | Mode | 1 worker | 2 workers | 4 workers | 12 workers |
+|---|---|--:|--:|--:|--:|
+| BGL_2k tiled to 1M | turbo | 24,059 | 36,774 | 38,542 | 38,888 lines/s |
+| BGL_2k tiled to 1M | fast (parallel scan) | 3,925 | 5,761 | 9,608 | 12,249 lines/s |
+| synthetic (`scripts/perf_bench.py`) | turbo | 28,563 | 32,389 | 35,327 | 37,046 lines/s |
+| synthetic (`scripts/perf_bench.py`) | fast (parallel scan) | 8,617 | 13,686 | 17,026 | 17,772 lines/s |
+
+- Without the 5.7 s CLI startup, turbo reaches ~50,000 lines/s at 4+ workers,
+  in line with the baseline above.
+- Turbo stops scaling after 2 workers on this machine (open performance item).
+- Fast mode scales with workers above the auto-scale threshold (500,000 lines;
+  below it the exact single-pass path runs and `--workers` does not apply), and
+  its speed depends strongly on the data: 12,249 vs 17,772 lines/s at 12 workers.
 
 ## 3. Test suite
 
@@ -107,14 +144,17 @@ LOGLENS_MAX_CLUSTER_GROUPS=auto loglens benchmark benchmarks/BGL_2k.log --format
 
 | Setting | Cluster groups | Synonym vocab | Precision | Recall | F1 |
 |---|---:|---:|---:|---:|---:|
-| Default | 40,000 | 2,000 | 0.270 | 1.000 | 0.426 |
-| `auto` | RAM-scaled | 2,000 | 0.270 | 1.000 | 0.426 |
-| Raised | 160,000 | 8,000 | 0.270 | 1.000 | 0.426 |
-| Lowered (extreme) | 100 | 50 | 0.267 | 1.000 | 0.422 |
+| Default | 40,000 | 2,000 | 0.360 | 1.000 | 0.530 |
+| `auto` | RAM-scaled | 2,000 | 0.360 | 1.000 | 0.530 |
+| Raised | 160,000 | 8,000 | 0.360 | 1.000 | 0.530 |
+| Lowered (extreme) | 100 | 50 | 0.355 | 1.000 | 0.524 |
+
+Re-measured on 2026-11-30 after the parameter-detector and rate-detector fixes
+(it was 0.426 before them; see section 1).
 
 BGL_2k sits below the default caps, so default/auto/raised are identical by
 construction; the lowered row shows the caps do bite when set below a log's
-cardinality. The CI floor (`--min-f1 0.42`) passes at the default.
+cardinality. The CI floor (`--min-f1 0.51`) passes at the default.
 
 ## 8. Binary size and cold start
 

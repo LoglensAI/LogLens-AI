@@ -115,7 +115,10 @@ class DeepEmbeddingEngine:
                 token_pattern=r"(?u)\b[a-zA-Z0-9_]{2,}\b",
                 stop_words=sorted(STOPWORDS),
             )
-            tfidf = vec.fit_transform(messages).toarray().astype(np.float32)
+            try:
+                tfidf = vec.fit_transform(messages).toarray().astype(np.float32)
+            except ValueError:  # empty vocabulary: no word tokens in any message
+                tfidf = np.zeros((len(messages), 0), dtype=np.float32)
             if tfidf.shape[1] < self.tfidf_dims:
                 pad = np.zeros((len(messages), self.tfidf_dims - tfidf.shape[1]), dtype=np.float32)
                 tfidf = np.hstack([tfidf, pad])

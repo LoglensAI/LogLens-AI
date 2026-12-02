@@ -59,3 +59,65 @@ def test_default_model_path_reports_the_crash(tmp_path, monkeypatch):
     data = json.loads(r.output[r.output.index("{") :])
     templates = [a["template"] for a in data["anomalies"]]
     assert any("connection pool exhausted" in t for t in templates), templates
+
+
+# --- bundled model only in its domain; INFO filter keeps detector findings ---- #
+import pathlib  # noqa: E402
+
+import pytest  # noqa: E402
+
+from loglens.application.api import (  # noqa: E402
+    AnalysisResult,
+    apply_supervised_head,
+    default_head_applies,
+)
+
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def test_default_head_applies_only_to_hpc():
+    assert default_head_applies("HPC")
+    assert default_head_applies("hpc")
+    for fmt in ("GENERIC", "JSON", "SYSLOG", "PLAINTEXT", "", None):
+        assert not default_head_applies(fmt)
+
+
+def test_apply_default_head_leaves_other_formats_alone(tmp_path):
+    # The bundled model must not even be loaded off-domain: a bogus path proves it.
+    res = AnalysisResult(
+        anomalies=["sentinel"], entries=[_e("INFO")], detection=None, format="GENERIC"
+    )
+    out = apply_supervised_head(res, str(tmp_path / "missing.pkl"), is_default=True)
+    assert out is res
+
+
+def _info(msg: str, **scores: float) -> LogEntry:
+    e = LogEntry(level="INFO", service="db", message=msg)
+    e.metadata["scores"] = scores
+    return e
+
+
+def test_info_filter_keeps_specific_detector_findings():
+    keep = cli._keep_info_anomaly
+    assert keep(_info("reconnecting to primary", B=0.85))  # rate burst
+    assert keep(_info("payload size 9999999", P=0.9))  # parameter outlier
+    assert keep(_info("block served", S=0.75))  # session/sequence
+    assert keep(_info("request timeout on upstream"))  # keyword rule still works
+    assert not keep(_info("user logged in", N=0.95, B=0.2))  # novelty alone: dropped
+    assert keep(LogEntry(level="ERROR", message="anything"))  # non-INFO untouched
+
+
+@pytest.mark.parametrize("name", ["rate_burst.log", "hdfs_sessions.log", "error_burst.log"])
+def test_analyze_default_path_finds_labelled_lines(name, tmp_path, monkeypatch):
+    """`analyze` with no flags must find what bench-suite finds (re-run F-01)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LOGLENS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("LOGLENS_DAEMON", "0")
+    labels = json.loads((_ROOT / "testlogs" / "labels.json").read_text())
+    truth = set(labels[name]["anomaly_lines"])
+    log = str(_ROOT / "testlogs" / name)
+    r = CliRunner().invoke(cli.app, ["analyze", log, "--no-learn", "--format", "json"])
+    assert r.exit_code == 0, r.output
+    data = json.loads(r.output[r.output.index("{") :])
+    got = {ln for a in data["anomalies"] for ln in a["line_numbers"]}
+    assert got == truth
