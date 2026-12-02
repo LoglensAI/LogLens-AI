@@ -35,8 +35,9 @@ def test_every_phony_target_has_a_rule_and_a_description():
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not installed")
 def test_make_help_lists_targets():
+    # Run from the repo root: make splits a -f path that contains spaces.
     out = subprocess.run(
-        ["make", "-s", "-f", str(MAKEFILE), "help"], capture_output=True, text=True, check=True
+        ["make", "-s", "help"], cwd=MAKEFILE.parent, capture_output=True, text=True, check=True
     ).stdout
     for target in _phony():
         assert target in out

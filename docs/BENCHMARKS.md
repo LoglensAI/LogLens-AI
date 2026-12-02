@@ -63,6 +63,30 @@ loglens bench <file> --modes fast,turbo --workers 4
 - **1,000,000 log lines analyzed in ~19 seconds** on a 4-core machine.
 - **CLI cold-start: ~190 ms** (lazy-import; down from ~1.6 s pre-optimization).
 
+The table above is the v0.9.0 baseline and covers `turbo` only. The ~52,000
+lines/s figure is **turbo**; the default `analyze` (fast mode) is a different,
+slower engine and must not be compared against it.
+
+**Current release (measured 2026-12-02)** - 1,000,000 lines, `loglens analyze
+--source <file> --workers N [--turbo]`, one run each, WSL2 on a 12-thread
+machine, data on the Linux filesystem, package on `/mnt/c` (CLI startup 5.7 s,
+included in the wall-clock figures). Reproduce with
+`python throughput_matrix.py --workers 1,2,4,12` (Stage 1 QA tools).
+
+| Dataset | Mode | 1 worker | 2 workers | 4 workers | 12 workers |
+|---|---|--:|--:|--:|--:|
+| BGL_2k tiled to 1M | turbo | 24,059 | 36,774 | 38,542 | 38,888 lines/s |
+| BGL_2k tiled to 1M | fast (parallel scan) | 3,925 | 5,761 | 9,608 | 12,249 lines/s |
+| synthetic (`scripts/perf_bench.py`) | turbo | 28,563 | 32,389 | 35,327 | 37,046 lines/s |
+| synthetic (`scripts/perf_bench.py`) | fast (parallel scan) | 8,617 | 13,686 | 17,026 | 17,772 lines/s |
+
+- Without the 5.7 s CLI startup, turbo reaches ~50,000 lines/s at 4+ workers,
+  in line with the baseline above.
+- Turbo stops scaling after 2 workers on this machine (open performance item).
+- Fast mode scales with workers above the auto-scale threshold (500,000 lines;
+  below it the exact single-pass path runs and `--workers` does not apply), and
+  its speed depends strongly on the data: 12,249 vs 17,772 lines/s at 12 workers.
+
 ## 3. Test suite
 
 ```
