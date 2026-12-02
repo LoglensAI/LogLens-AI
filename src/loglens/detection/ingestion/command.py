@@ -3,10 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shlex
 import signal
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 
 logger = logging.getLogger("loglens.ingestion.command")
 
@@ -71,11 +72,29 @@ class CommandError(RuntimeError):
         super().__init__(msg)
 
 
+# `tail -F` reports rotation, truncation and deletion on stderr ("tail: 'x' has
+# become inaccessible: No such file or directory", "...has appeared; following
+# new file", "x: file truncated"). Those are tail's diagnostics, not log lines:
+# counted as lines they made `watch` totals depend on timing (inotify merges
+# rapid events) and could be flagged as ERRORs (Stage 1 re-run F-07).
+TOOL_NOTICE_RE = re.compile(r"^tail: ")
+
+
 class AsyncCommandReader:
-    def __init__(self, cmd: CmdType, *, include_stderr: bool = True, kill_timeout: float = 3.0):
+    def __init__(
+        self,
+        cmd: CmdType,
+        *,
+        include_stderr: bool = True,
+        kill_timeout: float = 3.0,
+        on_notice: Callable[[str], None] | None = None,
+    ):
+        """``on_notice``: if given, stderr lines from tools such as ``tail -F``
+        (see TOOL_NOTICE_RE) go to it instead of being yielded as log lines."""
         self.cmd = cmd
         self.include_stderr = include_stderr
         self.kill_timeout = kill_timeout
+        self.on_notice = on_notice
         self.returncode: int | None = None
         self._stderr_tail: list[str] = []
 
@@ -131,6 +150,9 @@ class AsyncCommandReader:
                             self._stderr_tail.append(line)
                             if len(self._stderr_tail) > 20:
                                 self._stderr_tail.pop(0)
+                            if self.on_notice is not None and TOOL_NOTICE_RE.match(line):
+                                self.on_notice(line)
+                                continue
                         await queue.put(line)
             finally:
                 await queue.put(_EOF)

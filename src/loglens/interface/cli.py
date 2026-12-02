@@ -3245,6 +3245,7 @@ def watch(
             console.print(f"          [dim]{_esc('; '.join(a.reasons[:3]))}[/dim]")
 
     stopped_by: list[str] = []
+    notices: list[str] = []  # `tail -F` rotation/truncation notes, not log lines
 
     async def _watch():
         # SIGTERM (`kill`, docker stop, systemd, CI timeouts) stops the watch the
@@ -3263,7 +3264,12 @@ def watch(
         except (NotImplementedError, RuntimeError, AttributeError):
             pass  # Windows / non-main thread: no POSIX signal handlers
 
-        reader = AsyncCommandReader(cmd)
+        def _notice(line: str) -> None:
+            notices.append(line)
+            if not quiet:
+                console.print(f"[dim]  ↻ {_esc(line, 300)}[/dim]")
+
+        reader = AsyncCommandReader(cmd, on_notice=_notice)
         if not quiet:
             console.print(
                 f"[bold cyan][LogLens][/bold cyan] watching: [bold]{_esc(cmd)}[/bold] "
@@ -3330,7 +3336,12 @@ def watch(
         Panel(
             f"lines analyzed: [bold]{s['entries']:,}[/bold]\n"
             f"anomalies:      [bold]{s['anomalies']}[/bold]  ({lvl})\n"
-            f"incident mode:  {'[bold red]YES[/bold red]' if s['incident'] else 'no'}",
+            f"incident mode:  {'[bold red]YES[/bold red]' if s['incident'] else 'no'}"
+            + (
+                f"\nfile events:    {len(notices)} (rotation/truncation, from tail)"
+                if notices
+                else ""
+            ),
             title="[bold cyan]WATCH SUMMARY[/bold cyan]",
             border_style="cyan",
         )

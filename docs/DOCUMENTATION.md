@@ -318,6 +318,12 @@ Stop it with Ctrl-C, or with SIGTERM (`kill`, `docker stop`, systemd, a CI timeo
 way the summary is printed and the watched command (including anything its shell started)
 is stopped too.
 
+When you watch `tail -F`, its own notices about the file (rotated, truncated, deleted,
+reappeared) are shown as dim `↻` notes and counted as "file events" in the summary; they are
+not analyzed as log lines. Note that a line written and then truncated or deleted before
+`tail` reads it is gone for any reader, so rotate with at least a moment between the last
+write and the truncate.
+
 ### Useful options
 
 | Option | What it means |

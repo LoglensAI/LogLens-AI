@@ -78,3 +78,49 @@ def test_live_detector_idle_releases_the_held_back_line():
     released = det.idle()
     assert len(released) == 1 and "kernel panic" in released[0].message
     assert det.idle() == []  # nothing left to release
+
+
+@posix_only
+def test_watch_does_not_count_tail_notices_as_log_lines(tmp_path):
+    """`tail -F` writes rotation/truncation notices to stderr (F-07).
+
+    They used to be counted as log lines (totals depended on timing) and scored,
+    so "has become inaccessible: No such file or directory" could be an ERROR.
+    """
+    from typer.testing import CliRunner
+
+    from loglens.interface import cli
+
+    script = tmp_path / "fake_tail.py"
+    script.write_text(
+        "import sys\n"
+        "for i in range(30):\n"
+        "    print(f'2024-01-01 00:00:{i:02d} INFO api request ok {i}', flush=True)\n"
+        "for msg in (\"tail: 'app.log' has become inaccessible: No such file or directory\",\n"
+        "            \"tail: 'app.log' has appeared;  following new file\",\n"
+        "            'tail: app.log: file truncated'):\n"
+        "    print(msg, file=sys.stderr, flush=True)\n",
+        encoding="utf-8",
+    )
+    r = CliRunner().invoke(cli.app, ["watch", f'"{sys.executable}" "{script}"'])
+    assert r.exit_code == 0, r.output
+    flat = " ".join(r.output.split())
+    assert "lines analyzed: 30" in flat
+    assert "file events: 3" in flat
+    assert "anomalies: 0" in flat
+
+
+@pytest.mark.asyncio
+async def test_reader_routes_tool_notices_to_callback():
+    from loglens.detection.ingestion.command import AsyncCommandReader
+
+    seen: list[str] = []
+    code = (
+        "import sys; print('real line', flush=True); "
+        "print('tail: x: file truncated', file=sys.stderr, flush=True); "
+        "print('app error on stderr', file=sys.stderr, flush=True)"
+    )
+    reader = AsyncCommandReader([sys.executable, "-c", code], on_notice=seen.append)
+    lines = [ln async for ln in reader]
+    assert sorted(lines) == ["app error on stderr", "real line"]  # app stderr is still log
+    assert seen == ["tail: x: file truncated"]
