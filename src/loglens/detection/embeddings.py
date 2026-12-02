@@ -183,6 +183,17 @@ def combine_blocks(
     return _row_normalize(combined)
 
 
+def _char_vectorizer(max_features: int) -> TfidfVectorizer:
+    """Fallback for text with no word tokens: character 1-3-grams."""
+    return TfidfVectorizer(
+        analyzer="char_wb",
+        ngram_range=(1, 3),
+        max_features=max_features,
+        sublinear_tf=True,
+        min_df=1,
+    )
+
+
 class EmbeddingEngine:
     def __init__(
         self, tfidf_features: int = 256, feature_weight: float = 0.4, use_synonym_cache: bool = True
@@ -214,7 +225,18 @@ class EmbeddingEngine:
 
         min_df = 2 if len(normalized) >= 10 else 1
         self.vectorizer.set_params(min_df=min_df)
-        self.vectorizer.fit(normalized)
+        try:
+            self.vectorizer.fit(normalized)
+        except ValueError:
+            # No message has a word of 2+ letters/digits ("---", "a", "", a
+            # file of one repeated symbol): sklearn raises "empty vocabulary".
+            # Fall back to character n-grams, then to no text block at all;
+            # the structural features still score the lines.
+            self.vectorizer = _char_vectorizer(self.tfidf_features)
+            try:
+                self.vectorizer.fit(normalized)
+            except ValueError:
+                self.vectorizer = None
         self.fitted = True
         return self
 
@@ -224,7 +246,10 @@ class EmbeddingEngine:
 
     def _embed_chunk(self, entries: list[LogEntry]) -> np.ndarray:
         normalized = self._get_normalized(entries)
-        tfidf = self.vectorizer.transform(normalized).toarray().astype(np.float32)
+        if self.vectorizer is None:
+            tfidf = np.zeros((len(entries), 1), dtype=np.float32)
+        else:
+            tfidf = self.vectorizer.transform(normalized).toarray().astype(np.float32)
         feats = np.array([features_cached(e) for e in entries], dtype=np.float32)
         return combine_blocks(tfidf, feats, self.feature_weight)
 

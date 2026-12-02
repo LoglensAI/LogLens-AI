@@ -1006,6 +1006,12 @@ def _run_parallel(
         # Every slice crashed (workers killed — usually OOM on a very large file).
         return r.get("faulted_slices", 0) > 0 and r.get("lines_parsed", 0) == 0
 
+    def _oom_like(r: dict) -> bool:
+        # A worker killed mid-run (OOM) shows up as a crash, not as a Python
+        # exception; an exception is a bug or bad input, and halving the
+        # workers won't help, so say what it was instead of guessing OOM.
+        return not r.get("fault_reason", "").startswith("exception")
+
     def _scan(nw: int, progress=None) -> dict:
         return parallel_analyze_file(
             source,
@@ -1024,7 +1030,7 @@ def _run_parallel(
         nw = pw
         while True:
             result = _scan(nw)
-            if not _total_failure(result) or nw <= 1:
+            if not _total_failure(result) or nw <= 1 or not _oom_like(result):
                 break
             nw = max(1, nw // 2)
         result["elapsed_seconds"] = round(_time.perf_counter() - started, 3)
@@ -1052,7 +1058,7 @@ def _run_parallel(
                 _bar.update(_task, completed=done, total=total)
 
             result = _scan(nw, _progress)
-        if not _total_failure(result) or nw <= 1:
+        if not _total_failure(result) or nw <= 1 or not _oom_like(result):
             break
         nw = max(1, nw // 2)
         console.print(
@@ -1060,6 +1066,14 @@ def _run_parallel(
             f"retrying with [bold]{nw}[/bold] worker(s)…"
         )
 
+    if _total_failure(result) and not _oom_like(result):
+        console.print(
+            "[bold red][LogLens][/bold red] every slice failed: "
+            f"{_esc(result['fault_reason'])}\n"
+            "Try [bold]--no-auto-scale[/bold] for the exact single-pass run, and please report "
+            "this at https://github.com/LoglensAI/LogLens-AI/issues"
+        )
+        raise typer.Exit(code=1)
     if _total_failure(result):
         console.print(
             "[bold red][LogLens][/bold red] every slice failed even on a single worker — the "

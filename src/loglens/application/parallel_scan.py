@@ -241,9 +241,11 @@ def parallel_analyze_file(
     def _ep_max(a, b):
         return b if a is None else (a if b is None else max(a, b))
 
+    fault_reason = ""
     for r in raw:
         if isinstance(r, TaskError):
             faults += 1
+            fault_reason = fault_reason or f"{r.kind}: {r.message}"[:300]
             continue
         total += r["lines"]
         incident = incident or r["incident"]
@@ -299,6 +301,7 @@ def parallel_analyze_file(
         "by_level": dict(sorted(by_level.items())),
         "incident": incident,
         "faulted_slices": faults,
+        "fault_reason": fault_reason,
         "families": families,
         "top_lines": top_lines[: max(limit, 200)],
         "level_time_hist": level_time_hist,
