@@ -899,7 +899,7 @@ def _resolve_model_path(
     try:
         from importlib.resources import files
 
-        cand = files("loglens") / "assets" / "default_model.pkl"
+        cand = files("loglens") / "assets" / "default_model.npz"
         if cand.is_file():
             return str(cand), True
     except Exception:  # noqa: BLE001 — missing bundled model → just stay unsupervised
@@ -983,8 +983,17 @@ def _run_parallel(
         try:
             SupervisedHead.load(model)
         except Exception as exc:  # noqa: BLE001 — surface any load failure cleanly
-            console.print(f"[bold red][LogLens][/bold red] could not load model '{model}': {exc}")
-            raise typer.Exit(code=1) from exc
+            if not used_default:
+                console.print(
+                    f"[bold red][LogLens][/bold red] could not load model '{model}': {_esc(exc)}"
+                )
+                raise typer.Exit(code=1) from exc
+            # Never let the optional bundled model stop an analysis.
+            model, used_default = "", False
+            console.print(
+                "[yellow][LogLens][/yellow] The bundled model could not be loaded; "
+                "continuing with unsupervised detection."
+            )
 
     console.print(
         f"\n[bold cyan][LogLens][/bold cyan] Source: [yellow]{source}[/yellow]", highlight=False
@@ -1695,7 +1704,7 @@ def analyze(
 
                 from loglens.application.api import default_head_applies
 
-                cand = files("loglens") / "assets" / "default_model.pkl"
+                cand = files("loglens") / "assets" / "default_model.npz"
                 if not default_head_applies(fmt):
                     console.print(
                         "[bold cyan][LogLens][/bold cyan] Model:      [dim]none - the bundled "
@@ -1718,6 +1727,7 @@ def analyze(
 
             from loglens.detection.benchmark import SupervisedHead, build_feature_matrix
 
+            head = None
             try:
                 head = SupervisedHead.load(model_path)
             except Exception as exc:
@@ -1726,8 +1736,16 @@ def analyze(
                     if isinstance(exc, FileNotFoundError)
                     else "not a LogLens model file (create one with `loglens train`)"
                 )
-                _report_error(f"Could not load model '{model_path}': {why}", as_json)
-                raise typer.Exit(code=1) from exc
+                if not used_default:
+                    _report_error(f"Could not load model '{model_path}': {why}", as_json)
+                    raise typer.Exit(code=1) from exc
+                # Never let the optional bundled model stop an analysis.
+                console.print(
+                    "[yellow][LogLens][/yellow] The bundled model could not be loaded; "
+                    "continuing with unsupervised detection."
+                )
+                model_path = ""
+        if model_path and head is not None:
             if used_default:
                 console.print(
                     "[bold cyan][LogLens][/bold cyan] Model:      "
@@ -3251,16 +3269,19 @@ def watch(
         # SIGTERM (`kill`, docker stop, systemd, CI timeouts) stops the watch the
         # way Ctrl-C does, so the summary below is still printed. Without this
         # the default action killed the process mid-stream with no summary.
+        # Ctrl-C (SIGINT) takes the same route: on Python 3.10 the default
+        # KeyboardInterrupt left the watched command running.
         loop = asyncio.get_running_loop()
         main = asyncio.current_task()
 
-        def _on_sigterm() -> None:
-            stopped_by.append("SIGTERM")
+        def _on_stop(name: str) -> None:
+            stopped_by.append(name)
             if main is not None:
                 main.cancel()
 
         try:
-            loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+            loop.add_signal_handler(signal.SIGTERM, _on_stop, "SIGTERM")
+            loop.add_signal_handler(signal.SIGINT, _on_stop, "SIGINT")
         except (NotImplementedError, RuntimeError, AttributeError):
             pass  # Windows / non-main thread: no POSIX signal handlers
 
@@ -3314,6 +3335,7 @@ def watch(
             await lines.aclose()  # stops the watched command
             try:
                 loop.remove_signal_handler(signal.SIGTERM)
+                loop.remove_signal_handler(signal.SIGINT)
             except (NotImplementedError, RuntimeError, AttributeError):
                 pass
 

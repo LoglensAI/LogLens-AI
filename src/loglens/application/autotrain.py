@@ -4,6 +4,8 @@ import os
 
 import numpy as np
 
+from loglens.detection.portable_model import is_portable
+
 _MAX_ROWS = 50_000
 _MIN_PER_CLASS = 25
 _REFIT_EVERY = 200
@@ -53,7 +55,9 @@ def record_and_maybe_fit(
             X, y = X[-_MAX_ROWS:], y[-_MAX_ROWS:]
 
         mpath = auto_model_path(key, state_dir)
-        model_exists = os.path.isfile(mpath)
+        # A pickled head from 0.13 or earlier may not load in this scikit-learn;
+        # treat it as missing so the kept training rows build a portable one.
+        model_exists = os.path.isfile(mpath) and is_portable(mpath)
         pos = int((y == 1).sum())
         neg = int((y == 0).sum())
         fittable = pos >= _MIN_PER_CLASS and neg >= _MIN_PER_CLASS

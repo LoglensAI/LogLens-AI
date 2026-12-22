@@ -172,6 +172,11 @@ class AsyncCommandReader:
                 produced_any = True
                 yield item
         finally:
+            if eof_seen < n_streams and sys.platform != "win32" and proc.returncode is None:
+                # Stopped early: signal before the first await. On Python 3.10
+                # Ctrl-C cancels every task twice, and the second cancellation
+                # used to skip _terminate and leave the command running.
+                self._signal(proc, signal.SIGTERM)
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

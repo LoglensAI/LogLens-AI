@@ -527,5 +527,5 @@ def test_warn_model_found_nothing(capsys: CaptureFixture[str]):
         return buf.getvalue()
 
     assert "flagged 0 anomalies" in _emit("my_model.pkl", False, 0)  # explicit + none → warn
-    assert _emit("/x/default_model.pkl", True, 0) == ""  # bundled default → silent
+    assert _emit("/x/default_model.npz", True, 0) == ""  # bundled default → silent
     assert _emit("", False, 0) == ""  # no model → silent

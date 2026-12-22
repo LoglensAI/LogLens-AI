@@ -19,6 +19,12 @@ from loglens.detection.detector import (
 )
 from loglens.detection.embeddings import EmbeddingEngine, features_cached
 from loglens.detection.parser import detect_format, parse_line
+from loglens.detection.portable_model import (
+    is_portable,
+    load_portable,
+    save_portable,
+    to_portable,
+)
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import LogEntry
 
@@ -249,13 +255,17 @@ class SupervisedHead:
         return self.clf.predict_proba(X)[:, 1]
 
     def save(self, path: str) -> None:
-        joblib.dump({"clf": self.clf, "version": 1}, path, compress=3)
+        """Save as plain arrays (see portable_model), readable by any scikit-learn."""
+        save_portable(to_portable(self.clf), path)
 
     @classmethod
     def load(cls, path: str) -> SupervisedHead:
         obj = cls.__new__(cls)
-        blob = joblib.load(path)
-        obj.clf = blob["clf"] if isinstance(blob, dict) else blob
+        if is_portable(path):
+            obj.clf = load_portable(path)
+        else:  # a pickle written by LogLens 0.13 or earlier
+            blob = joblib.load(path)
+            obj.clf = blob["clf"] if isinstance(blob, dict) else blob
         obj.fitted = True
         return obj
 

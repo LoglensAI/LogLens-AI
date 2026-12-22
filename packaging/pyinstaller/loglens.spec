@@ -33,7 +33,7 @@ for pkg in ("loglens", "sklearn", "scipy", "joblib", "numpy"):
     # PyInstaller's static analysis misses both, so collect them explicitly.
     hiddenimports += collect_submodules(pkg)
 
-datas = collect_data_files("loglens")  # includes assets/default_model.pkl, py.typed
+datas = collect_data_files("loglens")  # includes assets/default_model.npz, py.typed
 
 # --- optional: neural / deep mode ----------------------------------------- #
 _bundle_deep = os.environ.get("LOGLENS_BUNDLE_DEEP", "").strip().lower() in (
