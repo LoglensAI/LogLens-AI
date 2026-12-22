@@ -26,6 +26,7 @@ from loglens.domain.severity import (
     get_severity,
 )
 from loglens.infrastructure.output.terminal import LiveProgress
+from loglens.interface import machine_cmd, run_cmd
 
 
 def _reset_sigpipe() -> None:
@@ -3724,6 +3725,8 @@ daemon_app = typer.Typer(
     add_completion=False,
 )
 app.add_typer(daemon_app, name="daemon")
+run_cmd.register(app)
+machine_cmd.register(app)
 
 
 @daemon_app.command("start")

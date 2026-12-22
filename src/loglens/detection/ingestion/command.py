@@ -180,6 +180,11 @@ class AsyncCommandReader:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if eof_seen >= n_streams:
+                # Output ended by itself: the command is exiting, so let it
+                # report its status. Signalling it here lost the exit code of
+                # about 1 in 6 failing commands, which then looked successful.
+                await self._reap(proc, 1.0)
             await self._terminate(proc)
             self.returncode = proc.returncode
 
@@ -200,6 +205,13 @@ class AsyncCommandReader:
                 return True
             except ProcessLookupError:
                 return False
+
+    @staticmethod
+    async def _reap(proc: asyncio.subprocess.Process, timeout: float) -> None:
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
 
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         if proc.returncode is not None:
@@ -222,6 +234,7 @@ class AsyncCommandReader:
             await proc.wait()
             return
         if not self._signal(proc, signal.SIGTERM):
+            await self._reap(proc, self.kill_timeout)  # gone, status not collected yet
             return
         try:
             await asyncio.wait_for(proc.wait(), timeout=self.kill_timeout)

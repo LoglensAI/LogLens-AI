@@ -28,6 +28,11 @@ jobs:
       - name: Verify Windows command streaming and process cleanup
         run: pytest tests/test_sdk.py -k "windows_powershell_streams_and_stops or terminate_kills_process_tree" -q
 
+      # Reports only, until run/blame/undo has been through a few Windows runs.
+      - name: Verify run, blame, undo, why and guard
+        continue-on-error: true
+        run: pytest tests/test_run_blame.py tests/test_rundiff.py tests/test_delta.py tests/test_machine_cmd.py -q
+
   install-ps1-lint:
     name: Lint install.ps1 (PSScriptAnalyzer)
     runs-on: windows-latest

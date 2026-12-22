@@ -64,6 +64,20 @@ loglens version
 
 ---
 
+## `run`, `blame`, `undo` and `fixes`
+
+Run any command through LogLens. When it fails, find the exact change that broke it and take only that out.
+See [BLAME.md](BLAME.md).
+
+---
+
+## `why`, `guard`, `verdict` and `wrapped`
+
+Find the first sign before a crash, get warned when it returns, and see how healthy a computer is.
+See [MACHINE.md](MACHINE.md).
+
+---
+
 ## `demo` and `feedback`
 
 `loglens demo` runs `analyze` on a bundled example incident (a web app's log with a

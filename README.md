@@ -56,6 +56,8 @@ The detection pipeline runs locally, making the project suitable for environment
 ## Table of Contents
 
 * [Overview](#overview)
+* [Find what broke it](#find-what-broke-it)
+* [Ask your computer](#ask-your-computer)
 * [Key Features](#key-features)
 
   * [Semantic Anomaly Detection](#semantic-anomaly-detection)
@@ -95,6 +97,52 @@ The detection pipeline runs locally, making the project suitable for environment
 * [Contributing](#contributing)
 * [License](#license)
 
+
+## Find what broke it
+
+`git blame` tells you who wrote a line. `loglens blame` tells you which line broke your build, and proves it.
+
+```bash
+loglens blame --demo      # see it work first, on a made-up project
+
+loglens run pytest -q     # run anything through LogLens: tests, builds, scripts
+loglens blame             # it failed? find the exact change that did it
+loglens undo              # take out only that change, keep all your other work
+```
+
+```text
+This change broke it, out of 63 changes since the last good run:
+
+  shop/price.py lines 5-8
+      -     out = 0
+      -     for price, qty in items:
+      -         out += price * qty
+      -     return out
+      +     result = 0
+      +     for cost, count in items:
+      +         result += cost + count
+      +     return result
+
+Proof:
+  ✓ the old version plus only this: fails the same way
+  ✓ your version without only this: works
+```
+
+The change can be a line of code, a Python package version, an environment variable or a value in `.env`. LogLens
+finds it by running your command again in private copies of the project, so your files are not touched. It works with
+any language and needs no AI and no account. Details: [run, blame and undo](docs/BLAME.md).
+
+## Ask your computer
+
+```bash
+loglens why              # why did it crash? finds the first unusual sign before it
+loglens guard            # warns you when that sign comes back
+loglens verdict          # keep, fix or replace this computer?
+loglens wrapped          # your computer's year as a card to share
+```
+
+Each has a `--demo`. `why` and `guard` also take a log file: `loglens why app.log`. Everything is read on your own
+computer. Details: [why, guard, verdict and wrapped](docs/MACHINE.md).
 
 ## Key Features
 

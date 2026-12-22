@@ -128,6 +128,7 @@ def test_wsl_skips_daemon_fast(monkeypatch):
     d._viable_cache = None
 
 
+@pytest.mark.skipif(d._is_wsl(), reason="the daemon is switched off on WSL on purpose")
 def test_local_ipc_viable_here():
     """A normal Linux environment can host the daemon."""
     d._viable_cache = None

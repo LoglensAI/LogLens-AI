@@ -83,7 +83,17 @@ def test_unreadable_bundled_model_does_not_stop_analyze(tmp_path, monkeypatch, e
         raise TypeError("__cinit__() takes exactly 4 positional arguments (3 given)")
 
     monkeypatch.setattr(SupervisedHead, "load", staticmethod(broken))
-    log = str(ROOT / "benchmarks" / "BGL_2k.log")
-    r = CliRunner().invoke(cli.app, ["analyze", log, "--no-learn", *extra])
+    # BGL layout, the format the bundled model applies to
+    node = "R02-M1-N0-C:J12-U11"
+    log = tmp_path / "bgl.log"
+    log.write_text(
+        "".join(
+            f"- {1117838570 + i} 2005.06.03 {node} 2005-06-03-15.{i // 60:02d}.{i % 60:02d}.675872 "
+            f"{node} RAS KERNEL INFO instruction cache parity error corrected\n"
+            for i in range(300)
+        ),
+        encoding="utf-8",
+    )
+    r = CliRunner().invoke(cli.app, ["analyze", str(log), "--no-learn", *extra])
     assert r.exit_code == 0, r.output
     assert "could not be loaded" in " ".join(r.output.split())

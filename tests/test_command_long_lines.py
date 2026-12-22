@@ -68,3 +68,16 @@ async def test_command_reader_does_not_hang_on_a_10mb_line():
     assert out[0].startswith("z" * 1000) and out[0].endswith("bytes truncated]")
     assert len(out[0].encode()) < MAX_LINE_BYTES + 64
     assert out[1] == "after"
+
+
+@pytest.mark.asyncio
+async def test_failing_command_always_reports_its_exit_code():
+    """The status was read before it was collected: ~1 in 6 failures looked fine."""
+    from loglens.detection.ingestion.command import CommandError
+
+    for _ in range(40):
+        reader = AsyncCommandReader([sys.executable, "-S", "-c", "raise SystemExit(3)"])
+        with pytest.raises(CommandError):
+            async for _line in reader:
+                pass
+        assert reader.returncode == 3
