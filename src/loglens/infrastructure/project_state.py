@@ -395,7 +395,9 @@ class Project:
                 continue
             path.write_bytes(self.blob(change.new))
             if os.name == "posix":
-                os.chmod(path, 0o755 if mode == b"100755" else 0o644)
+                rights = stat.S_IMODE(path.stat().st_mode)
+                may_run = rights | (rights & 0o444) >> 2  # for everyone who may read it
+                os.chmod(path, may_run if mode == b"100755" else rights & ~0o111)
         return done
 
     def past_trees(self, steps: Iterable[int]) -> list[tuple[str, str]]:

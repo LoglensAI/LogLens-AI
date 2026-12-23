@@ -18,7 +18,7 @@ from typing import Any
 from loglens.detection import otlp
 from loglens.detection.snappy import unpack
 from loglens.detection.timeutil import epoch
-from loglens.domain.pattern import compile_safe
+from loglens.domain.pattern import Pattern, compile_safe, durations, quoted_end
 from loglens.infrastructure.log_block import LEVELS
 from loglens.infrastructure.log_store import LogStore, Query
 
@@ -158,7 +158,17 @@ def bulk(body: bytes, app: str, now: float) -> tuple[Batches, int]:
     return out, n
 
 
-_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+def _labels(text: str) -> dict[str, str]:
+    """``{app="shop", file="/a"}``, as Promtail writes it."""
+    try:
+        parts = _tokens(text)
+    except LogApiError:
+        return {}
+    return {
+        name: value
+        for (kind, name), (_k, how), (last, value) in zip(parts, parts[1:], parts[2:], strict=False)
+        if kind == "name" and how == "=" and last == "text"
+    }
 
 
 def loki_push(body: bytes, now: float, kind: str = "json", limit: int = 1 << 24) -> Batches:
@@ -185,7 +195,7 @@ def _loki_binary(body: bytes, now: float, limit: int) -> Batches:
         raise LogApiError("this is not what Loki takes") from None
     out = _new()
     for stream in data.get("streams", []):
-        labels = dict(_LABEL.findall(stream.get("labels", "")))
+        labels = _labels(stream.get("labels", ""))
         app = next((labels[k] for k in _NAME if labels.get(k)), "logs")
         for entry in stream.get("entries", []):
             when = entry.get("timestamp", {})
@@ -198,60 +208,114 @@ def _loki_binary(body: bytes, now: float, limit: int) -> Batches:
 # LogQL
 # --------------------------------------------------------------------------- #
 
-_SELECTOR = re.compile(r'\s*(\w+)\s*(=~|!~|!=|=)\s*(?:"((?:[^"\\]|\\.)*)"|`([^`]*)`)\s*(?:,|$)')
-_FILTER = re.compile(r'\s*(\|=|!=|\|~|!~)\s*(?:"((?:[^"\\]|\\.)*)"|`([^`]*)`)')
-_COUNT = re.compile(
-    r"\s*sum(?:\s+by\s*\(([^)]*)\))?\s*\(\s*(count_over_time|rate)\s*\((.*)\[([^\]]+)\]\s*\)\s*\)"
-    r"(?:\s*by\s*\(([^)]*)\))?\s*$",
-    re.DOTALL,
-)
 _UNITS = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86_400, "w": 604_800}
 
 
+def _tokens(text: str) -> list[tuple[str, str]]:
+    """Names, texts (without their quotes) and signs. Letter by letter, so that no query takes
+    longer than it is long."""
+    out, at, size = [], 0, len(text)
+    while at < size:
+        c, start = text[at], at
+        if c.isspace():
+            at += 1
+        elif c in '"`':
+            at = quoted_end(text, at)
+            if at < 0:
+                raise LogApiError(f"cannot read the query at {text[start : start + 40]!r}")
+            inside = text[start + 1 : at - 1]
+            out.append(("text", inside if c == "`" else _plain(inside)))
+        elif c.isalnum() or c in "_$.":
+            while at < size and (text[at].isalnum() or text[at] in "_$."):
+                at += 1
+            out.append(("name", text[start:at]))
+        else:
+            at += 2 if text[at : at + 2] in ("=~", "!~", "!=", "|=", "|~") else 1
+            out.append(("sign", text[start:at]))
+    return out
+
+
 def duration(text: str) -> float:
-    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|[smhdw])", text)
-    if not parts or "".join(a + b for a, b in parts) != text.strip():
-        raise LogApiError(f"{text!r} is not a time such as 5m or 1h30m")
-    return sum(float(n) * _UNITS[u] for n, u in parts)
+    found = durations(text, _UNITS)
+    if found is None:
+        raise LogApiError(f"{text[:40]!r} is not a time such as 5m or 1h30m")
+    return found
 
 
-def selection(text: str, apps: Iterable[str]) -> tuple[list[str], Query]:
-    """``{app="shop", level="error"} |= "timeout" != "retry"``"""
-    text = text.strip()
-    if not text.startswith("{") or "}" not in text:
-        raise LogApiError('a query begins with a selection such as {app="shop"}')
-    inside, _, rest = text[1:].partition("}")
-    query, chosen, at = Query(ignore_case=False), list(apps), 0
-    while inside[at:].strip():
-        m = _SELECTOR.match(inside, at)
-        if not m:
-            raise LogApiError(f"cannot read the selection at {inside[at:][:40]!r}")
-        name, how, value = m[1], m[2], _plain(m[3]) if m[3] is not None else m[4]
-        fits = _matcher(how, value)
-        if name in ("app", "service_name", "job"):
-            chosen = [a for a in chosen if fits(a)]
-        elif name in ("level", "detected_level"):
-            query.levels = {i for i, lv in enumerate(LEVELS) if fits(lv or "unknown")} or {-1}
-        elif not fits(""):  # a label that LogLens does not have
-            chosen = []
-        at = m.end()
-    at = 0
-    while rest[at:].strip():
-        m = _FILTER.match(rest, at)
-        if not m:
-            if re.match(r"\s*\|\s*(?:json|logfmt|line_format|drop|keep|unpack|decolorize)", rest[at:]):  # fmt: skip
+class _Reader:
+    """Goes through the tokens of a query."""
+
+    def __init__(self, text: str):
+        self.tokens, self.at = _tokens(text), 0
+
+    def look(self) -> str:
+        """The next sign or name; a text in quotes is neither."""
+        kind, value = self.tokens[self.at] if self.at < len(self.tokens) else ("", "")
+        return value if kind != "text" else ""
+
+    def take(self, *wanted: str) -> str:
+        """The next one, if it is one of these."""
+        found = self.look()
+        if found and found in wanted:
+            self.at += 1
+            return found
+        return ""
+
+    def need(self, *wanted: str) -> str:
+        return self.take(*wanted) or self.fail()
+
+    def fail(self) -> Any:
+        rest = " ".join(v for _k, v in self.tokens[self.at : self.at + 6])[:40]
+        raise LogApiError(f"cannot read the query at {rest or 'its end'!r}")
+
+    def next(self, kind: str) -> str:
+        if self.at < len(self.tokens) and self.tokens[self.at][0] == kind:
+            self.at += 1
+            return self.tokens[self.at - 1][1]
+        return self.fail()
+
+    def done(self) -> bool:
+        return self.at >= len(self.tokens)
+
+    def by(self) -> set[str]:
+        """``by (level, app)``, if it is there."""
+        names: set[str] = set()
+        if self.take("by"):
+            self.need("(")
+            while not self.take(")"):
+                names.add(self.next("name"))
+                self.take(",")
+        return names
+
+    def selection(self, apps: Iterable[str]) -> tuple[list[str], Query]:
+        """``{app="shop", level="error"} |= "timeout" != "retry"``"""
+        if not self.take("{"):
+            raise LogApiError('a query begins with a selection such as {app="shop"}')
+        query, chosen = Query(ignore_case=False), list(apps)
+        while not self.take("}"):
+            name = self.next("name")
+            fits = _matcher(self.need("=", "!=", "=~", "!~"), self.next("text"))
+            if name in ("app", "service_name", "job"):
+                chosen = [a for a in chosen if fits(a)]
+            elif name in ("level", "detected_level"):
+                query.levels = {i for i, lv in enumerate(LEVELS) if fits(lv or "unknown")} or {-1}
+            elif not fits(""):  # a label that LogLens does not have
+                chosen = []
+            if not self.take(",") and self.look() != "}":
+                self.fail()
+        while how := self.take("|=", "!=", "|~", "!~", "|"):
+            if how == "|":
                 raise LogApiError("parsing steps such as `| json` are not there; use |= and |~")
-            raise LogApiError(f"cannot read the query at {rest[at:][:40]!r}")
-        value = _plain(m[2]) if m[2] is not None else m[3]
-        if value:
-            if m[1] == "|=":
+            value = self.next("text")
+            if not value:
+                continue
+            if how == "|=":
                 query.words.append(value)
-            elif m[1] == "!=":
+            elif how == "!=":
                 query.without.append(value)
             else:
-                (query.regex if m[1] == "|~" else query.without_regex).append(_regex(value))
-        at = m.end()
-    return chosen, query
+                (query.regex if how == "|~" else query.without_regex).append(_regex(value))
+        return chosen, query
 
 
 def _plain(text: str) -> str:
@@ -261,7 +325,7 @@ def _plain(text: str) -> str:
         return text
 
 
-def _regex(pattern: str) -> re.Pattern[bytes]:
+def _regex(pattern: str) -> Pattern:
     try:
         return compile_safe(pattern)
     except ValueError as exc:
@@ -275,8 +339,8 @@ def _matcher(how: str, value: str) -> Any:
         return lambda x: x != value
     wanted = _regex(value)
     if how == "=~":
-        return lambda x: wanted.fullmatch(x.encode()) is not None
-    return lambda x: wanted.fullmatch(x.encode()) is None
+        return lambda x: wanted.fullmatch(x.encode())
+    return lambda x: not wanted.fullmatch(x.encode())
 
 
 def loki(store: LogStore, path: str, args: dict[str, list[str]]) -> Any:
@@ -305,14 +369,16 @@ def loki(store: LogStore, path: str, args: dict[str, list[str]]) -> Any:
     if path not in ("query", "query_range"):
         return None
     text = one("query")
-    if re.fullmatch(r"\s*vector\(1\)\s*\+\s*vector\(1\)\s*", text):  # Grafana's test
+    if "".join(text.split()) == "vector(1)+vector(1)":  # Grafana's test
         return _ok({"resultType": "vector", "result": [{"metric": {}, "value": [now, "2"]}]})
     if path == "query":
         until = seconds(one("time"), now)
-    counted = _COUNT.match(text)
-    if counted:
-        return _counted(store, counted, path, since, until, one("step", "60"))
-    apps, query = selection(text, store.apps())
+    reader = _Reader(text)
+    if reader.take("sum"):
+        return _counted(store, reader, path, since, until, one("step", "60"))
+    apps, query = reader.selection(store.apps())
+    if not reader.done():
+        reader.fail()
     wanted = one("limit", "100")
     if not re.fullmatch(r"\d{1,9}", wanted):
         raise LogApiError(f"{wanted!r} is not a number of lines")
@@ -336,11 +402,22 @@ def loki(store: LogStore, path: str, args: dict[str, list[str]]) -> Any:
 
 
 def _counted(
-    store: LogStore, m: re.Match[str], path: str, since: float, until: float, step_text: str
+    store: LogStore, reader: _Reader, path: str, since: float, until: float, step_text: str
 ) -> Any:
-    by = {x.strip() for x in (m[1] or m[5] or "").split(",")} - {""}
-    apps, query = selection(m[3], store.apps())
-    span = duration(m[4]) if not m[4].startswith("$") else 60.0
+    """``sum by (level) (count_over_time({app="shop"} |= "x" [5m]))``"""
+    by = reader.by()
+    reader.need("(")
+    what = reader.need("count_over_time", "rate")
+    reader.need("(")
+    apps, query = reader.selection(store.apps())
+    reader.need("[")
+    length = reader.next("name")
+    for sign in "]))":
+        reader.need(sign)
+    by = by or reader.by()
+    if not reader.done():
+        reader.fail()
+    span = 60.0 if length.startswith("$") else duration(length)
     try:
         step = float(step_text)
     except ValueError:
@@ -350,7 +427,7 @@ def _counted(
     if not math.isfinite(step):
         raise LogApiError(f"{step_text!r} is not a time")
     step = max(step, 1.0, (until - since) / 11_000)
-    per = 1 / span if m[2] == "rate" else 1.0
+    per = 1 / span if what == "rate" else 1.0
     level_sets = [{i} for i in range(1, len(LEVELS))] if by & {"level", "detected_level"} else [query.levels]  # fmt: skip
     rows: dict[tuple[tuple[str, str], ...], dict[float, float]] = {}
     for app in apps:

@@ -27,13 +27,22 @@ def events_dir() -> Path:
     return _vault.home() / "events"
 
 
+def _inside(folder: str | os.PathLike, name: str) -> Path:
+    """The names come from other programs; what they say must stay in this folder."""
+    base = os.path.abspath(folder)
+    path = os.path.normpath(os.path.join(base, name))
+    if not path.startswith(base.rstrip(os.sep) + os.sep):
+        raise ValueError(f"{name!r} is not a name")
+    return Path(path)
+
+
 class EventStore:
     def __init__(self, app: str, folder: Path | None = None):
         self.app = app
-        self.folder = (folder or events_dir()) / (_SAFE.sub("_", app).lstrip(".")[:80] or "app")
+        self.folder = _inside(folder or events_dir(), _SAFE.sub("_", app).lstrip(".")[:80] or "app")
 
     def _path(self, fingerprint: str) -> Path:
-        return self.folder / f"{_SAFE.sub('_', fingerprint)[:64]}.event"
+        return _inside(self.folder, f"{_SAFE.sub('_', fingerprint)[:64]}.event")
 
     def record(self, event: dict[str, Any], times: int = 1) -> dict[str, Any]:
         """Add an error, or count it when it is known. Returns the entry."""

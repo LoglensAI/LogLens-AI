@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from loglens import _vault
-from loglens.domain.pattern import compile_safe
+from loglens.domain.pattern import Pattern, compile_safe, quoted_end
 from loglens.infrastructure.log_block import (
     LEVELS,
     Block,
@@ -55,6 +55,28 @@ class Line:
         return LEVELS[level_of(self.text.encode("utf-8", "replace"))]
 
 
+def _typed(text: str) -> Iterator[tuple[bool, str, str, str]]:
+    """What people type: (with a minus, "in quotes", /pattern/, a word)."""
+    at, size = 0, len(text)
+    while at < size:
+        if text[at].isspace():
+            at += 1
+            continue
+        minus = text[at] == "-" and at + 1 < size and not text[at + 1].isspace()
+        at += minus
+        end = quoted_end(text, at) if text[at] in '"/' else -1
+        if end > 0 and text[at] == '"':
+            yield minus, text[at + 1 : end - 1], "", ""
+        elif end > at + 2 and (end == size or text[end].isspace()):
+            yield minus, "", text[at + 1 : end - 1], ""
+        else:
+            end = at
+            while end < size and not text[end].isspace():
+                end += 1
+            yield minus, "", "", text[at:end]
+        at = end
+
+
 @dataclass
 class Query:
     """What a line must have. ``parse`` reads the form that people type."""
@@ -62,19 +84,17 @@ class Query:
     words: list[str] = field(default_factory=list)
     without: list[str] = field(default_factory=list)
     levels: set[int] = field(default_factory=set)
-    regex: list[re.Pattern[bytes]] = field(default_factory=list)
-    without_regex: list[re.Pattern[bytes]] = field(default_factory=list)
+    regex: list[Pattern] = field(default_factory=list)
+    without_regex: list[Pattern] = field(default_factory=list)
     ignore_case: bool = True
 
     @classmethod
     def parse(cls, text: str) -> Query:
         """`timeout "db 1" -retry level:error /user \\d+/`: all of these must fit."""
         q = cls()
-        for minus, quoted, pattern, plain in re.findall(
-            r'(-?)(?:"((?:[^"\\]|\\.)*)"|/((?:[^/\\]|\\.)+)/(?=\s|$)|(\S+))', text
-        ):
+        for minus, quoted, pattern, plain in _typed(text):
             if pattern:
-                wanted = compile_safe(pattern.replace(r"\/", "/"), re.IGNORECASE)
+                wanted = compile_safe(pattern.replace(r"\/", "/"), ignore_case=True)
                 (q.without_regex if minus else q.regex).append(wanted)
                 continue
             word = re.sub(r"\\(.)", r"\1", quoted) if quoted else plain

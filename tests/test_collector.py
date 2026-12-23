@@ -159,6 +159,18 @@ def test_strange_events_are_made_harmless():
     assert "hunter2" not in json.dumps(clean_event({"error": "password=hunter2"}, 1.0))
 
 
+def test_a_web_page_is_only_told_about_addresses_from_our_own_list(server):
+    def told(origin):
+        c = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+        c.request("OPTIONS", "/v1/events", headers={"Origin": origin})
+        answer = c.getresponse()
+        c.close()
+        return answer.getheader("Access-Control-Allow-Origin")
+
+    assert told("https://shop.example") == "https://shop.example"
+    assert told("https://evil.example") is None and told("*") is None
+
+
 def test_who_may_come_in(server):
     assert ask(server, "GET", "/api/v1/labels", token="")[0] == 401
     assert ask(server, "GET", "/api/v1/labels", token="0123456789abcdeX")[0] == 401
@@ -214,7 +226,7 @@ def test_every_dashboard_question_can_be_answered(server):
     for panel in serve_cmd.dashboard()["panels"]:
         for target in panel["targets"]:
             if panel["type"] == "logs":
-                log_api.selection(target["expr"].replace("$job", ".*"), ["shop"])
+                log_api._Reader(target["expr"].replace("$job", ".*")).selection(["shop"])
                 continue
             text = (
                 target["expr"]

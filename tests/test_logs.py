@@ -23,7 +23,6 @@ from loglens.application.followers import DockerFollower, FileFollower, Places
 from loglens.application.helper import Helper
 from loglens.application.stream import StreamWatch
 from loglens.detection.snappy import unpack
-from loglens.domain.pattern import compile_safe
 from loglens.infrastructure import log_store
 from loglens.infrastructure.log_block import Block, build, level_of, levels_of
 from loglens.infrastructure.log_store import LogStore, Query
@@ -137,17 +136,6 @@ def test_levels_line_by_line_and_all_at_once():
     lines = some_lines(2_000, 3) + [b"[error] x", b'{"level":"warn"}', b"E0102 x", b"errors=0 ok"]
     clean = [x for x in lines if b"\n" not in x]
     assert levels_of(b"\n".join(clean)) == [level_of(x) for x in clean]
-
-
-@pytest.mark.parametrize("bad", ["(a+)+b", "(a|a)*b", r"(\w+\s?)*$", "[", "x" * 2_000])
-def test_patterns_that_would_never_end_are_refused(bad):
-    with pytest.raises(ValueError):
-        compile_safe(bad)
-
-
-@pytest.mark.parametrize("good", [r"(foo|bar)+x", r"user \d+ .*failed", r"(\d+\.){3}\d+", "a|b"])
-def test_ordinary_patterns_are_fine(good):
-    assert compile_safe(good).pattern == good.encode()
 
 
 # -- finding what is unusual in a stream --------------------------------------------
@@ -287,7 +275,9 @@ def test_grafana_can_read_the_logs(server):
     assert by_level == {"info": 1, "error": 2}
     code, answer = ask(server, "GET", "/loki/api/v1/query_range?query=" + quote('{app="x"} | json'))
     assert code == 400 and b"use |=" in answer
-    assert ask(server, "GET", "/loki/api/v1/query_range?query=" + quote('{app="x"} |~ "(a+)+"'))[0] == 400  # fmt: skip
+    for hard, code in (("(a+)+b", 200), ("(?=a)", 400), ("[", 400)):
+        path = "/loki/api/v1/query_range?query=" + quote('{app="x"} |~ "' + hard + '"')
+        assert ask(server, "GET", path)[0] == code
 
 
 def test_unusual_lines_reach_the_channel(tmp_path):

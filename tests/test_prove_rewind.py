@@ -1,6 +1,7 @@
 """`loglens prove` and `loglens rewind` on real projects in a temp folder."""
 
 import json
+import os
 import subprocess
 import sys
 
@@ -162,6 +163,21 @@ def test_rewind_there_and_back(project):
     assert (project / "deep" / "f.py").exists()
     assert not (project / "new.py").exists()
     assert subprocess.run(["git", "log", "--oneline"], capture_output=True).stdout == status
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no such right")
+def test_rewind_keeps_what_may_run(project):
+    script = project / "run.sh"
+    script.write_text("one\n")
+    script.chmod(0o755)
+    assert loglens("run", PY, "test_shop.py").exit_code == 0
+    script.write_text("two\n")
+    script.chmod(0o600)
+    (project / "shop.py").chmod(0o600)
+    (project / "shop.py").write_text("broken(")
+    assert loglens("rewind", "1", "--yes").exit_code == 0
+    assert script.read_text() == "one\n" and script.stat().st_mode & 0o777 == 0o700
+    assert (project / "shop.py").stat().st_mode & 0o777 == 0o600
 
 
 def test_rewind_asks_and_reports(project):

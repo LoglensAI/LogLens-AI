@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -16,6 +15,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from loglens import _vault
+from loglens.domain.pattern import Pattern, compile_text
 
 Labels = dict[str, str]
 Sample = tuple[str, Labels, float, float]  # name, labels, seconds, value
@@ -123,7 +123,7 @@ class MetricsStore:
             else self._db().execute("SELECT id, name, labels FROM series")
         )
         tests = [
-            (label, op, re.compile(f"(?:{value})") if op in ("=~", "!~") else value)
+            (label, op, compile_text(value) if op in ("=~", "!~") else value)
             for label, op, value in matchers
         ]
         found = []
@@ -166,10 +166,10 @@ class MetricsStore:
         }
 
 
-def _fits(value: str, op: str, want: str | re.Pattern) -> bool:
+def _fits(value: str, op: str, want: str | Pattern) -> bool:
     if op == "=":
         return value == want
     if op == "!=":
         return value != want
-    assert isinstance(want, re.Pattern)
-    return (want.fullmatch(value) is not None) == (op == "=~")
+    assert isinstance(want, Pattern)
+    return want.fullmatch(value) == (op == "=~")

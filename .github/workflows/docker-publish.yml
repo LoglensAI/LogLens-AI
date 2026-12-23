@@ -62,4 +62,5 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ env.DOCKERHUB_RW_TOKEN }}
           repository: ${{ env.IMAGE }}
+          short-description: "Local AI log analyzer: finds what is wrong in your logs and containers and explains it."
           readme-filepath: ./docs/DOCKER.md

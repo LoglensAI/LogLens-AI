@@ -31,7 +31,8 @@ Python starts.
 ## `loglens serve`
 
 A token on every address except this computer, compared in constant time; a second one that may only send; limits for the size
-of requests, also after unpacking; limits for regular expressions, so that nobody can keep it busy with one; no answer to web pages that you did
+of requests, also after unpacking; an own engine for regular expressions whose time grows only
+with the length of the text, so that nobody can keep it busy with one (like RE2, it has no look-ahead, look-behind and `\1`); no answer to web pages that you did
 not allow, and without a token only to programs of this computer. It never loads code from what it receives. One token for all programs means that a program can send errors in the name of another.
 
 ## `loglens debug`

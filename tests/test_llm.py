@@ -5,6 +5,7 @@ import json
 import os
 import urllib.error
 from unittest import mock
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -99,10 +100,11 @@ class TestLLMConfig:
 
 class TestProviders:
     def test_endpoints(self):
-        assert "api.openai.com" in get_provider(_cfg("openai")).endpoint()
-        assert "api.groq.com" in get_provider(_cfg("groq")).endpoint()
-        az = get_provider(_cfg("azure")).endpoint()
-        assert "res.openai.azure.com" in az and "/deployments/chat/" in az
+        host = lambda name: urlsplit(get_provider(_cfg(name)).endpoint()).hostname  # noqa: E731
+        assert host("openai") == "api.openai.com"
+        assert host("groq") == "api.groq.com"
+        assert host("azure") == "res.openai.azure.com"
+        assert "/deployments/chat/" in get_provider(_cfg("azure")).endpoint()
 
     def test_headers(self):
         assert get_provider(_cfg("openai")).headers()["Authorization"] == "Bearer test-key"

@@ -45,6 +45,7 @@ from loglens.detection.snappy import unpack
 from loglens.detection.templates import template_key
 from loglens.detection.trace import extract_frames
 from loglens.domain.models import Anomaly, LogEntry
+from loglens.domain.pattern import TooMuchWork
 from loglens.domain.redact import redact
 from loglens.domain.severity import canonical_level
 from loglens.infrastructure.log_block import LEVELS
@@ -483,13 +484,19 @@ class _Handler(BaseHTTPRequestHandler):
             and hmac.compare_digest(given.encode(), self.send_token.encode())
         )
 
+    def _allowed_origin(self) -> str:
+        """What the browser is told: from our own list, never what the request says."""
+        if "*" in self.origins:
+            return "*"
+        given = self.headers.get("Origin", "")
+        return next((known for known in self.origins if known == given), "")
+
     def _send(self, code: int, body: bytes, kind: str = "application/json") -> None:
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("X-Content-Type-Options", "nosniff")
-        origin = self.headers.get("Origin", "")
-        if origin and (origin in self.origins or "*" in self.origins):
-            self.send_header("Access-Control-Allow-Origin", origin)
+        if self.headers.get("Origin") and (allowed := self._allowed_origin()):
+            self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
         if len(body) > 2_000 and "gzip" in self.headers.get("Accept-Encoding", ""):
             body = gzip.compress(body, 1)
@@ -563,11 +570,10 @@ class _Handler(BaseHTTPRequestHandler):
         return self.rfile.read(size)
 
     def do_OPTIONS(self) -> None:  # noqa: N802 — a browser asks before it sends an error
-        origin = self.headers.get("Origin", "")
-        ok = origin in self.origins or "*" in self.origins
+        ok = self._allowed_origin()
         self.send_response(204 if ok else 403)
         if ok:
-            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Origin", ok)
             self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
             self.send_header("Access-Control-Allow-Methods", "POST")
             self.send_header("Access-Control-Max-Age", "86400")
@@ -607,7 +613,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             self._route(path, parts.query)
-        except (PromQLError, otlp.OtlpError, log_api.LogApiError) as exc:
+        except (PromQLError, otlp.OtlpError, log_api.LogApiError, TooMuchWork) as exc:
             self._json(400, {"status": "error", "errorType": "bad_data", "error": str(exc)})
         except BadRequest as exc:
             self._json(exc.code, {"status": "error", "errorType": exc.kind, "error": str(exc)})
@@ -618,7 +624,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OverflowError:
             self._json(400, {"status": "error", "errorType": "bad_data", "error": "a number is out of range"})  # fmt: skip
         except Exception:  # noqa: BLE001 — one bad request must not end the server
-            logger.exception("request %s failed", path)
+            logger.exception("request %s failed", path.replace("\r", "").replace("\n", ""))
             self.close_connection = True
             self._json(
                 500, {"status": "error", "errorType": "internal", "error": "see the server's log"}
