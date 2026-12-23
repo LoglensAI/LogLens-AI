@@ -101,7 +101,8 @@ jobs:
         run: |
           if [ -f ci/requirements/release.txt ]; then
             pip install --require-hashes -r ci/requirements/release.txt
-            pip install --no-deps --no-build-isolation .
+            python -m build --wheel --no-isolation --outdir wheel .
+            pip install --no-deps wheel/*.whl
           else # a tag from before 1.0
             pip install . pyinstaller
           fi
