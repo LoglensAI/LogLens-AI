@@ -101,6 +101,14 @@ def test_only_known_commands_run(project):
     assert not call("run_command", command=CHECK)["isError"]
 
 
+def test_paths_of_windows(monkeypatch):
+    from loglens.interface.mcp_cmd import _words
+
+    assert _words("a 'b c' \"d\" # e") == shlex.split("a 'b c' \"d\" # e")
+    monkeypatch.setattr("loglens.interface.mcp_cmd.os.name", "nt")
+    assert _words(r'"C:\\My Tools\\python.exe" x.py') == [r"C:\\My Tools\\python.exe", "x.py"]
+
+
 def test_patterns_do_not_allow_chains(project):
     server = Server([f"{shlex.quote(sys.executable)}*"], False, False)
     assert not call("run_command", server, command=CHECK)["isError"]

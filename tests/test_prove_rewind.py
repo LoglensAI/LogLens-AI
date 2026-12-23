@@ -91,6 +91,27 @@ def test_documentation_is_left_out(project):
     assert prove()["verdict"] == "nothing-to-test"
 
 
+def test_line_endings_of_git_for_windows_are_no_change(project):
+    """It stores LF and writes CRLF, so byte by byte every line differs from the commit."""
+    git("config", "core.autocrlf", "true")
+    text = SHOP.replace("amount * 2", "amount + amount") + "\n\ndef more():\n    return 1\n"
+    (project / "shop.py").write_bytes(text.replace("\n", "\r\n").encode())
+    (project / "test_shop.py").write_bytes(TESTS.replace("\n", "\r\n").encode())
+    (project / "logo.png").write_bytes(b"\0\n")
+    found = prove()
+    assert len(found["untested"]) == 2, found["untested"]
+    broken = text.replace("amount + amount", "amount * 9")
+    (project / "shop.py").write_bytes(broken.replace("\n", "\r\n").encode())
+    result = loglens("blame", "--yes", "--json", PY, "test_shop.py")
+    cause = json.loads(result.stdout.strip().splitlines()[-1])
+    assert cause["verdict"] == "found" and "amount * 9" in json.dumps(cause)
+    assert "def total" not in json.dumps(cause["culprits"])
+    assert loglens("undo", "--yes").exit_code == 0
+    assert (project / "shop.py").read_bytes() == broken.replace("amount * 9", "amount * 2").replace(
+        "\n", "\r\n"
+    ).encode()
+
+
 def test_failing_tests_come_first(project):
     (project / "shop.py").write_text(SHOP.replace("* 2", "* 9"))
     assert prove()["verdict"] == "fails"

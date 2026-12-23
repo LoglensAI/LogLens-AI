@@ -48,8 +48,18 @@ class _Lock:
         if os.name == "nt":
             import msvcrt
 
-            self.fh.seek(0)
-            msvcrt.locking(self.fh.fileno(), msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+            # LK_LOCK looks only once a second and gives up after ten.
+            end = time.monotonic() + 30
+            while True:
+                try:
+                    self.fh.seek(0)
+                    msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+                    return
+                except OSError:
+                    if time.monotonic() > end:
+                        self.fh.close()
+                        raise
+                    time.sleep(0.01)
         else:
             import fcntl
 

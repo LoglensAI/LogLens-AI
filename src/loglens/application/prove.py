@@ -202,6 +202,7 @@ def prove(
     commit, tree = project.tree_of(since)
     now = project.snapshot(argv)
     out.compared_with = f"commit {commit}"
+    tree = project.as_on_disk(tree, now.tree)
     changes = project.file_changes(tree, now.tree, read_project=True)
     if not changes:
         out.verdict = "no-change"

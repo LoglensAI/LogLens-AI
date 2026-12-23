@@ -188,6 +188,7 @@ class Project:
         check: bool = True,
         read_project: bool = False,
         worktree: str | None = None,
+        data: bytes | None = None,
     ) -> bytes:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env["GIT_DIR"] = str(self.gitdir)
@@ -199,7 +200,9 @@ class Project:
             env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = self._project_objects()
         cmd = ["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false",
                "-c", "core.longPaths=true", "-c", "advice.addEmbeddedRepo=false", *args]  # fmt: skip
-        r = subprocess.run(cmd, cwd=self.root, env=env, capture_output=True, check=False)
+        r = subprocess.run(
+            cmd, cwd=self.root, env=env, capture_output=True, check=False, input=data or b""
+        )
         if check and r.returncode != 0:
             raise StateError(r.stderr.decode("utf-8", "replace").strip()[:300] or "git failed")
         return r.stdout
@@ -207,7 +210,8 @@ class Project:
     def project_git(self, *args: str) -> str:
         """Read-only query against the project's own repository."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        r = subprocess.run(["git", *args], cwd=self.root, env=env, capture_output=True, check=False)
+        r = subprocess.run(["git", *args], cwd=self.root, env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, check=False)  # fmt: skip
         return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
 
     def _project_objects(self) -> str:
@@ -418,6 +422,54 @@ class Project:
         if not tree or rev.startswith("-"):
             raise StateError(f"{rev!r} is not a commit in this project.")
         return commit, tree
+
+    def as_on_disk(self, tree: str, now: str) -> str:
+        """The tree of a commit with the line endings its files have in the working folder.
+
+        Git for Windows stores LF and writes CRLF by default. Compared byte by byte, every line
+        of every file would have changed.
+        """
+        if self.project_git("config", "core.autocrlf").lower() != "true":
+            return tree
+        raw = self.git("diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=M",
+                       tree, now, read_project=True).split(b"\0")  # fmt: skip
+        rows = []
+        for i in range(0, len(raw) - 1, 2):
+            _mode, mode, old, new, _status = raw[i].split()
+            if mode.startswith(b"100"):
+                rows.append((mode, old, new, raw[i + 1]))
+        if not rows:
+            return tree
+        found = iter(self._blobs([x for _m, old, new, _p in rows for x in (old, new)]))
+        lines = []
+        for (mode, _old, new, path), before, after in zip(rows, found, found, strict=False):
+            if b"\r\n" in before or b"\0" in before or after.count(b"\n") != after.count(b"\r\n"):
+                continue
+            if b"\r\n" not in after:
+                continue
+            data = before.replace(b"\n", b"\r\n")
+            sha = new
+            if data != after:
+                sha = self.git("hash-object", "-w", "--stdin", data=data).strip()
+            lines.append(b"%s %s\t%s\0" % (mode, sha, path))
+        if not lines:
+            return tree
+        with tempfile.TemporaryDirectory(dir=self.dir) as folder:
+            index = os.path.join(folder, "index")
+            self.git("read-tree", tree, index=index, read_project=True)
+            self.git("update-index", "-z", "--index-info", index=index, read_project=True,
+                     data=b"".join(lines))  # fmt: skip
+            return self.git("write-tree", index=index, read_project=True).decode().strip()
+
+    def _blobs(self, names: Sequence[bytes]) -> list[bytes]:
+        out, at = [], 0
+        text = self.git("cat-file", "--batch", read_project=True, data=b"\n".join(names) + b"\n")
+        for _ in names:
+            end = text.index(b"\n", at)
+            size = int(text[at:end].split()[2])
+            out.append(text[end + 1 : end + 1 + size])
+            at = end + 1 + size + 1
+        return out
 
     # -- editing the real project ------------------------------------------- #
 

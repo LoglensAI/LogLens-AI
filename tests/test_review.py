@@ -1,6 +1,7 @@
 """`loglens review`: what it must find, what it must leave alone, and whole changes."""
 
 import json
+import os
 import subprocess
 import textwrap
 
@@ -250,11 +251,13 @@ def test_what_needs_no_reading(project):
 
 def test_other_forms(project, tmp_path):
     root, _git = project
-    (root / "pay" / "a,b:c.py").write_text("import nothere_at_all\n")
+    name = "a,b.py" if os.name == "nt" else "a,b:c.py"  # Windows has no colon in names
+    (root / "pay" / name).write_text("import nothere_at_all\n")
     out = CliRunner().invoke(
         app, ["review", "--github", "--sarif", "r.sarif", "--markdown", "r.md"]
     )
-    assert "::error file=pay/a%2Cb%3Ac.py,line=1,title=LogLens missing-package::" in out.output
+    shown = name.replace(",", "%2C").replace(":", "%3A")
+    assert f"::error file=pay/{shown},line=1,title=LogLens missing-package::" in out.output
     sarif = json.loads((root / "r.sarif").read_text())
     place = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
     assert place["region"]["startLine"] == 1 and sarif["version"] == "2.1.0"

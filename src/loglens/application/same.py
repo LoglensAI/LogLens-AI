@@ -77,7 +77,13 @@ def _tool_versions(root: Path, prefix: Path | None) -> dict[str, str]:
         version = ""
         if exe:
             try:
-                done = subprocess.run([exe, *args], capture_output=True, timeout=20, check=False)
+                done = subprocess.run(
+                    [exe, *args],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
                 version = _version((done.stdout + done.stderr).decode("utf-8", "replace"))
             except (OSError, subprocess.TimeoutExpired):
                 pass

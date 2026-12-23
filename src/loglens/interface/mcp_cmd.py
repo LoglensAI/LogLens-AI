@@ -84,6 +84,15 @@ class Refused(Exception):
     """A request the server does not carry out; the text goes back to the assistant."""
 
 
+def _words(command: str) -> list[str]:
+    """Like ``shlex.split``, but on Windows a backslash is a part of a path."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=False)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    if os.name == "nt":
+        lexer.escape = ""
+    return list(lexer)
+
+
 class Server:
     def __init__(self, allow: list[str], allow_any: bool, sealed: bool):
         self.allow, self.allow_any, self.sealed = allow, allow_any, sealed
@@ -102,14 +111,19 @@ class Server:
         if not command:
             raise Refused("No command given.")
         try:
-            argv = shlex.split(command)
+            argv = _words(command)
         except ValueError as exc:
             raise Refused(f"This command cannot be read: {exc}") from None
         chained = any(ch in command for ch in ";|&<>`$\n")
         if not self.allow_any:
+            from loglens.application.run_memory import command_text
+
             known = self._known()
-            matches = command in known or (
-                not chained and any(fnmatch.fnmatch(command, p) for p in self.allow)
+            # Other quotes are the same command, as long as no shell reads it.
+            matches = (
+                command in known
+                or (not chained and command_text(argv) in known)
+                or (not chained and any(fnmatch.fnmatch(command, p) for p in self.allow))
             )
             if not matches:
                 listed = ", ".join(sorted([*known, *self.allow])[:12]) or "none yet"

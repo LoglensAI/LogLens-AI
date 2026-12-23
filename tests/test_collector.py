@@ -212,8 +212,8 @@ def test_following_a_log_file_that_is_rotated(server, tmp_path):
     path, stop = tmp_path / "a.log", threading.Event()
     path.write_text("2025-01-01 00:00:00 ERROR x old\n")
     thread = threading.Thread(
-        target=serve_cmd._follow, args=(server.collector, "f", str(path), stop)
-    )
+        target=serve_cmd._follow, args=(server.collector, "f", str(path), stop), daemon=True
+    )  # a daemon: if this test fails, pytest must still be able to end
     thread.start()
     time.sleep(0.3)
     with open(path, "a") as fh:

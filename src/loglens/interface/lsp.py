@@ -30,7 +30,10 @@ SERVER_EVERY = 20.0  # seconds between two looks at the server in LOGLENS_URL
 
 
 def to_path(uri: str) -> str:
-    path = unquote(urlsplit(uri).path)
+    parts = urlsplit(uri)
+    path = unquote(parts.path)
+    if parts.netloc and parts.netloc != "localhost":  # \\server\share, \\wsl$\Ubuntu
+        return f"//{unquote(parts.netloc)}{path}".replace("/", os.sep)
     if os.name == "nt" or re.match(r"^/[A-Za-z]:", path):
         path = path.lstrip("/").replace("/", os.sep)
     return path
@@ -38,6 +41,8 @@ def to_path(uri: str) -> str:
 
 def to_uri(path: str) -> str:
     path = path.replace("\\", "/")
+    if path.startswith("//"):
+        return "file:" + quote(path)
     return "file://" + quote(path if path.startswith("/") else "/" + path)
 
 

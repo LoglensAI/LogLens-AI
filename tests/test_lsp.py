@@ -189,9 +189,14 @@ def test_strange_messages(project):
     assert editor.close() == 0
 
 
-@pytest.mark.parametrize("path", ["/a b/ü#?.py", "C:\\x y\\a.py"])
+@pytest.mark.parametrize("path", ["/a b/ü#?.py", "C:\\x y\\a.py", "\\\\wsl$\\Ubuntu\\a b.py"])
 def test_names_of_files(path):
-    if os.name != "nt" and path.startswith("C:"):
+    if os.name == "nt" and path.startswith("/"):
+        pytest.skip("not a full path on Windows")
+    if path.startswith("\\\\"):  # as VS Code writes it
+        assert to_path("file://wsl%24/Ubuntu/a%20b.py") == path.replace("\\", os.sep)
+        assert to_path(to_uri(path)) == path.replace("\\", os.sep)
+    elif os.name != "nt" and path.startswith("C:"):
         assert to_uri(path) == "file:///C%3A/x%20y/a.py"
     else:
         assert to_path(to_uri(path)) == path

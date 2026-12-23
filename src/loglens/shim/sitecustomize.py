@@ -63,6 +63,15 @@ def _install(out):
     # -- the last lines that ran, with what they changed (`loglens debug --steps`) --
 
     root = os.environ.get("LOGLENS_DEBUG_STEPS", "")
+    inside = os.path.join(os.path.normcase(os.path.realpath(root)), "") if root else ""
+    ours = {}  # file name -> whether it is code of the project
+
+    def is_ours(file):
+        if file not in ours:
+            path = os.path.normcase(os.path.realpath(file))
+            ours[file] = path.startswith(inside) and culprit().is_own(file)
+        return ours[file]
+
     before = {}
 
     def changes(frame):
@@ -87,7 +96,7 @@ def _install(out):
 
     def watch(frame, _event, _arg):
         file = frame.f_code.co_filename
-        if file.startswith(root) and culprit().is_own(file):
+        if is_ours(file):
             before[id(frame)] = {}
             changed = changes(frame)
             history.append([file, frame.f_lineno, frame.f_code.co_name, id(frame), changed])

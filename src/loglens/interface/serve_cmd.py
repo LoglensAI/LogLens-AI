@@ -142,31 +142,42 @@ def _alerting() -> Any:
 def _follow(collector: Any, app: str, path: str, stop: threading.Event) -> None:
     """Like ``tail -F``: new lines, also after the file was rotated or cut."""
     fh = None
-    inode, rest, first = 0, b"", True
+    inode, at, rest, first = -1, 0, b"", True
     while not stop.is_set():
         try:
             if fh is None:
                 fh = open(path, "rb")  # noqa: SIM115 — stays open between rounds
-                inode = os.fstat(fh.fileno()).st_ino
-                if first:
-                    fh.seek(0, os.SEEK_END)
+                info = os.fstat(fh.fileno())
+                if info.st_ino != inode or info.st_size < at:  # another file, or cut
+                    inode, rest = info.st_ino, b""
+                    at = info.st_size if first else 0
+                fh.seek(at)
             first = False
             data = fh.read(1 << 20)
             if data:
+                at = fh.tell()
                 *lines, rest = (rest + data).split(b"\n")
                 for line in lines:
                     collector.line(app, line.decode("utf-8", "replace").rstrip("\r"))
                 continue
-            now = os.stat(path)
-            if now.st_ino != inode or now.st_size < fh.tell():
+            if os.name == "nt":  # there, nobody can rename or delete a file that we keep open
                 fh.close()
-                fh, rest = None, b""
-                continue
-        except OSError:
+                fh = None
+            else:
+                now = os.stat(path)
+                if now.st_ino != inode or now.st_size < at:
+                    fh.close()
+                    fh = None
+                    continue
+        except OSError as exc:
             if fh is not None:
                 fh.close()
             fh, first = None, False
+            if isinstance(exc, FileNotFoundError):
+                inode = -1  # the next file of this name is a new one
         stop.wait(0.5)
+    if fh is not None:
+        fh.close()
 
 
 _sent_until = 0.0

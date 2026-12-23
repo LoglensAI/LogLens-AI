@@ -19,9 +19,12 @@ class LastChange:
 
 def git(folder: str, *args: str, timeout: float = 20.0) -> str | None:
     try:
+        # Without a stdin of its own, git would share ours. On Windows it then hangs while another
+        # thread of ours waits for input, as the language server always does.
         done = subprocess.run(
-            ["git", "-C", folder, *args], capture_output=True, timeout=timeout, check=False
-        )
+            ["git", "-C", folder, *args], stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=timeout, check=False,
+        )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
@@ -43,4 +46,5 @@ def last_change(file: str, line: int) -> LastChange | None:
 
 def root(folder: str) -> str | None:
     found = git(folder, "rev-parse", "--show-toplevel")
-    return found.strip() if found else None
+    # git writes C:/x on Windows, Python C:\\x.
+    return os.path.normpath(found.strip()) if found else None

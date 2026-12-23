@@ -325,7 +325,8 @@ class RunMemory:
             past = [self.project.tree_of(since)]
         else:
             past = self.project.past_trees(HISTORY_STEPS) if not starts else []
-        for commit, tree in past:
+        for commit, committed in past:
+            tree = self.project.as_on_disk(committed, now.tree)
             changes = self.project.file_changes(tree, now.tree, read_project=True)
             starts.append((f"commit {commit}", tree, changes))
         cause = Cause(argv=list(argv), started=time.time())
@@ -368,7 +369,9 @@ class RunMemory:
                 },
             )
             self.project.keep("cause/new", now.tree)
-            if self.project.has_tree(search.base_tree):  # else it is one of the user's commits
+            if (
+                good and not since and self.project.has_tree(search.base_tree)
+            ):  # else it is one of the user's commits
                 self.project.keep("cause/old", search.base_tree)
         return cause
 

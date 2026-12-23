@@ -28,7 +28,9 @@ import hashlib
 import os
 import secrets
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 from loglens import _policy
@@ -57,6 +59,14 @@ def write_private(path: str | os.PathLike, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
+        for wait in (0.01, 0.03, 0.1, 0.3, 1.0):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if os.name != "nt":
+                    raise
+                time.sleep(wait)  # somebody is reading it, or a virus scanner looks at it
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
@@ -97,7 +107,12 @@ def _own_key_file() -> Path:
 
 @functools.lru_cache(maxsize=2)
 def _run_key_command(command: str) -> str:
-    done = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=60)
+    # It may ask a person for a password, but must not read what is meant for us (editor, pipe).
+    typed = sys.stdin is not None and sys.stdin.isatty()
+    done = subprocess.run(
+        command, shell=True, capture_output=True, text=True, timeout=60,
+        stdin=None if typed else subprocess.DEVNULL,
+    )  # fmt: skip
     if done.returncode != 0 or not done.stdout.strip():
         raise VaultError(f"LOGLENS_KEY_COMMAND failed: {done.stderr.strip()[-200:]}")
     return done.stdout
