@@ -15,6 +15,11 @@ The release pushes with a key of its own, `RELEASE_KEY`, in the environment `rel
 `python scripts/protect_repo.py key` makes it, and makes a new one when you run it again. Nothing is tagged or published
 before the person who ran it has approved the release: **Actions > the run > Review deployments > release > Approve**.
 
+No password for PyPI is stored. PyPI trusts two workflows by name, `release.yml` and `publish-pypi.yml`, together with the
+environment `pypi`, which only runs on `main` can enter. Both are listed under
+[Publishing](https://pypi.org/manage/project/loglensai/settings/publishing/). **A new name for one of these files, the environment
+or the repository has to be entered there too.** `python scripts/protect_repo.py pypi` makes the environment.
+
 When you change `CLA.md`, run `python scripts/protect_repo.py cla`. Everybody then signs the new text with their next pull request.
 
 ## Single source of truth
@@ -37,7 +42,8 @@ step only starts if the previous one succeeded:
 |---|---|---|
 | `prepare` | Bumps `_version.py`, regenerates `CHANGELOG.md`, commits, tags `vX.Y.Z`, pushes with `RELEASE_KEY`, creates a **draft** GitHub Release. The tag also starts **Publish Docker image** | Must run on `main`; CI must be green on the commit (override: `skip_ci_check`); the new tag must not exist; the version must not already be on PyPI |
 | `binaries` | Calls `release-binaries.yml`: builds Linux / macOS arm64 / Windows (zip + MSI) / .deb, smoke-tests each binary (Windows also through `install.ps1`), attaches them and `install.sh` / `install.ps1` to the draft, pushes .deb to Cloudsmith, updates the Homebrew tap and Scoop bucket | Any failed build stops the release before PyPI |
-| `pypi` | Calls `publish-pypi.yml` for the same tag | Needs `PYPI_API_TOKEN`; skips files already uploaded |
+| `pypi-files` | Calls `publish-pypi.yml` for the same tag: builds, checks and signs the wheel and the source archive | Nothing is uploaded yet |
+| `pypi` | Uploads them | PyPI only accepts this workflow in the environment `pypi`; skips files already uploaded |
 | `publish` | Takes the release out of draft and marks it latest | Only after binaries and PyPI succeeded, so `/releases/latest` never points at a release without assets |
 | `verify` | Runs `scripts/verify_release.sh X.Y.Z --pypi --installers` | Fails unless tag == `_version.py` == PyPI latest == every asset present and downloadable via `/releases/latest/download/` |
 
