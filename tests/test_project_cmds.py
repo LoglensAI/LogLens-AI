@@ -58,6 +58,17 @@ def test_order_of_flag_file_and_default(project, monkeypatch):
     assert loglens(*analyze).exit_code == 0
 
 
+def test_config_does_not_show_a_typing_mistake_as_a_setting(project):
+    file = project / ".loglens.toml"
+    file.write_text("[analyze]\nfail-on = 'error'\n")
+    good = loglens("config")
+    assert good.exit_code == 0 and "analyze --fail-on = error" in good.output
+    file.write_text("[analyze]\nfial-on = 'error'\n")
+    for flags in ((), ("--json",)):
+        wrong = loglens("config", *flags)
+        assert wrong.exit_code == 2 and "fial-on" in wrong.output
+
+
 def test_found_from_a_subfolder_and_in_pyproject(project, monkeypatch):
     (project / "pyproject.toml").write_text("[tool.loglens.analyze]\nlimit = 7\n")
     (project / "sub").mkdir()

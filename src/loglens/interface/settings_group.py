@@ -58,8 +58,8 @@ class SettingsGroup(TyperGroup):
                 extra.setdefault("default_map", {command: defaults})
         return super().make_context(info_name, args, parent, **extra)
 
-    def _from_file(self, command: str) -> dict[str, Any]:
-        known = {
+    def known_options(self) -> dict[str, dict[str, Any]]:
+        return {
             name: {
                 o.lstrip("-").replace("-", "_"): p
                 for p in c.params
@@ -68,9 +68,11 @@ class SettingsGroup(TyperGroup):
             }
             for name, c in self.commands.items()
         }
+
+    def _from_file(self, command: str) -> dict[str, Any]:
         try:
             settings = load_settings(os.getcwd())
-            defaults = option_defaults(settings, known).get(command, {})
+            defaults = option_defaults(settings, self.known_options()).get(command, {})
         except SettingsError as exc:
             raise typer.BadParameter(str(exc)) from None
         except OSError:  # the current folder is gone

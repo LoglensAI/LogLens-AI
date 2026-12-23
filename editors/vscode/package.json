@@ -65,12 +65,12 @@
       },
       {
         "command": "loglens.debug",
-        "title": "Run a Command and Find the Cause of Its Error\u2026",
+        "title": "Run a Command and Find the Cause of Its Error…",
         "category": "LogLens"
       },
       {
         "command": "loglens.dev",
-        "title": "Start the Dev Server with Error Explanations\u2026",
+        "title": "Start the Dev Server with Error Explanations…",
         "category": "LogLens"
       },
       {
@@ -91,7 +91,7 @@
       },
       {
         "command": "loglens.prove",
-        "title": "Which of My Changes Do the Tests Check?\u2026",
+        "title": "Which of My Changes Do the Tests Check?…",
         "category": "LogLens"
       },
       {
@@ -228,7 +228,7 @@
     "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
-    "@vscode/vsce": "^3.0.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2"
   }
 }
