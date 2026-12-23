@@ -31,7 +31,7 @@ jobs:
       # Reports only, until run/blame/undo has been through a few Windows runs.
       - name: Verify run, blame, undo, why and guard
         continue-on-error: true
-        run: pytest tests/test_run_blame.py tests/test_rundiff.py tests/test_delta.py tests/test_machine_cmd.py -q
+        run: pytest tests/test_run_blame.py tests/test_rundiff.py tests/test_delta.py tests/test_machine_cmd.py tests/test_prove_rewind.py tests/test_project_cmds.py tests/test_signals.py tests/test_mcp.py tests/test_audit.py -q
 
   install-ps1-lint:
     name: Lint install.ps1 (PSScriptAnalyzer)
@@ -102,8 +102,17 @@ jobs:
       - name: Generate test fixture (so accuracy tests run, not skip)
         run: python tests/fixtures/generate_logs.py
 
+      # Ubuntu 24.04 forbids it by default; without it the tests of sealed runs would be skipped.
+      - name: Allow private namespaces (for the sealed-run tests)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Run test suite (with coverage floor)
         run: pytest -q --cov=loglens --cov-report=term-missing --cov-fail-under=65
+
+      - name: Say so if sealed runs could not be tested here
+        run: |
+          reason=$(python -c "from loglens.infrastructure.seal import available; print(available())")
+          if [ -n "$reason" ]; then echo "::warning::sealed-run tests were skipped: $reason"; fi
 
       - name: Guard against silent skips
         run: |

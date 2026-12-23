@@ -57,6 +57,10 @@ The detection pipeline runs locally, making the project suitable for environment
 
 * [Overview](#overview)
 * [Find what broke it](#find-what-broke-it)
+* [Trust AI-written code](#trust-ai-written-code)
+* [One standard for the project](#one-standard-for-the-project)
+* [Automation that looks after itself](#automation-that-looks-after-itself)
+* [Sealed runs](#sealed-runs)
 * [Ask your computer](#ask-your-computer)
 * [Key Features](#key-features)
 
@@ -131,6 +135,50 @@ Proof:
 The change can be a line of code, a Python package version, an environment variable or a value in `.env`. LogLens
 finds it by running your command again in private copies of the project, so your files are not touched. It works with
 any language and needs no AI and no account. Details: [run, blame and undo](docs/BLAME.md).
+
+## Trust AI-written code
+
+```bash
+loglens prove pytest -q   # which of these edits do the tests really check?
+loglens rewind 1          # go back to the last state that worked, committed or not
+loglens mcp --config      # let Claude Code, Cursor and others use run, blame, undo and prove
+```
+
+`prove` takes every edit out again in a private copy. If the tests still pass without it, nothing checks it. It also
+tells you when new tests pass on the old code, because then they prove nothing. Details: [prove, rewind and
+mcp](docs/AI_CODE.md).
+
+## One standard for the project
+
+```bash
+loglens check --init      # then: loglens check, the same for everyone and in CI
+loglens same              # "it works on my machine": what is different on yours?
+loglens logcheck          # secrets in logs, errors that vanish, messages that say nothing
+```
+
+Settings live in [`.loglens.toml`](docs/PROJECT.md), next to the code.
+
+## Automation that looks after itself
+
+```bash
+loglens flow nightly.toml           # retries what passes, repairs what you approved, stops at real errors
+loglens fleet --hosts all.txt "nginx -v"   # 197 are the same, these 3 are not
+loglens autopilot rules.toml        # approved fixes with limits, a check and a rollback
+loglens cluster -n shop             # each problem once, with the pods it hits
+loglens timeline app.log --metrics cpu.csv --deploys deploys.json   # what moved first?
+```
+
+Details: [flow, fleet, autopilot, cluster and timeline](docs/AUTOMATION.md).
+
+## Sealed runs
+
+```bash
+loglens seal npm test     # no network, no access to your keys, no changes outside this project
+```
+
+Works for `run`, `blame`, `prove` and `mcp` too, with `--sealed`. If a command can't be sealed, it does not run. What
+LogLens does by itself is written to a log that shows every later change: `loglens audit`. Linux and WSL. Details:
+[security](docs/SECURITY_MODEL.md).
 
 ## Ask your computer
 

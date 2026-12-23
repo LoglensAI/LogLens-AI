@@ -22,6 +22,12 @@ Please include:
 We aim to acknowledge reports within 5 business days and to provide a
 remediation timeline after triage.
 
+## Running commands you don't fully trust
+
+`loglens seal`, and `--sealed` for `run`, `blame`, `prove` and `mcp`, run a command without network, secrets or writes
+outside the project. What this covers and what it does not is in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md). A
+way out of a sealed run is a security vulnerability; please report it as described above.
+
 ## Data-handling notes for users
 
 LogLens AI is designed to run **locally**. Detection never leaves your machine.

@@ -11,7 +11,9 @@ DAYS = 90
 def _disk_words(event):
     """Event 153 is a request that was slow and tried again; the others are failures."""
     codes = (event or {}).get("codes")
-    return "slow requests that were tried again" if codes == ["153"] else "disk errors"
+    if codes == ["153"]:
+        return "slow requests that were tried again (event 153)"
+    return "disk errors" + (f" (event {', '.join(codes)})" if codes else "")
 
 
 _HOW = {
@@ -38,8 +40,9 @@ def _stopping(stops, crashes, span, gpu_resets):
     elif usual == "sleep":
         what = "It often goes down while asleep"
         do = (
-            "Update the BIOS and the graphics driver. Until then use Hibernate or Shut down "
-            "instead of closing the lid."
+            "First check the simple reason: the battery may run empty during sleep. Use Hibernate or "
+            "Shut down overnight for a few days. If it still happens, or it was plugged in, update "
+            "the BIOS and the graphics driver."
         )
     elif usual == "power":
         what = "It often stops without Windows noticing why"

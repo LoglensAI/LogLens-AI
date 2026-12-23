@@ -251,9 +251,9 @@ def test_compose_with_all_or_no_edits(project, tmp_path, old, new):
 
     p = Project(project, tmp_path / "s")
     (project / "f.txt").write_bytes(old)
-    a = p._store_files()
+    a = p.store_files()
     (project / "f.txt").write_bytes(new)
-    b = p._store_files()
+    b = p.store_files()
     spans = [c.span for c in p.file_changes(a, b)]
     if None not in spans:
         assert compose(old, new, spans) == new
@@ -302,13 +302,13 @@ def test_quick_edit_of_the_same_size_is_noticed(project, tmp_path):
     # git compares times in whole seconds: save, edit within that second, look later.
     p = Project(project, tmp_path / "s")
     (project / "a.py").write_text("print(0)\n")
-    p._store_files()
+    p.store_files()
     time.sleep(1.05 - time.time() % 1)
     (project / "a.py").write_text("print(1)\n")
-    first = p._store_files()
+    first = p.store_files()
     (project / "a.py").write_text("print(2)\n")
     time.sleep(1.05 - time.time() % 1)
-    assert p._store_files() != first
+    assert p.store_files() != first
 
 
 def test_git_worktree(project, tmp_path, monkeypatch):
@@ -466,3 +466,21 @@ def test_other_pytest_options_are_kept(project):
     ]  # fmt: skip
     assert only_these_tests(["npm", "test"], ids, project) is None
     assert only_these_tests(["pytest"], [], project) is None
+
+
+def test_sealed_blame_and_run(project, tmp_path):
+    from loglens.infrastructure import seal
+
+    if seal.available():
+        pytest.skip(seal.available())
+    outside = tmp_path / "outside"
+    (project / "shop.py").write_text(
+        f"{GOOD}\ntry:\n    open({str(outside)!r}, 'a').write('x')\nexcept OSError:\n    pass\n"
+    )
+    assert loglens("run", "--sealed", PY, "shop.py").exit_code == 0
+    text = (project / "shop.py").read_text()
+    (project / "shop.py").write_text(text.replace("price * qty", "price + qty"))
+    assert loglens("run", "--sealed", PY, "shop.py").exit_code == 1
+    cause = blame("--sealed", PY, "shop.py")
+    assert [c["what"] for c in cause["culprits"]] == ["shop.py line 4"]
+    assert not outside.exists()

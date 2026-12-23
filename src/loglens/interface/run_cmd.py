@@ -34,7 +34,20 @@ def _split(args: list[str]) -> tuple[list[str], bool]:
     return args, len(args) == 1 and any(ch in args[0] for ch in " \t|&;<>$")
 
 
-def execute(argv: list[str], shell: bool) -> tuple[int, list[str], float]:
+def seal_or_stop(argv: list[str], shell: bool, write: list[str], net: bool = False) -> list[str]:
+    """The command that runs ``argv`` sealed. Ends LogLens when that is not possible."""
+    from loglens.infrastructure import seal
+
+    problem = seal.available()
+    if problem:
+        _stop(f"Not run, because it could not be sealed. {problem}")
+    command = ["/bin/sh", "-c", argv[0]] if shell else argv
+    return seal.wrap(command, write=write, allow_net=net)
+
+
+def execute(
+    argv: list[str], shell: bool, env: dict[str, str] | None = None
+) -> tuple[int, list[str], float]:
     """Run a command with its output shown as it comes. Returns code, lines, seconds."""
     tail: deque[str] = deque(maxlen=MAX_LINES)
     command: str | list[str] = argv[0] if shell else argv
@@ -43,9 +56,9 @@ def execute(argv: list[str], shell: bool) -> tuple[int, list[str], float]:
     t0 = time.monotonic()
     try:
         if os.name == "posix" and sys.stdout.isatty():
-            code = _run_in_terminal(command, shell, tail)
+            code = _run_in_terminal(command, shell, tail, env)
         else:
-            code = _run_with_pipes(command, shell, tail)
+            code = _run_with_pipes(command, shell, tail, env)
     except OSError as exc:
         text = f"{argv[0]}: {exc.strerror or exc}"
         print(text, file=sys.stderr)
@@ -83,8 +96,12 @@ def _wait(proc: subprocess.Popen) -> int:
             return 130
 
 
-def _run_with_pipes(command: str | list[str], shell: bool, tail: deque[str]) -> int:
-    proc = subprocess.Popen(command, shell=shell, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def _run_with_pipes(
+    command: str | list[str], shell: bool, tail: deque[str], env: dict[str, str] | None
+) -> int:
+    proc = subprocess.Popen(
+        command, shell=shell, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+    )
     lock = threading.Lock()
 
     def pump(source, sink) -> None:
@@ -116,7 +133,9 @@ def _run_with_pipes(command: str | list[str], shell: bool, tail: deque[str]) -> 
     return code
 
 
-def _run_in_terminal(command: str | list[str], shell: bool, tail: deque[str]) -> int:
+def _run_in_terminal(
+    command: str | list[str], shell: bool, tail: deque[str], env: dict[str, str] | None
+) -> int:
     """Give the command a terminal of its own so that it keeps its colours."""
     import fcntl
     import pty
@@ -129,7 +148,7 @@ def _run_in_terminal(command: str | list[str], shell: bool, tail: deque[str]) ->
         mode = termios.tcgetattr(theirs)
         mode[1] &= ~termios.OPOST  # leave line ends alone; the real terminal handles them
         termios.tcsetattr(theirs, termios.TCSANOW, mode)
-        proc = subprocess.Popen(command, shell=shell, stdout=theirs, stderr=theirs)
+        proc = subprocess.Popen(command, shell=shell, stdout=theirs, stderr=theirs, env=env)
     finally:
         os.close(theirs)
 
@@ -174,6 +193,9 @@ def run(
     quiet: bool = typer.Option(
         False, "--quiet", "-q", help="On failure print only the new lines, not the full output."
     ),
+    sealed: bool = typer.Option(
+        False, "--sealed", help="No network, no secrets, no writes outside the project (Linux)."
+    ),
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON (for tools)."),
 ) -> None:
     """Run any command and remember when it works.
@@ -197,11 +219,18 @@ def run(
     except (StateError, OSError) as exc:  # never stand between the user and the command
         console.print(f"[yellow][LogLens][/yellow] not tracking this run: {escape(str(exc))}")
 
+    command, use_shell, env = argv, shell, None
+    if sealed:
+        from loglens.infrastructure.seal import clean_env
+
+        root = memory.project.root if memory else os.getcwd()
+        command, use_shell = seal_or_stop(argv, shell, [str(root)]), False
+        env = clean_env(dict(os.environ))
     if quiet or as_json:
         t0 = time.monotonic()
         try:
             done = subprocess.run(
-                argv[0] if shell else argv, shell=shell,
+                command[0] if use_shell else command, shell=use_shell, env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
             )  # fmt: skip
             code, lines = done.returncode, done.stdout.decode("utf-8", "replace").splitlines()
@@ -209,7 +238,7 @@ def run(
             code, lines = 127, [f"{argv[0]}: {exc.strerror or exc}"]
         seconds = time.monotonic() - t0
     else:
-        code, lines, seconds = execute(argv, shell)
+        code, lines, seconds = execute(command, use_shell, env)
     if memory is None or before is None:
         if quiet or as_json:
             print("\n".join(lines))
@@ -224,8 +253,8 @@ def run(
     if blame_now and out.status == "failed":
         if not (as_json or quiet):
             _show_outcome(out, offer=False)
-        if yes or _agree(memory, argv, shell):
-            cause = _find(memory, argv, shell, show=not as_json)
+        if yes or _agree(memory, argv, shell, sealed):
+            cause = _find(memory, argv, shell, show=not as_json, sealed=sealed)
     if as_json:
         print(json.dumps(_outcome_json(argv, out, cause)))
     elif quiet:
@@ -249,6 +278,9 @@ def blame(
     max_minutes: float = typer.Option(15.0, "--max-minutes", help="Stop after this long."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask before running again."),
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON (for tools)."),
+    sealed: bool = typer.Option(
+        False, "--sealed", help="No network, no secrets, no writes outside the copy (Linux)."
+    ),
     demo: bool = typer.Option(False, "--demo", help="See it work on a small made-up project."),
 ) -> None:
     """Find the exact change that broke a command, and prove it.
@@ -267,11 +299,13 @@ def blame(
 
     try:
         argv, shell = _split(ctx.args) if ctx.args else memory.last_failure()
-        if not yes and not _agree(memory, argv, shell):
+        if sealed:
+            seal_or_stop(argv, shell, [])
+        if not yes and not _agree(memory, argv, shell, sealed):
             raise typer.Exit(1)
         cause = _find(
             memory, argv, shell, show=not as_json,
-            since=since, max_runs=max_runs, max_seconds=max_minutes * 60,
+            since=since, max_runs=max_runs, max_seconds=max_minutes * 60, sealed=sealed,
         )  # fmt: skip
     except StateError as exc:
         _stop(str(exc))
@@ -444,7 +478,7 @@ def _memory_or_exit() -> RunMemory:
         raise
 
 
-def _agree(memory: RunMemory, argv: list[str], shell: bool) -> bool:
+def _agree(memory: RunMemory, argv: list[str], shell: bool, sealed: bool = False) -> bool:
     from loglens.application.run_memory import command_text
 
     if not sys.stdin.isatty():
@@ -452,8 +486,17 @@ def _agree(memory: RunMemory, argv: list[str], shell: bool) -> bool:
         return False
     console.print(
         f"This runs [bold]{escape(command_text(argv))}[/bold] several times in private copies of "
-        "your project.\nYour files are safe, but databases and web services it uses are the real ones."
+        "your project."
     )
+    if sealed:
+        console.print(
+            "It is sealed: no network, no secrets, and nothing outside the copy can change."
+        )
+    else:
+        console.print(
+            "Your files are safe, but databases and web services it uses are the real ones."
+            + (" `--sealed` cuts them off." if sys.platform.startswith("linux") else "")
+        )
     seconds, tests = memory.expected_effort(argv, shell)
     if tests:
         what = "the test that failed" if tests == 1 else f"the {tests} tests that failed"
@@ -655,7 +698,8 @@ def _outcome_json(argv: list[str], out: Outcome, cause: Cause | None) -> dict:
 
 
 def register(app: typer.Typer) -> None:
-    app.command(context_settings=dict(_PASS_THROUGH))(run)
-    app.command(context_settings=dict(_PASS_THROUGH))(blame)
-    app.command()(undo)
-    app.command()(fixes)
+    panel = "Everyday development"
+    app.command(context_settings=dict(_PASS_THROUGH), rich_help_panel=panel)(run)
+    app.command(context_settings=dict(_PASS_THROUGH), rich_help_panel=panel)(blame)
+    app.command(rich_help_panel=panel)(undo)
+    app.command(rich_help_panel=panel)(fixes)

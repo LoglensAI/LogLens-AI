@@ -103,7 +103,9 @@ def failure_lines(lines: Iterable[str], known: Collection[str] = ()) -> list[str
         if _GENERIC.search(norm) or len(re.findall(r"[a-z]", norm)) < 4 or norm in seen:
             continue
         # Source lines quoted by a traceback, such as "raise ValueError(...)".
-        if not marked and re.match(r"^\W*(?:raise|except|assert|throw|return|if)\b", norm):
+        if not marked and re.match(
+            r"^(?:<n>|\W)*(?:raise|except|assert|throw|catch|return|if)\b", norm
+        ):
             continue
         if known and line_key(line) in known:
             continue

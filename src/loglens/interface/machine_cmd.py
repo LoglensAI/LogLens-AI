@@ -417,4 +417,4 @@ def _show_verdict(facts: dict, title: str = "") -> None:
 
 def register(app: typer.Typer) -> None:
     for command in (why, guard, wrapped, verdict):
-        app.command()(command)
+        app.command(rich_help_panel="Your computer")(command)

@@ -71,6 +71,17 @@ See [BLAME.md](BLAME.md).
 
 ---
 
+## More commands
+
+| Commands | Page |
+|---|---|
+| `prove`, `rewind`, `mcp` | [AI_CODE.md](AI_CODE.md) |
+| `check`, `same`, `logcheck`, `config` and `.loglens.toml` | [PROJECT.md](PROJECT.md) |
+| `flow`, `fleet`, `autopilot`, `cluster`, `timeline` | [AUTOMATION.md](AUTOMATION.md) |
+| `seal`, `audit` | [SECURITY_MODEL.md](SECURITY_MODEL.md) |
+
+---
+
 ## `why`, `guard`, `verdict` and `wrapped`
 
 Find the first sign before a crash, get warned when it returns, and see how healthy a computer is.

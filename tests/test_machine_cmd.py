@@ -294,3 +294,4 @@ def test_stops_are_explained_by_how_they_happen():
         findings = judge({**facts, "stops": {how: 45, "bluescreen": 5}})[2]
         assert words in findings[0][0]
         assert "5 with a blue screen" in findings[0][1]
+    assert "battery may run empty" in judge({**facts, "stops": {"sleep": 45}})[2][0][2]

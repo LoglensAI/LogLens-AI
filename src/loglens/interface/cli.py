@@ -26,7 +26,17 @@ from loglens.domain.severity import (
     get_severity,
 )
 from loglens.infrastructure.output.terminal import LiveProgress
-from loglens.interface import machine_cmd, run_cmd
+from loglens.interface import (
+    dev_cmd,
+    fleet_cmd,
+    machine_cmd,
+    mcp_cmd,
+    ops_cmd,
+    project_cmd,
+    run_cmd,
+    signals_cmd,
+)
+from loglens.interface.settings_group import SettingsGroup
 
 
 def _reset_sigpipe() -> None:
@@ -131,6 +141,7 @@ def _load():
 
 app = typer.Typer(
     name="loglens",
+    cls=SettingsGroup,
     help=(
         "LogLens AI — intelligent, local log analysis and anomaly detection.\n\n"
         "Run [bold]loglens COMMAND --help[/bold] to see a command's flags and examples "
@@ -3725,8 +3736,17 @@ daemon_app = typer.Typer(
     add_completion=False,
 )
 app.add_typer(daemon_app, name="daemon")
-run_cmd.register(app)
-machine_cmd.register(app)
+for _module in (
+    run_cmd,
+    dev_cmd,
+    mcp_cmd,
+    project_cmd,
+    ops_cmd,
+    fleet_cmd,
+    signals_cmd,
+    machine_cmd,
+):
+    _module.register(app)
 
 
 @daemon_app.command("start")
@@ -3903,8 +3923,12 @@ def main() -> None:
     daemon is down, unreachable, or errors, we fall straight through to running
     in-process, so behaviour never regresses.
     """
-    _reset_sigpipe()
     argv = sys.argv[1:]
+    if argv[:1] == ["__seal__"]:  # the standalone build has no Python to run the helper with
+        from loglens.infrastructure.seal import main as seal_main
+
+        raise SystemExit(seal_main(argv[1:]))
+    _reset_sigpipe()
     if _should_forward(argv):
         try:
             from loglens.application import daemon as d

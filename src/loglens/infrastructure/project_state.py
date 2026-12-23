@@ -12,6 +12,7 @@ its name nor its content looks secret; otherwise just a hash is kept.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -29,6 +30,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from loglens.domain.redact import redact
+from loglens.infrastructure import seal
 
 MAX_FILE_BYTES = 20_000_000  # larger files are not stored
 MAX_COPY_BYTES = 50_000_000  # larger ignored folders are linked, not copied
@@ -229,7 +231,7 @@ class Project:
         (self.gitdir / "info").mkdir(exist_ok=True)
         (self.gitdir / "info" / "exclude").write_text(_EXCLUDE, encoding="utf-8")
 
-    def _store_files(self) -> str:
+    def store_files(self) -> str:
         """Store the working files as a tree and return its id."""
         self._init()
         main = self.gitdir / "index"
@@ -271,7 +273,7 @@ class Project:
 
     def snapshot(self, argv: Sequence[str]) -> Snapshot:
         snap = Snapshot(
-            tree=self._store_files(), head=self.project_git("rev-parse", "-q", "--verify", "HEAD")
+            tree=self.store_files(), head=self.project_git("rev-parse", "-q", "--verify", "HEAD")
         )
         prefix = python_prefix(argv, self.root)
         if prefix:
@@ -362,6 +364,34 @@ class Project:
 
     def blob(self, sha: str) -> bytes:
         return self.git("cat-file", "blob", sha, read_project=True)
+
+    def restore(self, now: str, target: str) -> list[str]:
+        """Change the working files from the state ``now`` to the state ``target``."""
+        changed = self.file_changes(now, target, read_project=True)
+        done = []
+        for change in changed:
+            if change.name in done:
+                continue
+            done.append(change.name)
+            path = self.root / change.name
+            if change.new is None:
+                path.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):  # leave no empty folders behind
+                    for folder in path.parents:
+                        if folder == self.root:
+                            break
+                        folder.rmdir()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            mode = self.git("ls-tree", target, "--", change.name, read_project=True)[:6]
+            if mode == b"120000":
+                path.unlink(missing_ok=True)
+                os.symlink(os.fsdecode(self.blob(change.new)), path)
+                continue
+            path.write_bytes(self.blob(change.new))
+            if os.name == "posix":
+                os.chmod(path, 0o755 if mode == b"100755" else 0o644)
+        return done
 
     def past_trees(self, steps: Iterable[int]) -> list[tuple[str, str]]:
         """(commit, tree) for HEAD~n of the project's own history, where it exists."""
@@ -501,10 +531,12 @@ class Workshop:
         prefix: str,
         overlays: Path,
         shell: bool = False,
+        sealed: bool = False,
     ):
         self.project = project
         self.argv = list(argv)
         self.shell = shell
+        self.sealed = sealed
         self.base_tree = base_tree
         self.changes = list(changes)
         self.prefix = Path(prefix) if prefix else None
@@ -683,12 +715,19 @@ class Workshop:
                 command[0] = exe
             elif local.exists():
                 command[0] = str(local)
+        shell = self.shell
+        if self.sealed:
+            command = ["/bin/sh", "-c", command] if isinstance(command, str) else command
+            shell = False
+            env = seal.clean_env(env)
+            # Linked folders lead back to the real ones, which stay read-only.
+            command = seal.wrap(command, write=[str(self.dir)])
         t0 = time.monotonic()
         with tempfile.TemporaryFile() as out:
             kwargs: dict = {"start_new_session": True} if os.name == "posix" else {}
             try:
                 proc = subprocess.Popen(
-                    command, shell=self.shell, cwd=self.workdir, env=env,
+                    command, shell=shell, cwd=self.workdir, env=env,
                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **kwargs,
                 )  # fmt: skip
             except OSError as exc:

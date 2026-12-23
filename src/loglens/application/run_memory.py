@@ -48,6 +48,7 @@ from loglens.infrastructure.project_state import (
 MAX_KNOWN = 50_000  # lines remembered per command
 GOOD_RUNS = 5  # a line not seen in this many good runs counts as new again
 MAX_FIXES = 500
+MAX_STATES = 30
 MAX_TESTS = 30  # failing tests that are run again on their own
 MAX_PATCH = 4_000  # characters of a learned fix
 # Ended by Ctrl-C, a closed terminal or a plain `kill`: says nothing about the project.
@@ -154,11 +155,13 @@ class RunMemory:
             known.update({line_key(x): count for x in lines[-MAX_KNOWN:]})
             known = {k: n for k, n in known.items() if n > count - GOOD_RUNS}
             self.project.keep(f"good/{key}", before.tree)
+            self._remember_state(before.tree, argv, now)
             _save(
                 path,
                 {
                     "argv": list(argv),
                     "shell": shell,
+                    "by": self._who(record),
                     "count": count,
                     "known": known,
                     "good": {"when": now, "seconds": seconds, "snapshot": before.to_json()},
@@ -191,7 +194,7 @@ class RunMemory:
             }
         )
         self.project.keep(f"bad/{key}", before.tree)
-        record.update(argv=list(argv), shell=shell, broke=broke)
+        record.update(argv=list(argv), shell=shell, broke=broke, by=self._who(record))
         record["failed"] = {
             "seconds": seconds,
             "signature": sig,
@@ -202,6 +205,47 @@ class RunMemory:
         _save(path, record)
         _save(self.project.dir / "last.json", {"argv": list(argv), "shell": shell})
         return out
+
+    @staticmethod
+    def _who(record: dict) -> str:
+        """Who may repeat this command: once a person ran it, it stays theirs."""
+        person = not os.environ.get("LOGLENS_RUN_BY")
+        return "" if person or (record and not record.get("by")) else os.environ["LOGLENS_RUN_BY"]
+
+    # -- going back ---------------------------------------------------------- #
+
+    def _remember_state(self, tree: str, argv: Sequence[str], when: float) -> None:
+        """Keep the last states in which something worked, newest first."""
+        path = self.project.dir / "states.json"
+        states = _load(path, [])
+        command = redact(command_text(argv))
+        if states and states[0]["tree"] == tree:
+            if command not in states[0]["commands"]:
+                states[0]["commands"] = [command, *states[0]["commands"]][:5]
+            states[0]["when"] = when
+        else:
+            states.insert(0, {"tree": tree, "commands": [command], "when": when})
+        for n, state in enumerate(states[:MAX_STATES]):
+            self.project.keep(f"state/{n}", state["tree"])
+        _save(path, states[:MAX_STATES])
+
+    def states(self) -> list[dict]:
+        found = _load(self.project.dir / "states.json", [])
+        return [s for s in found if self.project.has_tree(s["tree"])]
+
+    def rewind(self, tree: str) -> tuple[list[str], str]:
+        """Put the project's files back to ``tree``. Returns the files and the tree before.
+
+        Git history, the staging area and ignored files are not touched.
+        """
+        now = self.project.store_files()
+        self.project.keep("before-rewind", now)
+        files = self.project.restore(now, tree)
+        _save(self.project.dir / "before-rewind.json", {"tree": now, "when": time.time()})
+        return files, now
+
+    def before_rewind(self) -> str:
+        return str(_load(self.project.dir / "before-rewind.json", {}).get("tree", ""))
 
     def _learn(
         self, broke: dict, now: Snapshot, argv: Sequence[str], fixes: list, out: Outcome
@@ -264,6 +308,7 @@ class RunMemory:
         since: str = "",
         max_runs: int = 60,
         max_seconds: float = 900.0,
+        sealed: bool = False,
         progress: Callable[[str, int], None] = lambda _msg, _runs: None,
     ) -> Cause:
         """Prove which change since the last good state makes the command fail."""
@@ -293,6 +338,7 @@ class RunMemory:
             self, argv, shell, now, known, timeout, max_runs, max_seconds, progress, cause
         )
         cause.from_commits = not (good and not since) and not since
+        search.sealed = sealed
         search.good_head = good["snapshot"].get("head", "") if good and not since else ""
         # A failure seen in the real folder must also be the one seen in the copy.
         recorded = record.get("failed", {}).get("signature")
@@ -501,6 +547,7 @@ class _Search:
         self.output: list[str] = []
         self.good_head = ""
         self.tests: list[str] = []
+        self.sealed = False
 
     def trial(self, shop: Workshop, applied: Sequence[Change]) -> Trial:
         if self.cause.runs >= self.max_runs or time.time() > self.deadline:
@@ -544,6 +591,7 @@ class _Search:
             prefix=self.now.prefix,
             overlays=self.memory.state / "packages",
             shell=self.shell,
+            sealed=self.sealed,
         )
         self.cause.shared = shop.shared
         return shop
