@@ -1,4 +1,6 @@
-# why, guard, verdict and wrapped
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Machine health: why, guard, verdict, wrapped
 
 These commands read the event log your computer keeps anyway: Windows (also from inside WSL), Linux and macOS.
 They only read, need no administrator rights, and send nothing anywhere. Add `--demo` to see each one on made-up data.

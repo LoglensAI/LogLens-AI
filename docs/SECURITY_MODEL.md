@@ -1,6 +1,8 @@
-# What LogLens protects, and what it does not
+[LogLens AI](../README.md) / [Documentation](README.md)
 
-How to set it up in a company: [ENTERPRISE.md](ENTERPRISE.md).
+# Security model
+
+What LogLens protects, how, and where the limits are. How to set it up in a company: [ENTERPRISE.md](ENTERPRISE.md).
 
 ## Data on disk
 
@@ -81,7 +83,7 @@ exits 1. Somebody who can write the file could rebuild all of it, or cut off its
 * set `LOGLENS_AUDIT_KEY` where the commands run, so that entries are signed, or
 * note the last hash somewhere else and check it with `loglens audit --expect HASH`.
 
-## How LogLens itself is checked
+## How the project is checked
 
 | | |
 |---|---|

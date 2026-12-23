@@ -1,4 +1,6 @@
-# What you may do with LogLens AI
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Licensing
 
 LogLens AI is **source-available**. You can read the whole code, use it, change it and help to
 improve it. What you cannot do is turn it into a competitor. The terms are the

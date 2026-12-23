@@ -1,9 +1,11 @@
-# Running LogLens in a company
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# LogLens for companies
 
 What an administrator or security team needs to know: how to install it, where data goes, what can be forbidden, and what
 LogLens does **not** give you.
 
-## In short
+## Summary
 
 * Everything runs on your machines. There is no account, no telemetry and no server of ours.
 * What LogLens keeps and learns from your logs is encrypted with your key (AES-256-GCM).
@@ -74,7 +76,7 @@ policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy
 * **Health:** `GET /healthz`.
 * Pin a version or a digest of the image instead of `latest`.
 
-## Checking what you install
+## Verify what you install
 
 ```bash
 gh attestation verify loglensai-*.whl --repo LoglensAI/LogLens-AI
@@ -84,7 +86,7 @@ pip install --require-hashes -r requirements.txt
 The SBOM is attached to the build. Dependencies are checked against known vulnerabilities every week, and updates come as
 pull requests.
 
-## What is not there
+## What is not included
 
 Be aware of this before you decide:
 

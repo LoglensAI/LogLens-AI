@@ -1,9 +1,11 @@
-# Teach LogLens your logs
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Training on your own logs
 
 LogLens finds problems without training. With a few examples of what a problem is **for you**, it gets much better: from F1 0.91 to 0.996 on
 the HDFS logs, with 2,000 labelled blocks. Everything happens on your computer, needs no GPU, and takes seconds to a minute.
 
-## Three steps
+## Train a model in three steps
 
 **1. Say which lines were problems.** Write a small text file next to your log:
 
@@ -42,7 +44,7 @@ it and judges sessions by their steps.
 Labels inside the log work as well: `--format bgl` (the first word is `-` for normal lines), `jsonl` (`{"label": 1, "line": "..."}`) or `labeled`
 (`1<TAB>line`).
 
-## What you can rely on
+## Guarantees
 
 * **The test is honest.** It learns from the first part of the log and is tested on what came later, as in real use. A random split would
   show it nearly the same lines in both parts. For the final model it then learns from everything.
@@ -67,7 +69,7 @@ loglens models import shop.model
 loglens models delete shop 1
 ```
 
-## How models are stored
+## Storage and security
 
 In `~/.loglens/trained`, encrypted with AES-256-GCM with your key ([ENTERPRISE.md](ENTERPRISE.md#keys)), readable by you only. A model holds
 numbers, and for sessions the forms of the most common lines without their ids and numbers. It holds no code. A changed or damaged file is refused. Each is written in one step, so a
@@ -75,7 +77,7 @@ crash leaves no half model, and two trainings at the same time get two versions.
 
 `export` writes the copy encrypted with the same key, so the other computer needs that key. `--plain` writes it unencrypted.
 
-## What is not there
+## Limits
 
 One training runs on one computer and in memory: a million lines take 50 seconds and 2 GB. There is no neural model to train, no training on many
 machines and no web page for labels.

@@ -1,6 +1,8 @@
-# The SDK
+[LogLens AI](../README.md) / [Documentation](README.md)
 
-## One line
+# SDK
+
+## Quick start
 
 ```python
 import loglens
@@ -38,9 +40,9 @@ thread of its own.
 | `logs=False` | | Don't send the log lines to the server. By default they go there, for `loglens logs`. |
 | `cooldown`, `max_per_hour` | | Seconds before the same alert is sent again (300), and the limit of all alerts (30) |
 | `rca=False` | | Alerts never ask a language model |
-| | `LOGLENS_SLACK_WEBHOOK` and [others](AGENT.md#what-it-tells-you-and-how-often) | The same as `alert_to`, outside of the code |
+| | `LOGLENS_SLACK_WEBHOOK` and [others](AGENT.md#alerts) | The same as `alert_to`, outside of the code |
 
-## More detail where you want it
+## Add details
 
 ```python
 loglens.context(customer=42, plan="pro")      # is shown with every error of this request
@@ -87,7 +89,7 @@ token in it. Give pages the token of `LOGLENS_SEND_TOKEN`, which may send but no
 
 Everything that speaks OpenTelemetry sends to LogLens without our code: [METRICS.md](METRICS.md).
 
-## What it costs, and what it never does
+## Performance and safety
 
 * Errors, log lines and metrics are sent by a thread of their own. If your LogLens server is down, your program does not wait and
   does not fail; what happened in that time is lost.
@@ -96,7 +98,7 @@ Everything that speaks OpenTelemetry sends to LogLens without our code: [METRICS
   at a few hundred characters.
 * It works with `fork` (gunicorn, Celery) and with threads and asyncio.
 
-## Only the logging part
+## Logging handler only
 
 ```python
 import logging
@@ -107,7 +109,7 @@ logging.getLogger().addHandler(LogLensHandler(on_anomaly=lambda a: print("unusua
 
 It works in its own thread. `background=False` looks at each line at once, in the thread that logs.
 
-## Analysing logs from code
+## Analyzing logs from code
 
 `loglens.analyze("app.log")`, `LiveDetector` and `LogLensHandler` are described in
 [DOCUMENTATION.md](DOCUMENTATION.md#using-loglens-in-python).

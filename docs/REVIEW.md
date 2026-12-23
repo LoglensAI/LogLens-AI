@@ -1,4 +1,6 @@
-# Checking a change before it is merged
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Code review
 
 ```bash
 loglens review                 # everything that is not in the main branch yet, also what is not committed

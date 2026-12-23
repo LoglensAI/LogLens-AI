@@ -1,4 +1,6 @@
-# One standard for the project: check, same, logcheck and .loglens.toml
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Project standards: check, same, logcheck
 
 ## `.loglens.toml`
 

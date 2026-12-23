@@ -80,3 +80,16 @@ It prints `OK` / `MISSING` per item and exits non-zero if anything is missing.
   to the next patch rather than trying to overwrite one.
 - **Abandon a release before `publish`:** delete the draft release and the tag
   (`git push origin :refs/tags/vX.Y.Z`) and revert the `chore(release)` commit.
+
+## Package managers: what is set up and what is not
+
+The release pipeline can publish to these, but each needs something once. **Name a way to install in `README.md` and `INSTALL.md` only when its
+check works**, because a command that fails costs more users than a missing one.
+
+| Way | Needed once | Check |
+|---|---|---|
+| Homebrew | A public repository `LoglensAI/homebrew-tap` with a folder `Formula`, and the secret `TAP_TOKEN` (may write to both repositories) | `brew install loglensai/tap/loglens` |
+| Scoop | A public repository `LoglensAI/scoop-bucket`, the same secret | `scoop bucket add loglens https://github.com/LoglensAI/scoop-bucket`, then `scoop install loglens` |
+| winget | A pull request to `microsoft/winget-pkgs` with the files in `packaging/winget`, for each version (`wingetcreate update LoglensAI.LogLens` makes it) | `winget install LoglensAI.LogLens` |
+| APT | The secret `CLOUDSMITH_API_KEY`; the package has to be visible on Cloudsmith | `curl -1sLf 'https://dl.cloudsmith.io/public/loglensai/loglensai-363o/setup.deb.sh' \| sudo -E bash && sudo apt install loglens` |
+| DNF, YUM | Not possible yet: the pipeline builds no `.rpm` | |

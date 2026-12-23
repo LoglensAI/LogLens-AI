@@ -1,4 +1,6 @@
-# Metrics, errors and logs for Grafana
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Grafana, metrics and logs
 
 `loglens serve` takes the place of a small Prometheus server, a log store with its agent, and an error tracker. One program, one folder,
 no other database.
@@ -14,7 +16,7 @@ You have a Grafana already: `GRAFANA_TOKEN=... loglens grafana --push https://gr
 By hand: add a data source of the type **Prometheus** with the address `http://loglens:9464` and the header
 `Authorization: Bearer <token>`.
 
-## What goes in
+## Sources
 
 | From | How |
 |---|---|
@@ -23,7 +25,7 @@ By hand: add a data source of the type **Prometheus** with the address `http://l
 | Programs with a `/metrics` page | `loglens serve --scrape http://node:9100/metrics` |
 | Prometheus itself | `remote_write: [{url: "http://loglens:9464/api/v1/write", authorization: {credentials: <token>}}]` |
 | Log files, containers, pods, the journal | `--log shop=/var/log/shop.log`, `--docker`, `--kubernetes`, `--journal` ([AGENT.md](AGENT.md)) |
-| Promtail, Alloy, Fluent Bit, Vector, Filebeat | [AGENT.md](AGENT.md#what-it-follows) |
+| Promtail, Alloy, Fluent Bit, Vector, Filebeat | [AGENT.md](AGENT.md#sources) |
 | JavaScript | [SDK.md](SDK.md#javascript) |
 
 ## Logs in Grafana
@@ -39,7 +41,7 @@ sum by (level) (count_over_time({app="shop"}[5m]))
 LogLens knows this part of LogQL: selection by `app` and `level`, `|=`, `!=`, `|~`, `!~`, and counting over time. Not there: parsers such as `| json`,
 labels of your own, and calculations with their values.
 
-## What Prometheus does not have
+## What it adds to Prometheus
 
 * **Logs and errors become metrics by themselves.** `loglens_errors_total{error,where}` counts each mistake with the line
   that caused it, `loglens_anomalies_total` counts unusual log lines. In Prometheus you would write an exporter.

@@ -1,4 +1,6 @@
-# All commands
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Command reference
 
 `loglens --help` lists them by what they are for, `loglens COMMAND --help` shows every option. Everything runs on your computer.
 
@@ -147,7 +149,7 @@ Fatal lines are shown at once, others after a moment. Ctrl-C (or `kill`) ends it
 
 | Option | |
 |---|---|
-| `--alert-to ADDRESS` | Also tell a channel ([list](AGENT.md#what-it-tells-you-and-how-often)) |
+| `--alert-to ADDRESS` | Also tell a channel ([list](AGENT.md#alerts)) |
 | `--sensitivity high` | `low`, `normal` or `high`; or a limit of your own with `--threshold 0.85` |
 | `--window 500` | Lines that are looked at together |
 | `--quiet` | Only the problems |

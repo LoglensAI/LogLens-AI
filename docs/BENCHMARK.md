@@ -1,9 +1,13 @@
-# How good and how fast LogLens is, and how that was measured
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Benchmarks
+
+How well LogLens finds problems, how fast it is, how it compares, and how far to trust these numbers.
 
 Measured on 2026-12-23 with default settings on two processor cores. "0.13.1" is the package from PyPI, run on the same data and the same
 computer. You can repeat all of it with the commands below.
 
-## Finding problems without training
+## Accuracy without training
 
 | Labelled data | Precision | Recall | F1 | F1 in 0.13.1 |
 |---|---:|---:|---:|---:|
@@ -18,10 +22,10 @@ python scripts/real_accuracy.py                                   # downloads 55
 loglens benchmark benchmarks/BGL_2k.log --format bgl              # the public 2,000 lines
 ```
 
-**How far to trust this**
+### Limits of these numbers
 
-* The first half of BGL was used to develop the detector. The second half was there to check it, but I looked at its false alarms
-  twice and changed general rules after that (repeated FATAL lines; lines that say "corrected" themselves). It is not unseen
+* The first half of BGL was used to develop the detector. The second half was there to check it, but its false alarms were looked
+  at twice, and general rules were changed after that (repeated FATAL lines; lines that say "corrected" themselves). It is not unseen
   data any more. The half of the full HDFS data was looked at once, at the end, and nothing was changed after it.
 * In the small HDFS sample, 138 of the 313 bad blocks have the same lines as good blocks. Without training, no tool can reach a
   recall over 0.56 there.
@@ -29,7 +33,7 @@ loglens benchmark benchmarks/BGL_2k.log --format bgl              # the public 2
   it, such as "Error loading ...: No such file or directory". They count as wrong here. You may want to see them.
 * These are two kinds of systems. Your logs are different. `loglens benchmark` and `loglens train` tell you about yours.
 
-## Finding problems after training
+## Accuracy after training
 
 A model learns from the first 70% of the lines and is tested on the last 30%, as `loglens train` does it.
 
@@ -64,7 +68,7 @@ A log call through `LogLensHandler` takes 14 microseconds in the middle and 47 f
 
 `loglens bench app.log` measures your computer.
 
-## Next to OpenObserve
+## Comparison with OpenObserve
 
 `scripts/compare_openobserve.py` sends the same JSON over the same HTTP call to both, waits until both are done, and asks the same
 questions. 322,098 lines of BGL, HDFS and Mac logs (44.6 MB); the range of three runs.
@@ -93,11 +97,11 @@ What to know about it:
 python scripts/compare_openobserve.py ./openobserve bgl=bgl.log hdfs=hdfs.log
 ```
 
-## Does it lose lines?
+## Reliability
 
 Eight programs sent lines at the same time while the server was killed three times with `kill -9`. Of 10.5 million lines that it had
 confirmed, none was missing, none was there twice and none was made up.
 
-## Checks in the pipeline
+## Continuous checks
 
 Every change must keep F1 over 0.64 on the public 2,000 BGL lines and over 0.99 on the logs in `testlogs/`.

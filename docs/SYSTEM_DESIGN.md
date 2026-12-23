@@ -1,4 +1,6 @@
-# How LogLens is built
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Architecture
 
 One Python package, no server of ours, no compiled code of our own. This page says where things are and why.
 
@@ -35,19 +37,19 @@ layers may be used by all: `_vault` (encryption), `_policy` (the rule file), `_n
 `--turbo` skips the signals that need the whole log in memory. `--deep` compares meanings with a neural model instead of words.
 A model of `loglens train` (`log_model.py`, `boost.py`: word weights, then decision trees) decides instead of the 0.70.
 
-## Live
+## Live detection
 
 `application/stream.py` judges lines as they come, by form, so it does not get slower with time. `live.py` looks at the last few
 hundred lines more closely. `collector.py` is the server, `followers.py` follows files, containers, pods and the journal and remembers how far it
 got. The SDK (`interface/handler.py`) puts a line into a queue and returns; a thread does the rest.
 
-## Keeping logs
+## Log storage
 
 `infrastructure/log_store.py`. New lines go to a journal, encrypted batch by batch, before the sender gets its answer. When a journal is full, a
 helper process at low priority turns it into a block (`log_block.py`): lines of the same form together, the changing parts in columns,
 compressed, encrypted. Each part of a block has a small filter of its words, so a search opens only what can fit.
 
-## Decisions
+## Design decisions
 
 * **No scikit-learn, SciPy or pandas.** What we need of them is a few hundred lines with NumPy, gives the same numbers, starts in 0.4 seconds
   and takes 150 MB less.

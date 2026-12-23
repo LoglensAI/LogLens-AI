@@ -1,8 +1,10 @@
-# What is not there yet
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Roadmap and known limits
 
 Known gaps, so that nobody has to find them. Ideas are welcome in the [issues](https://github.com/LoglensAI/LogLens-AI/issues).
 
-## Before saying that something is supported
+## To verify before calling it supported
 
 - Run `deploy/kubernetes/` on a real cluster. So far only its form was checked.
 - Try `loglens serve` with Grafana Cloud, and the VS Code extension on Windows and macOS.

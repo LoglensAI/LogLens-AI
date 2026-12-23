@@ -1,6 +1,9 @@
+<img src="https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/logo-mark.svg" alt="LogLens AI" width="110">
+
 # LogLens AI
 
-Reads your logs, tells you what is wrong, and says it once and in plain words. On your own computer: no account, no cloud, no AI needed.
+**The AI log analyzer that runs on your own machine.** It finds what is wrong in your logs and containers, lists each problem once, and explains it in
+plain words. No account, no cloud, no telemetry.
 
 ```bash
 docker run --rm -v "$PWD:/data" loglensai/loglens analyze app.log

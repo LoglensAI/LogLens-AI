@@ -1,4 +1,6 @@
-# Watch logs all the time: the agent, containers and channels
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Agent, containers and alerts
 
 `loglens watch "docker logs -f api"` needs a terminal that stays open. The agent does not.
 
@@ -10,7 +12,7 @@ loglens agent stop              # what was read is kept; next time it goes on fr
 loglens agent install --docker --alert      # start with the computer (systemd, launchd or Task Scheduler)
 ```
 
-## What it follows
+## Sources
 
 | Option | |
 |---|---|
@@ -30,7 +32,7 @@ curl --data-binary @old.log "http://127.0.0.1:9464/v1/lines?app=shop"
 After a restart it goes on where it was: no line is missing and none is there twice. After a crash none is missing either, but the lines of the last
 moment can be there twice.
 
-## What it tells you, and how often
+## Alerts
 
 It learns in a short time what is normal for each program and tells you about errors of a new kind, errors that come much more often than
 before, and errors that are back after a pause. The same problem comes once, then again after 5 minutes at the earliest, with the number of
@@ -49,7 +51,7 @@ lines since then; at most 30 messages an hour.
 see the arguments of a command, so prefer the settings on a shared computer. `loglens agent test-alert` sends a test message.
 Passwords and tokens in a log line are masked before it is sent.
 
-## Next to your containers
+## Docker Compose
 
 One service in your compose file, as with an OpenTelemetry collector. Your own services need no change:
 
@@ -77,7 +79,7 @@ It took 90 MB of memory and 0.1% of a processor in our test with a few container
 The agents have a token that can only send. If the server is away, they wait and send the lines later, as long as the files are there.
 These files were checked for their form, but not yet run on a real cluster by us. Please report what you see.
 
-## Several computers
+## Several machines
 
 ```bash
 loglens agent start --docker --to https://logs.example.com     # only collect here, keep it there
@@ -96,7 +98,7 @@ loglens logs --apps                 # which programs, and what they take up on d
 
 In Grafana: [METRICS.md](METRICS.md).
 
-## What it keeps
+## Storage
 
 All lines, in `~/.loglens/logs`, about 15 times smaller than the text and encrypted with AES-256-GCM. Older than `--keep-days` (15) or over `--max-gb`
 (10), the oldest go first. A line that was confirmed is on disk: 10 million lines were sent while the server was killed again and again, and none was
