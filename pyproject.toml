@@ -81,7 +81,7 @@ dev = [
     "pytest-cov>=5.0.0",
     "anyio>=4.0.0",
     "ruff>=0.6",
-    "mypy>=1.10",
+    "mypy>=2.5.0",
     "import-linter>=2.15",
 ]
 
