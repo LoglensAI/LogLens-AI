@@ -24,9 +24,10 @@ concurrency:
 jobs:
   prepare:
     permissions:
-      contents: write # the tag and the draft of the release
+      contents: write # the draft of the release
       actions: read # did CI pass?
     runs-on: ubuntu-latest
+    environment: release # holds the key; only runs on main get it
     outputs:
       version: ${{ steps.bump.outputs.new }}
       tag: v${{ steps.bump.outputs.new }}
@@ -39,9 +40,12 @@ jobs:
           echo "::error::Releases must be cut from main (this run is on ${GITHUB_REF})."
           exit 1
 
+      # main and the version tags are protected. This key may push there, the usual token may not.
+      # Made by: python scripts/protect_repo.py key
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_KEY }}
 
       - name: Guard - CI passed on this commit
         if: ${{ !inputs.skip_ci_check }}
@@ -96,7 +100,7 @@ jobs:
           git add src/loglens/_version.py CHANGELOG.md
           git commit -m "chore(release): v${NEW}"
           git tag "v${NEW}"
-          git push origin HEAD --tags
+          git push --atomic origin HEAD:main "refs/tags/v${NEW}"
 
       - name: Create draft GitHub Release
         env:

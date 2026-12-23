@@ -19,7 +19,8 @@ change it.
 | Sell LogLens, or a changed version of it | ❌ |
 | Offer it, or something made from it, as a hosted service | ❌ |
 | Publish a fork as a replacement for LogLens, also a free one | ❌ |
-| Call your changed version LogLens | ❌ |
+| Publish LogLens as a package or image of your own on PyPI, Docker Hub or another place, for others to use instead of the original | ❌ |
+| Call your changed version LogLens AI | ❌ see [TRADEMARKS](../TRADEMARKS.md) |
 
 Do you need something from the lower half? Write to pr8101999@gmail.com about a commercial license.
 

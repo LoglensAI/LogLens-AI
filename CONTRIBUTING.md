@@ -3,8 +3,9 @@
 Thanks for your interest in improving LogLens AI. This guide covers the local
 setup, the quality bar, and how to get a change merged.
 
-By opening a pull request you agree to the short [contributor agreement](CLA.md): your work stays
-yours, and we may use it under the [license of this project](docs/LICENSING.md) and other terms.
+In your first pull request, CLA assistant asks you to sign the short [contributor agreement](CLA.md)
+with your GitHub account; without it the change can't be merged. Your work stays yours, and we may
+use it under the [license of this project](docs/LICENSING.md) and other terms.
 
 ## Development setup
 

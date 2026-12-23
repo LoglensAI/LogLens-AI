@@ -18,4 +18,4 @@ Fixes #
 
 <!-- Anything reviewers should know: trade-offs, follow-ups, breaking changes. -->
 
-- [ ] I agree to the [contributor agreement](../blob/main/CLA.md).
+<!-- In your first pull request, CLA assistant asks you to sign the contributor agreement (CLA.md). -->
