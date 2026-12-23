@@ -73,7 +73,7 @@ dependencies = [
 [project.optional-dependencies]
 deep = [
     "sentence-transformers>=2.2.0",
-    "torch>=2.0.0",
+    "torch>=2.14.1",
 ]
 dev = [
     "pytest>=9.2.0",
