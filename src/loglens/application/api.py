@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -11,7 +12,7 @@ from loglens.application.reporting import ask_about_anomalies, html_for_anomalie
 from loglens.detection.detector import DetectionResult
 from loglens.detection.ingestion import stream_command, stream_lines
 from loglens.detection.parser import StreamParser
-from loglens.detection.run import RunConfig, run
+from loglens.detection.run import RunConfig, no_gc, run
 from loglens.detection.textio import open_text
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
 from loglens.infrastructure.llm import save_report
@@ -274,9 +275,10 @@ def analyze(
         entries, detected = _parse(lines, fmt)
         return analyze_entries(entries, cfg, baseline, fmt or detected)
     if cmd is None and source is not None and not _needs_loop(source):
-        with open_text(source) as f:
+        size = os.path.getsize(source) if os.path.isfile(source) else 0
+        with no_gc(size // 100), open_text(source) as f:
             entries, detected = _parse((ln.rstrip("\n") for ln in f), fmt)
-        return analyze_entries(entries, cfg, baseline, fmt or detected)
+            return analyze_entries(entries, cfg, baseline, fmt or detected)
 
     try:
         asyncio.get_running_loop()

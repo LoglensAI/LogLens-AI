@@ -75,10 +75,30 @@ See [BLAME.md](BLAME.md).
 
 | Commands | Page |
 |---|---|
+| `debug`, `dev`, `errors` | [DEBUGGING.md](DEBUGGING.md) |
+| `review` | [REVIEW.md](REVIEW.md) |
+| `setup`, `setup-js`, `loglens.init()` | [SDK.md](SDK.md) |
+| `serve`, `grafana` | [METRICS.md](METRICS.md) |
+| `ship check`, `ship watch` | [below](#ship) |
+| `lsp` and VS Code | [EDITOR.md](EDITOR.md) |
+| `vault` and the rule file | [ENTERPRISE.md](ENTERPRISE.md) |
 | `prove`, `rewind`, `mcp` | [AI_CODE.md](AI_CODE.md) |
 | `check`, `same`, `logcheck`, `config` and `.loglens.toml` | [PROJECT.md](PROJECT.md) |
 | `flow`, `fleet`, `autopilot`, `cluster`, `timeline` | [AUTOMATION.md](AUTOMATION.md) |
 | `seal`, `audit` | [SECURITY_MODEL.md](SECURITY_MODEL.md) |
+
+---
+
+## `ship`
+
+**`loglens ship check`** answers whether this may go out: is everything committed and pushed, do the checks in `.loglens.toml` pass,
+does the review of the change find something serious, are the tools the same as in the lock file, are there open errors. Exit code 1
+means wait.
+
+**`loglens ship watch --app NAME`**, right after a deployment, compares new errors, failed requests and response times with the hour
+before (`--before`). If it gets clearly worse within 10 minutes (`--minutes`), it runs `--rollback "<command>"` and exits 1. It reads the
+metrics of this computer or of the server in `LOGLENS_URL`, so the program has to report there ([SDK.md](SDK.md)). With little traffic
+it can only see new errors.
 
 ---
 
@@ -474,6 +494,8 @@ One-time setup (same as the CLI): set `LOGLENS_LLM_PROVIDER`, `LOGLENS_LLM_MODEL
 ---
 
 ## Always-on monitoring & alerts (`loglens.init`)
+
+Errors with their cause, metrics, web frameworks and all settings are in [SDK.md](SDK.md). This part is about alerts.
 
 **What it does, in one line:** add ONE line to your app, and the moment anything serious goes wrong, a message lands in your Slack, Teams, or email - with a one-sentence explanation of what probably broke.
 

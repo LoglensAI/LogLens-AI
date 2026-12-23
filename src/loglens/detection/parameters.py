@@ -18,15 +18,34 @@ _STRUCTURAL = [
     re.compile(r'"[^"]*"'),
     re.compile(r"'[^']*'"),
 ]
+_LONG_HEX_HINT = re.compile(r"[0-9a-fA-F]{12}")
+_LETTERS_FIRST = re.compile(r"[A-Za-z_/\-]")
 _NUM_TOKEN = re.compile(r"^([0-9][0-9,]*(?:\.\d+)?)([A-Za-z%]{0,4})$")
 
 
 def numeric_slots(message: str) -> list[float]:
     t = message.strip()
-    for pat in _STRUCTURAL:
-        t = pat.sub(" ", t)
+    uuid, hexa, longhex, ip, iso, double, single = _STRUCTURAL
+    # Each pattern only runs when its necessary characters are there: same result, and
+    # most lines need none or one of them.
+    if t.count("-") >= 4:
+        t = uuid.sub(" ", t)
+    if "0x" in t or "0X" in t:
+        t = hexa.sub(" ", t)
+    if len(t) >= 12 and _LONG_HEX_HINT.search(t):
+        t = longhex.sub(" ", t)
+    if t.count(".") >= 3:
+        t = ip.sub(" ", t)
+    if ":" in t and t.count("-") >= 2:
+        t = iso.sub(" ", t)
+    if '"' in t:
+        t = double.sub(" ", t)
+    if "'" in t:
+        t = single.sub(" ", t)
     vals: list[float] = []
     for tok in t.split():
+        if _LETTERS_FIRST.match(tok):  # a word can't be a number
+            continue
         tok = tok.strip(",;:()[]{}<>=\"'")
         m = _NUM_TOKEN.match(tok)
         if m:
@@ -48,7 +67,7 @@ def parameter_anomaly_scores(
     z_cutoff: float = 5.0,
     min_ratio: float = 3.0,
     flag_at: float = 0.70,
-    max_outlier_frac: float = 0.20,
+    max_outlier_frac: float = 0.05,
     template_keys: Sequence[str] | None = None,
 ) -> tuple[np.ndarray, list[list[str]], str]:
 
@@ -70,6 +89,8 @@ def parameter_anomaly_scores(
     for idxs in groups.values():
         if len(idxs) < min_group:
             continue
+        if template_keys is not None and "<" not in template_keys[idxs[0]]:
+            continue  # nothing varies in this message, so it holds no numbers
         slotlists = {i: numeric_slots(entries[i].message or "") for i in idxs}
         counts = [len(slotlists[i]) for i in idxs]
         common = Counter(counts).most_common(1)[0][0]  # the usual slot count
@@ -103,7 +124,7 @@ def parameter_anomaly_scores(
             # lines would be "outliers", the slot is simply multi-modal (e.g. a
             # counter that is usually 5-15 but 2.3M on a third of the nodes) and
             # none of them is anomalous.
-            if len(outliers) > max_outlier_frac * len(members):
+            if len(outliers) > max(2, max_outlier_frac * len(members)):
                 continue
             for i, x, z in outliers:
                 score = min(1.0, 0.7 + 0.3 * min(1.0, (z - z_cutoff) / z_cutoff))

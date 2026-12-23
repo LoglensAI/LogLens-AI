@@ -52,20 +52,24 @@ class LogLensHandler(logging.Handler):
             return
         self._reentry.active = True
         try:
+            entry = self._to_entry(record)
             with self._lock:
-                hits = self.detector.feed_entry(self._to_entry(record))
+                hits = self.detector.feed_entry(entry)
+            reported = getattr(record, "loglens_captured", False)
             for a in hits:
-                self._dispatch(a, record)
+                self._dispatch(a, record, tell=not (reported and a.entry is entry))
         except Exception:
             self.handleError(record)
         finally:
             self._reentry.active = False
 
-    def _dispatch(self, anomaly: Anomaly, record: logging.LogRecord | None) -> None:
+    def _dispatch(
+        self, anomaly: Anomaly, record: logging.LogRecord | None, tell: bool = True
+    ) -> None:
         self.anomalies.append(anomaly)
         if len(self.anomalies) > self._max_anomalies:
             del self.anomalies[: -self._max_anomalies]
-        if self.on_anomaly is not None:
+        if self.on_anomaly is not None and tell:
             try:
                 self.on_anomaly(anomaly)
             except Exception:

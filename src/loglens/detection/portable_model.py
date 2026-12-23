@@ -9,11 +9,15 @@ fitted trees, or of the linear weights, read with ``allow_pickle=False``.
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from loglens import _vault
 
 FORMAT = "loglens.model.v1"
 _ZIP_MAGIC = b"PK\x03\x04"
@@ -103,11 +107,20 @@ def to_portable(clf: Any) -> PortableModel:
 
 def is_portable(path: str) -> bool:
     with open(path, "rb") as fh:
-        return fh.read(4) == _ZIP_MAGIC
+        head = fh.read(len(_vault.MAGIC))
+    return head.startswith(_ZIP_MAGIC) or _vault.is_encrypted(head)
 
 
-def save_portable(model: PortableModel, path: str) -> None:
-    """Write atomically: an interrupted run must not leave a half-written model."""
+def save_portable(model: PortableModel, path: str, *, encrypted: bool = True) -> None:
+    """Write atomically: an interrupted run must not leave a half-written model.
+
+    A model is made from your logs, so it is encrypted unless it is meant to be public.
+    """
+    if encrypted:
+        out = io.BytesIO()
+        np.savez_compressed(out, **model.arrays)
+        _vault.save(path, out.getvalue(), "model")
+        return
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".model-")
     try:
@@ -121,7 +134,9 @@ def save_portable(model: PortableModel, path: str) -> None:
 
 
 def load_portable(path: str) -> PortableModel:
-    with np.load(path, allow_pickle=False) as z:
+    bundled = Path(path).resolve().parent == Path(__file__).resolve().parents[1] / "assets"
+    data = Path(path).read_bytes() if bundled else _vault.load(path, "model")
+    with np.load(io.BytesIO(data), allow_pickle=False) as z:
         arrays = {k: z[k] for k in z.files}
     if str(arrays.get("format", "")) != FORMAT:
         raise ValueError("not a LogLens model file")

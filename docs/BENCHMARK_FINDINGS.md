@@ -1,5 +1,7 @@
 # Benchmark run - findings & recommendations
 
+> Older version. The current numbers are in [BENCHMARK.md](BENCHMARK.md).
+
 Ran the benchmark on a clean checkout against the public **LogHub BGL 2k**
 sample (`scripts/fetch_benchmark.sh`, 1,999 lines, 143 labeled anomalies =
 7.15%). Everything below is reproducible with the commands shown.

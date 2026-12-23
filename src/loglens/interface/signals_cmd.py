@@ -22,12 +22,14 @@ def _read(where: str) -> str:
         import urllib.error
         import urllib.request
 
+        from loglens import _net
+
         request = urllib.request.Request(where, headers={"User-Agent": "loglens"})
         token = os.environ.get("LOGLENS_METRICS_TOKEN")
         if token:
             request.add_header("Authorization", f"Bearer {token}")
         try:
-            with urllib.request.urlopen(request, timeout=30) as answer:  # noqa: S310 — http(s) only
+            with _net.urlopen(request, timeout=30) as answer:
                 return answer.read(200_000_000).decode("utf-8", "replace")
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             ui.stop(f"{where}: {getattr(exc, 'reason', exc)}")

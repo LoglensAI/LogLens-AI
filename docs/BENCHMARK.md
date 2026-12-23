@@ -21,6 +21,35 @@ embeddings.
 > `fast` scores F1 0.881 (rate detector on or off), which is still being
 > investigated.
 
+## Version 1, default settings (2026-12-23)
+
+No training and no threshold tuned on the answers. `python scripts/real_accuracy.py` downloads the data (55 MB) and measures the
+first three rows; it fails when a result gets worse.
+
+| Labelled data | Precision | Recall | F1 | F1 in 0.13.1 |
+|---|---:|---:|---:|---:|
+| HDFS, 7,940 blocks (104,815 lines) | 0.928 | 0.492 | **0.643** | 0.076 |
+| BGL, lines 50,001 to 100,000 of the sample | 0.636 | 1.000 | **0.778** | 0.048 |
+| BGL, lines 1 to 50,000 of the sample | 0.857 | 0.998 | 0.922 | 0.752 |
+| BGL, public 2,000 lines | 0.485 | 1.000 | 0.653 | 0.530 |
+
+How far to trust this:
+
+- The first half of BGL was used to develop the detector. The second half was only there to check it, but was looked at once
+  for one decision (how FATAL lines that repeat are treated), so it is not fully unseen.
+- 138 of the 313 bad HDFS blocks have the same lines as good blocks. Without training, no tool can reach a recall over 0.56.
+- BGL's labels follow the operators' alert list. LogLens also reports errors that are not on it; they count as wrong here.
+- These are two kinds of systems. Your logs are different.
+
+What changed: a sequence is judged for a whole session and not line by line (0.13.1 marked every HDFS block), the registers a
+machine prints when it crashes belong to the crash instead of being 40 anomalies, and numbers count as outliers only when few
+of them are.
+
+Speed, 200,000 lines on two processor cores: `analyze()` 21.8 s to 6.7 s, `mode="turbo"` 22.2 s to 2.1 s (0.13.1 ignored that setting in the
+SDK), `loglens analyze` 61 s to 18 s on the first run with learning.
+
+Everything below was measured with older versions.
+
 ## Headline
 
 > On **500,000 lines** of real supercomputer logs (Loghub BGL), LogLens AI

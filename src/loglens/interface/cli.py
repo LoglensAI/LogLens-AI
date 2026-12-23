@@ -16,6 +16,9 @@ from rich.panel import Panel
 from rich.table import Table
 
 from loglens import __version__
+from loglens._policy import PolicyError
+from loglens._vault import VaultError
+from loglens.application.stored_data import keep_policy
 from loglens.detection.filetype import InvalidSourceError
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import LogEntry
@@ -25,15 +28,19 @@ from loglens.domain.severity import (
     RICH_STYLES,
     get_severity,
 )
-from loglens.infrastructure.output.terminal import LiveProgress
 from loglens.interface import (
+    debug_cmd,
     dev_cmd,
     fleet_cmd,
     machine_cmd,
     mcp_cmd,
     ops_cmd,
     project_cmd,
+    review_cmd,
     run_cmd,
+    security_cmd,
+    serve_cmd,
+    ship_cmd,
     signals_cmd,
 )
 from loglens.interface.settings_group import SettingsGroup
@@ -56,6 +63,8 @@ _CLEAN_ERRORS: tuple[type[BaseException], ...] = (
     FileNotFoundError,
     IsADirectoryError,
     PermissionError,
+    VaultError,
+    PolicyError,
 )
 
 
@@ -81,14 +90,11 @@ if TYPE_CHECKING:
     from loglens.detection.benchmark import (
         run_benchmark,
     )
-    from loglens.detection.deep_embeddings import DeepEmbeddingEngine
-    from loglens.detection.detector import cluster_summary, detect_anomalies
-    from loglens.detection.embeddings import EmbeddingEngine
+    from loglens.detection.detector import cluster_summary
     from loglens.detection.grouping import group_anomalies
     from loglens.detection.ingestion import AsyncCommandReader, CommandError, stream_lines
     from loglens.detection.parser import parse_line, sniff_format
     from loglens.detection.speedbench import bench_file, to_markdown
-    from loglens.detection.templates import TemplateRegistry
     from loglens.detection.turbo import scan_file as turbo_scan
     from loglens.infrastructure.llm import LLMConfig, LLMError, run_ask, run_rca, save_report
     from loglens.infrastructure.output.html_report import render_html_report
@@ -101,13 +107,9 @@ def _load():
     if _LOADED:
         return
     g = globals()
+    from loglens.application.live import LiveDetector  # noqa: F401
     from loglens.detection.benchmark import run_benchmark  # noqa: F401
-    from loglens.detection.detector import (  # noqa: F401
-        DetectorConfig,
-        cluster_summary,
-        detect_anomalies,
-    )
-    from loglens.detection.embeddings import EmbeddingEngine  # noqa: F401
+    from loglens.detection.detector import cluster_summary  # noqa: F401
     from loglens.detection.grouping import group_anomalies  # noqa: F401
     from loglens.detection.ingestion import (  # noqa: F401
         AsyncCommandReader,
@@ -116,15 +118,7 @@ def _load():
     )
     from loglens.detection.parser import parse_line, sniff_format  # noqa: F401
     from loglens.detection.speedbench import bench_file, to_markdown  # noqa: F401
-    from loglens.detection.templates import TemplateRegistry  # noqa: F401
     from loglens.detection.turbo import scan_file as turbo_scan  # noqa: F401
-    from loglens.infrastructure.output.html_report import render_html_report  # noqa: F401
-
-    try:
-        from loglens.detection.deep_embeddings import DeepEmbeddingEngine  # noqa: F401
-    except ImportError:
-        DeepEmbeddingEngine = None
-    from loglens.application.live import LiveDetector  # noqa: F401
     from loglens.infrastructure.llm import (  # noqa: F401
         LLMConfig,
         LLMError,
@@ -132,6 +126,7 @@ def _load():
         run_rca,
         save_report,
     )
+    from loglens.infrastructure.output.html_report import render_html_report  # noqa: F401
 
     for k, v in list(locals().items()):
         if k != "g":
@@ -259,7 +254,7 @@ def _template_id(template: str) -> str:
     """Stable short id for a template/family, so tooling can join across runs."""
     import hashlib
 
-    return hashlib.sha1((template or "").encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1((template or "").encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def _seed_everything(seed: int) -> None:
@@ -669,18 +664,6 @@ def _level_color(lvl: str) -> str:
 def _severity(a) -> int:
     # Canonical rank: 0 = most severe. Sort ascending for worst-first.
     return get_severity(a.level)
-
-
-def _select_engine(deep: bool):
-    if deep:
-        if DeepEmbeddingEngine is None:
-            console.print(
-                "[bold red]Deep mode requires sentence-transformers.[/bold red]\n"
-                "Install with: [yellow]pip install sentence-transformers[/yellow]"
-            )
-            raise typer.Exit(code=1)
-        return DeepEmbeddingEngine()
-    return EmbeddingEngine()
 
 
 def _groups_to_rca_entries(groups) -> list:
@@ -1320,6 +1303,7 @@ def analyze(
 
         _choice(provider, SUPPORTED_PROVIDERS, "--provider")
     _apply_cap_flags(max_cluster_groups, max_synonym_vocab)
+    keep_policy()
     source = source or path or ""
     if not source:
         _report_error(
@@ -1596,44 +1580,6 @@ def analyze(
                 "[bold cyan][LogLens][/bold cyan] Mode: [bold green]⚙ Fast (TF-IDF embeddings)[/bold green] "
                 "[dim]— signals: TF-IDF clustering + timing + severity + keywords[/dim]"
             )
-        engine = _select_engine(deep)
-
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Computing embeddings for [bold]{len(entries):,}[/bold] entries..."
-        )
-        if deep and hasattr(engine, "embed_templates"):
-            registry = TemplateRegistry(entries)
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] Unique templates: "
-                f"[bold]{len(registry):,}[/bold] "
-                f"[dim](encoding templates, not lines)[/dim]"
-            )
-            with console.status(
-                "[bold magenta]🧠 Encoding templates with the neural model…[/bold magenta]",
-                spinner="dots",
-            ):
-                vectors = engine.embed_templates(entries, registry)
-        else:
-            # Large inputs embed in chunks — show a live bar so it never looks hung.
-            if len(entries) > 50_000 and not as_json:
-                emb_prog = LiveProgress(total=len(entries))
-                emb_prog.start()
-                try:
-                    vectors = engine.embed(
-                        entries, progress=lambda done, total: emb_prog.update(done)
-                    )
-                finally:
-                    emb_prog.stop()
-            else:
-                with console.status(
-                    "[bold cyan]⚙ Computing embeddings…[/bold cyan]", spinner="dots"
-                ):
-                    vectors = engine.embed(entries)
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Embeddings ready: "
-            f"[bold green]shape={vectors.shape}[/bold green]"
-        )
-
         # --- self-learning baseline (zero-touch memory) ---
         # Load what we've learned as "normal" for this source so genuinely new
         # templates score as novel; after detection we fold this run's normal lines
@@ -1645,12 +1591,18 @@ def analyze(
         _baseline = _bstore.load_baseline(_bkey, _sdir) if learn else None
 
         # --- anomaly detection ---
-        with console.status(
-            "[bold cyan]🔍 Detecting anomalies (clustering + scoring)…[/bold cyan]", spinner="dots"
-        ):
-            normal, anomalies, labels = detect_anomalies(
-                entries, vectors, config=DetectorConfig(seed=seed), baseline=_baseline
+        from loglens.detection.run import RunConfig, run
+
+        doing = "🧠 Reading with the neural model" if deep else "🔍 Detecting anomalies"
+        with console.status(f"[bold cyan]{doing}…[/bold cyan]", spinner="dots"):
+            _det = run(
+                entries, RunConfig(mode="deep" if deep else "fast", seed=seed), baseline=_baseline
             )
+        anomalies, labels = _det.anomalies, _det.labels
+        console.print(
+            f"[bold cyan][LogLens][/bold cyan] Unique templates: "
+            f"[bold]{_det.meta.get('unique_templates', 0):,}[/bold]"
+        )
         summary = cluster_summary(labels)
 
         if learn:
@@ -1679,11 +1631,15 @@ def analyze(
                 from loglens.application import autotrain as _autotrain
                 from loglens.detection.benchmark import build_feature_matrix as _bfm
 
+                # No more rows than are kept anyway.
+                _recent = entries[-_autotrain.MAX_ROWS :]
                 _scores_at = _np.array(
-                    [getattr(e, "anomaly_score", 0.0) for e in entries], dtype=float
+                    [getattr(e, "anomaly_score", 0.0) for e in _recent], dtype=float
                 )
-                _feats = _bfm(entries, _scores_at)
-                _ymask = _np.array([1 if f else 0 for f in _flagged_mask], dtype=int)
+                _feats = _bfm(_recent, _scores_at)
+                _ymask = _np.array(
+                    [1 if f else 0 for f in _flagged_mask[-_autotrain.MAX_ROWS :]], dtype=int
+                )
                 _auto_path, _auto_ready = _autotrain.record_and_maybe_fit(
                     _bkey, _feats, _ymask, _sdir
                 )
@@ -2082,7 +2038,10 @@ def analyze(
             table.add_row("message", sample_entry.message)
             console.print(table)
 
-    asyncio.run(_run())
+    from loglens.detection.run import no_gc
+
+    with no_gc():
+        asyncio.run(_run())
     _elapsed = time.perf_counter() - _run_start
     console.print(
         f"[bold cyan][LogLens][/bold cyan] ✓ completed in [bold]{_elapsed:.2f}s[/bold]",
@@ -2589,17 +2548,12 @@ def ask(
             console.print("[bold red]No valid log entries found.[/bold red]")
             raise typer.Exit(code=1)
 
-        engine = _select_engine(deep)
-        if deep:
-            registry = TemplateRegistry(entries)
-            vectors = engine.embed_templates(entries, registry)
-        else:
-            vectors = engine.embed(entries)
+        from loglens.detection.run import RunConfig, run
 
         console.print(
             f"[bold cyan][LogLens][/bold cyan] Detecting anomalies locally on [bold]{len(entries):,}[/bold] entries..."
         )
-        normal, anomalies, labels = detect_anomalies(entries, vectors)
+        anomalies = run(entries, RunConfig(mode="deep" if deep else "fast")).anomalies
         console.print(
             f"[bold cyan][LogLens][/bold cyan] Anomalies found: [bold red]{len(anomalies):,}[/bold red]"
         )
@@ -3738,13 +3692,18 @@ daemon_app = typer.Typer(
 app.add_typer(daemon_app, name="daemon")
 for _module in (
     run_cmd,
+    debug_cmd,
     dev_cmd,
+    ship_cmd,
     mcp_cmd,
     project_cmd,
+    review_cmd,
     ops_cmd,
     fleet_cmd,
     signals_cmd,
     machine_cmd,
+    serve_cmd,
+    security_cmd,
 ):
     _module.register(app)
 

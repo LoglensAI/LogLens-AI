@@ -1,0 +1,95 @@
+# Running LogLens in a company
+
+What an administrator or security team needs to know: how to install it, where data goes, what can be forbidden, and what
+LogLens does **not** give you.
+
+## In short
+
+* Everything runs on your machines. There is no account, no telemetry and no server of ours.
+* What LogLens learns from your logs is encrypted with your key (AES-256-GCM).
+* One rule file, which users can't lift, decides where LogLens may connect, whether a language model may be used, and more.
+* Releases are built in public pipelines from pinned actions, with a list of all parts (SBOM) and a signed proof of
+  where they were built.
+
+## Rules for a machine
+
+`/etc/loglens/policy.toml`, on Windows `%ProgramData%\LogLens\policy.toml`. Give the file to root.
+
+```toml
+[network]
+allow = ["hooks.slack.com", "*.example.com"]  # nothing else is contacted; [] = nothing at all
+
+[ai]
+enabled = false                 # nothing goes to a language model
+
+[data]
+require-encryption = true       # unencrypted models and training data are refused
+require-own-key = true          # the key must not lie next to the data
+keep-days = 90                  # older learned data and results are deleted
+
+[commands]
+require-seal = true             # run, blame, prove, debug and mcp always run without network and secrets (Linux)
+autopilot-live = false          # autopilot may only watch
+```
+
+A rule file with a typing error stops LogLens instead of being ignored. In a container without that file, `LOGLENS_POLICY`
+names one. `loglens vault status` shows which rules apply. The rules bind LogLens, not the user: somebody who may run
+programs can also write to the network without LogLens.
+
+## Keys
+
+| Variable | Use |
+|---|---|
+| `LOGLENS_KEY_FILE` | A mounted secret, for example from Kubernetes or Vault |
+| `LOGLENS_KEY_COMMAND` | A command that prints the key, such as `aws secretsmanager get-secret-value ...` |
+| `LOGLENS_KEY` | 32 bytes as base64 or hex, or a passphrase of 16 characters or more |
+
+Make one with `openssl rand -base64 32`. Without a key of yours, LogLens makes one in `~/.loglens/key`. That protects
+copies of the data, but not against somebody who can read the whole home folder, so use one of the three in production.
+
+**Changing the key:** put the new key on the first line and the old one below it, run `loglens vault rotate`, remove the old
+line. **Losing it** means that the learned data is gone; LogLens starts learning again.
+
+| Encrypted | Not encrypted |
+|---|---|
+| Models, training rows, baselines, results, synonyms, errors, index for the review | `metrics.db` (numbers and labels), the audit log (a change in it is noticed, and secrets are masked), the memory of `run` and `undo` (it contains files of your project, readable by you only) |
+
+For these use an encrypted disk. `loglens vault purge --older-than 30d` deletes what was learned.
+
+## The server
+
+Docker: `loglens grafana` writes a ready folder ([METRICS.md](METRICS.md)). Kubernetes:
+[`deploy/kubernetes/loglens.yaml`](../deploy/kubernetes/loglens.yaml) runs as an ordinary user, with a read-only file
+system, no capabilities, a network policy, the key from a secret and the rules from above.
+
+* **Address:** it listens on this computer only, unless you say otherwise; then it needs a token.
+* **TLS:** `--cert` and `--key`, or a proxy in front.
+* **Two tokens:** `LOGLENS_TOKEN` may do everything, `LOGLENS_SEND_TOKEN` may only send.
+* **Limits:** 16 MB per request (after unpacking), 64 requests at the same time, 200,000 time series.
+* **Size:** about 27,000 samples a second and 200 MB of memory on two processor cores.
+* **Backup:** copy the state folder while the server is stopped, or use a snapshot of the volume.
+* **Health:** `GET /healthz`.
+* Pin a version or a digest of the image instead of `latest`.
+
+## Checking what you install
+
+```bash
+gh attestation verify loglensai-*.whl --repo LoglensAI/LogLens-AI
+pip install --require-hashes -r requirements.txt
+```
+
+The SBOM is attached to the build. Dependencies are checked against known vulnerabilities every week, and updates come as
+pull requests.
+
+## What is not there
+
+Be aware of this before you decide:
+
+* No certification (SOC 2, ISO 27001) and no outside security audit or penetration test so far.
+* No user accounts, roles or single sign-on. The server knows two tokens. Put it behind your proxy for more.
+* One server, no cluster. When it is down, programs go on, but errors of that time are lost.
+* `loglens seal` works on Linux and WSL only.
+* The encryption uses the `cryptography` package (OpenSSL). It was not validated under FIPS 140.
+
+Details and limits of each protection: [SECURITY_MODEL.md](SECURITY_MODEL.md).
+Reporting a hole: [SECURITY.md](../SECURITY.md).

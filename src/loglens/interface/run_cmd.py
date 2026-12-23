@@ -17,6 +17,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
+from loglens.interface import ui
+
 if TYPE_CHECKING:
     from loglens.application.run_memory import Cause, Outcome, RunMemory
 
@@ -46,10 +48,13 @@ def seal_or_stop(argv: list[str], shell: bool, write: list[str], net: bool = Fal
 
 
 def execute(
-    argv: list[str], shell: bool, env: dict[str, str] | None = None
+    argv: list[str],
+    shell: bool,
+    env: dict[str, str] | None = None,
+    lines: deque[str] | None = None,
 ) -> tuple[int, list[str], float]:
     """Run a command with its output shown as it comes. Returns code, lines, seconds."""
-    tail: deque[str] = deque(maxlen=MAX_LINES)
+    tail: deque[str] = lines if lines is not None else deque(maxlen=MAX_LINES)
     command: str | list[str] = argv[0] if shell else argv
     if not shell and os.name == "nt":
         command = [shutil.which(argv[0]) or argv[0], *argv[1:]]  # finds npm.cmd and friends
@@ -220,6 +225,7 @@ def run(
         console.print(f"[yellow][LogLens][/yellow] not tracking this run: {escape(str(exc))}")
 
     command, use_shell, env = argv, shell, None
+    sealed = sealed or ui.must_seal()
     if sealed:
         from loglens.infrastructure.seal import clean_env
 
@@ -299,6 +305,7 @@ def blame(
 
     try:
         argv, shell = _split(ctx.args) if ctx.args else memory.last_failure()
+        sealed = sealed or ui.must_seal()
         if sealed:
             seal_or_stop(argv, shell, [])
         if not yes and not _agree(memory, argv, shell, sealed):

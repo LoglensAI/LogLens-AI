@@ -22,6 +22,8 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     from loglens.detection.run import RunConfig
     from loglens.detection.templates import template_key
 
+    # The worker may come from a server process that was started with other settings.
+    os.environ.update(payload.get("env", {}))
     path = payload["path"]
     start, end = payload["start"], payload["end"]
     fmt, layout = payload["fmt"], payload["layout"]
@@ -208,6 +210,7 @@ def parallel_analyze_file(
             "end": e,
             "fmt": fmt,
             "layout": layout,
+            "env": {k: v for k, v in os.environ.items() if k.startswith("LOGLENS_")},
             "mode": mode,
             "sensitivity": sensitivity,
             "threshold": threshold,

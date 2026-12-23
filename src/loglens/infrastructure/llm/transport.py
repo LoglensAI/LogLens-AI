@@ -7,6 +7,9 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from loglens import _net, _policy
+from loglens._version import __version__
+
 
 class LLMError(RuntimeError):
     """Raised when an LLM call fails (bad config, HTTP error, or exhausted retries)."""
@@ -56,6 +59,8 @@ class HttpTransport:
     ) -> dict:
         body = json.dumps(payload).encode("utf-8")
         last_err: Exception | None = None
+        _policy.check_ai()
+        _policy.check_url(url)
 
         for attempt in range(self.retries + 1):
             try:
@@ -64,11 +69,11 @@ class HttpTransport:
                     data=body,
                     headers={
                         **headers,
-                        "User-Agent": "curl/8.5.0",
+                        "User-Agent": f"loglens/{__version__}",
                     },
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with _net.urlopen(req, timeout=self.timeout) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 detail = _read_detail(e)

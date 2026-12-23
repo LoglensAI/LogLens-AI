@@ -30,6 +30,9 @@ permissions:
   contents: write
 
 env:
+  # As variables, never pasted into a script: an input can't become a command.
+  IN_VERSION: ${{ inputs.version }}
+  IN_REF: ${{ inputs.ref }}
   # Neural mode bundled into every binary so `--deep` works with no extra install.
   LOGLENS_BUNDLE_DEEP: "1"
 
@@ -50,18 +53,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.ref || '' }}
 
       # The installer users run is always main's scripts/install.ps1, so smoke-test
       # that one (from this workflow's commit), even when building an older tag.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: _wf
           sparse-checkout: scripts
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -71,7 +74,7 @@ jobs:
         run: |
           # Source of truth is src/loglens/_version.py, so the .deb version always
           # matches what `loglens version` reports. A tag or manual input overrides it.
-          V="${{ inputs.version }}"
+          V="$IN_VERSION"
           [ -z "$V" ] && V="${GITHUB_REF_NAME#v}"
           case "$V" in ""|refs/*|main|master)
             V="$(python -c "import runpy; print(runpy.run_path('src/loglens/_version.py')['__version__'])")"
@@ -170,7 +173,7 @@ jobs:
           # (optional) also build an .rpm here with alien/nfpm if desired.
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.asset }}
           path: |
@@ -182,7 +185,7 @@ jobs:
 
       - name: Attach to GitHub Release
         if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             ${{ matrix.asset }}.tar.gz
@@ -236,7 +239,7 @@ jobs:
       - name: Resolve version
         id: ver
         run: |
-          V="${{ inputs.version }}"
+          V="$IN_VERSION"
           [ -z "$V" ] && V="${GITHUB_REF_NAME#v}"
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
@@ -254,7 +257,7 @@ jobs:
 
       - name: Download packages from build artifacts
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: _artifacts
 
@@ -311,14 +314,14 @@ jobs:
     env:
       TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.ref || '' }}
 
       - name: Resolve version
         id: ver
         run: |
-          V="${{ inputs.version }}"
+          V="$IN_VERSION"
           [ -z "$V" ] && V="${GITHUB_REF_NAME#v}"
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
@@ -392,14 +395,14 @@ jobs:
     if: github.event_name == 'release' || inputs.publish
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.ref || '' }}
       - name: Attach install.sh + install.ps1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V="${{ inputs.version }}"
+          V="$IN_VERSION"
           [ -z "$V" ] && V="${GITHUB_REF_NAME#v}"
           gh release upload "v${V#v}" scripts/install.sh scripts/install.ps1 \
             --repo "$GITHUB_REPOSITORY" --clobber
@@ -418,13 +421,13 @@ jobs:
     steps:
       # This workflow's own commit (not inputs.ref): an older tag may predate
       # scripts/verify_release.sh.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Resolve version
         id: ver
         run: |
-          V="${{ inputs.version }}"
-          REF="${{ inputs.ref }}"
+          V="$IN_VERSION"
+          REF="$IN_REF"
           if [ -z "$V" ] && [[ "$REF" =~ ^v?[0-9] ]]; then V="${REF#v}"; fi
           if [ -z "$V" ] && [ -n "$REF" ]; then
             git fetch -q --depth 1 origin "$REF"

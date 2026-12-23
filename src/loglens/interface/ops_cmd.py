@@ -11,6 +11,7 @@ from pathlib import Path
 import typer
 from rich.markup import escape
 
+from loglens import _policy
 from loglens.interface import ui
 
 
@@ -155,6 +156,8 @@ def autopilot(
         if alert and event.kind in ("fixed", "not-fixed"):
             _alert("autopilot", f"{event.rule.name}: {text}. {event.text}")
 
+    if live and not _policy.load().autopilot_live:
+        ui.stop("The policy of this machine only lets autopilot watch. Leave out --live.", 2)
     pilot = Pilot(rules, live=live, tell=tell)
     if allow:
         if allow not in pilot.states:

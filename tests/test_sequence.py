@@ -55,8 +55,38 @@ def test_truncated_session_flagged():
     entries = _corpus()
     start = len(entries)
     entries += _session("blk_9990002", ["allocate", "write"])  # never finished
-    scores, _reasons, _note = sequence_anomaly_scores(entries, flag_at=0.70)
-    assert any(scores[i] >= 0.70 for i in range(start, len(entries)))
+    end = len(entries)
+    entries += _corpus(5)
+    scores, reasons, _note = sequence_anomaly_scores(entries, flag_at=0.70)
+    assert all(scores[i] >= 0.70 for i in range(start, end))
+    assert not any(scores[i] >= 0.70 for i in range(end, len(entries)))
+    assert "is missing" in reasons[start][0]
+
+
+def test_session_cut_off_by_the_end_of_the_log_is_not_flagged():
+    entries = _corpus() + _session("blk_9990002", ["allocate", "write"])  # still running
+    scores, _reasons, _note = sequence_anomaly_scores(entries)
+    assert (scores < 0.70).all()
+
+
+def test_parallel_steps_in_any_order_are_normal():
+    import itertools
+
+    middles = list(itertools.permutations(["write a", "write b", "write c"]))
+    entries = []
+    for k in range(120):
+        entries += _session(f"blk_{k}", ["allocate", *middles[k % 6], "close"])
+    scores, _reasons, _note = sequence_anomaly_scores(entries)
+    assert (scores < 0.70).all()
+
+
+def test_sessions_with_nothing_in_common_are_not_compared():
+    entries = []
+    for k in range(60):
+        entries += _session(f"blk_{k}", [f"step {chr(97 + (k * j) % 26)}x" for j in (3, 5, 7, 11)])
+    scores, _reasons, note = sequence_anomaly_scores(entries)
+    assert (scores < 0.70).all()
+    assert "too different" in note
 
 
 def test_skips_when_not_session_structured():

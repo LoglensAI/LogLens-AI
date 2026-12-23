@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Sequence
 
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -194,6 +196,27 @@ def _char_vectorizer(max_features: int) -> TfidfVectorizer:
     )
 
 
+def _fit_weighted(vectorizer: TfidfVectorizer, texts: list[str], counts: Sequence[int]) -> None:
+    """Fit as if text i had been given ``counts[i]`` times."""
+    analyze = vectorizer.build_analyzer()
+    seen_in: dict[str, int] = {}
+    total: dict[str, int] = {}
+    for text, times in zip(texts, counts, strict=True):
+        terms = Counter(analyze(text))
+        for term, n in terms.items():
+            seen_in[term] = seen_in.get(term, 0) + times
+            total[term] = total.get(term, 0) + times * n
+    n_texts = sum(counts)
+    min_df = vectorizer.min_df if n_texts >= 10 else 1
+    kept = [t for t, n in seen_in.items() if n >= min_df]
+    if not kept:
+        raise ValueError("empty vocabulary")
+    kept.sort(key=lambda t: (-total[t], t))
+    kept = sorted(kept[: vectorizer.max_features])
+    vectorizer.set_params(vocabulary={t: i for i, t in enumerate(kept)})
+    vectorizer.idf_ = np.array([np.log((1 + n_texts) / (1 + seen_in[t])) + 1 for t in kept])
+
+
 class EmbeddingEngine:
     def __init__(
         self, tfidf_features: int = 256, feature_weight: float = 0.4, use_synonym_cache: bool = True
@@ -235,6 +258,31 @@ class EmbeddingEngine:
             self.vectorizer = _char_vectorizer(self.tfidf_features)
             try:
                 self.vectorizer.fit(normalized)
+            except ValueError:
+                self.vectorizer = None
+        self.fitted = True
+        return self
+
+    def fit_templates(self, entries: Sequence[LogEntry], registry) -> EmbeddingEngine:
+        """Like :meth:`fit`, from one message per template and how often it occurred.
+
+        A log of a million lines usually has a few hundred templates, so this does a
+        few hundred units of work instead of a million. What varies inside a template
+        (ids, numbers) never helped to compare messages.
+        """
+        messages = [entries[i].message for i in registry.representative_indices()]
+        counts = registry.counts
+        if self._learner is None:
+            self._learner = SynonymLearner(use_cache=self.use_synonym_cache)
+            self._learner.fit(messages, counts)
+        synonyms = self._learner.get_all_synonyms()
+        normalized = [normalize_message(m, synonyms) for m in messages]
+        try:
+            _fit_weighted(self.vectorizer, normalized, counts)
+        except ValueError:
+            self.vectorizer = _char_vectorizer(self.tfidf_features)
+            try:
+                _fit_weighted(self.vectorizer, normalized, counts)
             except ValueError:
                 self.vectorizer = None
         self.fitted = True

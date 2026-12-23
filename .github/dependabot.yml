@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions # keeps the pinned versions of the actions fresh
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /editors/vscode
+    schedule:
+      interval: weekly

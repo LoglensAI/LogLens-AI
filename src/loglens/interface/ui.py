@@ -10,6 +10,8 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from loglens import _policy
+
 if TYPE_CHECKING:
     from loglens.application.run_memory import RunMemory
 
@@ -38,6 +40,11 @@ def memory() -> RunMemory:
         return RunMemory(os.getcwd())
     except (StateError, OSError) as exc:
         stop(str(exc))
+
+
+def must_seal() -> bool:
+    """Whether the administrator of this machine wants every command sealed."""
+    return _policy.load().require_seal
 
 
 def confirm(question: str, yes: bool) -> bool:

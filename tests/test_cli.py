@@ -395,8 +395,12 @@ def test_selflearn_writes_baseline(tmp_path: Path):
     files = glob.glob(os.path.join(state, "*.json"))
     assert files  # a baseline file was written
     import json as _json
+    from pathlib import Path as _Path
 
-    b = _json.load(open(files[0]))
+    from loglens import _vault
+
+    assert b"pool" not in open(files[0], "rb").read()  # nothing of the log can be read in it
+    b = _json.loads(_vault.load(files[0], f"baseline {_Path(files[0]).stem}"))
     assert b["total"] >= 30 and b["learned_runs"] == 1
 
 

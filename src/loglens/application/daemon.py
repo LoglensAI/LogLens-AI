@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import secrets
@@ -13,7 +14,7 @@ from typing import Any
 
 import platformdirs
 
-from loglens import __version__
+from loglens import __version__, _vault
 
 _STATE_NAME = "daemon.json"
 _SOCK_NAME = "daemon.sock"
@@ -81,19 +82,21 @@ def _probe_bind() -> bool:
 
 
 def _runtime_dir() -> str:
-
-    for path in (
-        platformdirs.user_runtime_dir("loglens", "loglens"),
-        platformdirs.user_cache_dir("loglens", "loglens"),
-    ):
+    paths = [platformdirs.user_cache_dir("loglens", "loglens")]
+    if not sys.platform.startswith("linux") or os.environ.get("XDG_RUNTIME_DIR"):
+        # Without this variable (cron, containers) platformdirs answers with a folder below
+        # /tmp whose parent anybody could have made before us, and warns on every command.
+        paths.insert(0, platformdirs.user_runtime_dir("loglens", "loglens"))
+    for path in paths:
         try:
-            os.makedirs(path, exist_ok=True)
-            return path
+            return _vault.private_dir(path)
         except OSError:
             continue
     # Last resort: temp dir (still per-user on typical setups).
-    path = os.path.join(tempfile.gettempdir(), "loglens")
-    os.makedirs(path, exist_ok=True)
+    path = os.path.join(tempfile.gettempdir(), f"loglens-{getpass.getuser()}")
+    _vault.private_dir(path)
+    if hasattr(os, "getuid") and os.stat(path).st_uid != os.getuid():
+        raise OSError(f"{path} belongs to someone else")  # it could be there to spy on us
     return path
 
 
@@ -111,14 +114,7 @@ def _read_state() -> dict[str, Any] | None:
 
 def _write_state(state: dict[str, Any]) -> None:
     path = _state_path()
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(state, fh)
-    os.replace(tmp, path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    _vault.write_private(path, json.dumps(state).encode())  # it holds the daemon's token
 
 
 def _remove_state() -> None:

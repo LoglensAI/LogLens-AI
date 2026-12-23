@@ -1,5 +1,7 @@
 # LogLens AI — Benchmark Baseline (v0.9.0)
 
+> Older version. The current numbers are in [BENCHMARK.md](BENCHMARK.md).
+
 Measured baseline for the 0.9.0 release. All numbers are reproducible with the
 commands shown; this file is the regression anchor for future releases (a drop
 in accuracy or throughput below these figures should fail review).

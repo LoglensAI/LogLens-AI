@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hmac
 import io
 import os
 import sys
@@ -8,12 +9,16 @@ import tempfile
 import traceback
 from typing import Any
 
-import click
+import typer
 from rich.console import Console
 
 from loglens import __version__
 from loglens.application import daemon as d
 from loglens.interface import cli
+
+# Newer versions of typer bring their own copy of click, so `import click` failed on a fresh
+# install and the daemon never started. This is the same class in either case.
+_UsageError: Any = next(c for c in typer.BadParameter.__mro__ if c.__name__ == "ClickException")
 
 
 def _warmup() -> None:
@@ -71,12 +76,12 @@ def _handle_run(req: dict[str, Any]) -> dict[str, Any]:
                 code = ret if isinstance(ret, int) else 0
             except SystemExit as exc:
                 code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
-            except click.exceptions.Exit as exc:
+            except typer.Exit as exc:
                 code = int(getattr(exc, "exit_code", 0))
-            except click.exceptions.Abort:
+            except typer.Abort:
                 buf_err.write("Aborted!\n")
                 code = 1
-            except click.exceptions.ClickException as exc:
+            except _UsageError as exc:
                 exc.show()
                 code = int(getattr(exc, "exit_code", 1))
             except cli._CLEAN_ERRORS as exc:
@@ -145,7 +150,7 @@ def serve(idle_timeout: float = 1800.0) -> int:
                     req = d._recv(conn)
                 except OSError:
                     continue
-                if not req or req.get("token") != token:
+                if not req or not hmac.compare_digest(str(req.get("token", "")), token):
                     try:
                         d._send(conn, {"ok": False, "error": "unauthorized"})
                     except OSError:

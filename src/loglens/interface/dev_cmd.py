@@ -40,6 +40,7 @@ def prove(
         ui.stop("Say how to run your tests, for example: loglens prove pytest -q", 2)
     argv, shell = _split(ctx.args)
     memory = ui.memory()
+    sealed = sealed or ui.must_seal()
     if sealed:
         seal_or_stop(argv, shell, [])
     if not as_json:

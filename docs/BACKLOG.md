@@ -3,6 +3,13 @@
 Tracked work that is deliberately deferred, with the rationale. This is a
 living list; items graduate into the phased plan in `SYSTEM_DESIGN.md`.
 
+## After version 1
+- **`debug` for JavaScript and TypeScript** that follows values as it does for Python. Today: the right line of the stack trace.
+- **Accounts, roles and single sign-on** for `loglens serve`; more than one server.
+- **Encrypt `metrics.db`** and the memory of `run`. Today: file permissions and an encrypted disk.
+- **An outside security audit.**
+- **Try `loglens serve` with Grafana Cloud**, and the extension on Windows and macOS, before saying that they are supported there.
+
 ## Product / features
 - ✅ **Persistent warm process ("daemon mode").** Done. A resident process keeps
   scikit-learn imported and serves `analyze` over a local socket (Unix domain
@@ -13,8 +20,6 @@ living list; items graduate into the phased plan in `SYSTEM_DESIGN.md`.
   See `loglens daemon start|stop|status|restart`. Next: have each OS installer
   register it as a service (systemd / launchd / Windows service) so it
   auto-starts post-install.
-- **Compressed-file ingestion (`.gz`, `.zip`, …).** Currently rejected by the
-  file-type guard with a "decompress first" hint. Native decompression later.
 
 ## Correctness (detection)
 - **Full scoring unification across live / classic / turbo.** Phase 4
@@ -47,8 +52,7 @@ living list; items graduate into the phased plan in `SYSTEM_DESIGN.md`.
 ## DevOps / supply chain (deferred by risk - need careful, verified changes)
 - `release.yml` pushes version bumps **directly to `main`** (bypasses branch
   protection) - move to a PR-based release.
-- **SHA-pin GitHub Actions** instead of floating major tags (each pin needs the
-  exact upstream commit SHA verified, or a wrong pin breaks CI).
+- ✅ **GitHub Actions are pinned** by commit; Dependabot moves the pins.
 - **PyPI trusted publishing (OIDC)** instead of a long-lived API token.
 - **Digest-pin Docker base images** for reproducible builds.
 
@@ -64,7 +68,6 @@ Position LogLens as a pipeline step that surfaces the incident in CI logs.
 - ✅ **`--format json`** - machine-readable anomaly output (classic + turbo).
 - ✅ **`--fail-on <level>`** - non-zero exit (code 2) to gate builds
   (`critical | error | warning | fatal | any`).
-- **`.gz`/compressed ingestion** - CI log artifacts are usually gzipped.
 
 **GitHub Action** (the viral, discoverable piece)
 - `loglensai/analyze-action` on the Marketplace.

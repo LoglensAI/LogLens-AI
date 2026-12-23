@@ -25,10 +25,10 @@ Traditional log platforms hand you a score and an invoice. LogLens AI hands you 
 
 | | **LogLens AI** | Splunk | Datadog | Elastic ML |
 |---|:---:|:---:|:---:|:---:|
-| 💰 Cost | **$0 / GB** | ~$150/GB/yr | ~$0.10–1.27/GB | license |
+| 💰 Cost | **free** | paid | paid | license |
 | ⏱️ Setup time | **seconds** | days–weeks | hours–days | hours |
 | 🔒 Runs offline / air-gapped | **✅** | partial | ❌ | partial |
-| 📊 Published, reproducible accuracy | **✅ F1 0.957** | ❌ | ❌ | ❌ |
+| 📊 Published, reproducible accuracy | **✅** | ❌ | ❌ | ❌ |
 | 💬 Explains *why* a line is anomalous | **✅** | scores only | scores only | scores only |
 | 🧩 Groups repeats into incidents | **✅** | partial | partial | ❌ |
 | 👀 Live watch (docker/k8s/journald) | **✅** | ✅ | ✅ | partial |
@@ -37,21 +37,10 @@ Traditional log platforms hand you a score and an invoice. LogLens AI hands you 
 
 ---
 
-## 📊 Proven accuracy - run it yourself
+## 📊 Accuracy
 
-Measured on real, labeled production logs (Loghub **BGL: 500,000 lines, 206,847 alerts**). Fully reproducible with the built-in `benchmark` command - don't trust us, verify it.
-
-> `fast` re-measured on 2026-11-30; `turbo` and `deep` are 2026-07-11 figures, not yet re-measured — see [BENCHMARK.md](BENCHMARK.md).
-
-| Mode | Precision | Recall | **F1** | Speed | Missed alerts |
-|------|:---------:|:------:|:------:|:-----:|:-------------:|
-| ⚡ **fast** | 0.898 | **1.000** | 0.946 | ~6,700 l/s | **0** |
-| 🚀 **turbo** | 0.901 | **1.000** | 0.948 | ~7,300 l/s | **0** |
-| 🧠 **deep** (AI) | **0.917** | **1.000** | **0.957** | ~3,400 l/s | **0** |
-
-- 🎯 **Zero missed alerts** - 1.000 recall across all 206,847 incidents, every mode.
-- 🧪 **30/30 injected incidents caught** across 6 log formats - 100% recall, zero config.
-- 🛡️ **99.3% specificity** on 500k all-normal lines (no retuning) - it doesn't cry wolf.
+Default settings, no training. F1 on labelled public logs: HDFS blocks 0.643, BGL (lines 50,001 to 100,000 of a sample) 0.778 with every alert
+found. All numbers, how they were measured and how far to trust them: [BENCHMARK.md](BENCHMARK.md).
 
 **Reproduce it yourself** - the harness ships in the image:
 
@@ -208,3 +197,7 @@ services:
 `docker pull loglensai/loglens` · MIT · Built for engineers, by engineers.
 
 </div>
+## Errors, logs and metrics for Grafana
+
+`loglens grafana` writes a compose file with LogLens, Grafana and a dashboard: [METRICS.md](METRICS.md). For Kubernetes see
+[`deploy/kubernetes/loglens.yaml`](../deploy/kubernetes/loglens.yaml).

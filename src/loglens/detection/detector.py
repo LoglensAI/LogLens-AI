@@ -10,6 +10,7 @@ from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import normalize
 
 from loglens.detection.cooccurrence import cooccurrence_boost
+from loglens.detection.dumps import collapse_dumps
 from loglens.detection.limits import DEFAULT_MAX_CLUSTER_GROUPS, max_cluster_groups
 from loglens.detection.parameters import parameter_anomaly_scores
 from loglens.detection.rate import rate_burst_scores
@@ -483,6 +484,7 @@ def detect(
     baseline: dict | None = None,
     *,
     group_embeddings: np.ndarray | None = None,
+    registry: TemplateRegistry | None = None,
 ) -> DetectionResult:
     cfg = cfg or DetectorConfig()
     n = len(entries)
@@ -491,7 +493,8 @@ def detect(
             entries, np.zeros(0), np.zeros(0, bool), [], np.zeros(0, int), [], [], False, "", {}
         )
 
-    registry = TemplateRegistry(entries)
+    if registry is None:
+        registry = TemplateRegistry(entries)
     n_groups = len(registry)
     _tkeys = [registry.groups[gi].template for gi in registry.entry_group]
 
@@ -582,6 +585,8 @@ def detect(
             group_global_rare[gi] = True
         if group_sev[gi] > 4 or group_sev[gi] <= 1:
             continue
+        if group_sev[gi] == 2 and has_failure(g.representative.message):
+            continue  # a FATAL failure does not become routine by happening often
         if not (g.count / n >= CHRONIC_SHARE or g.count >= CHRONIC_MIN_COUNT):
             continue
         span = (g.indices[-1] - g.indices[0]) / max(n - 1, 1)
@@ -681,6 +686,10 @@ def detect(
             if floor_reasons[i]:
                 reasons[i] = list(reasons[i]) + floor_reasons[i]
 
+    scores, dump_lines, dump_note = collapse_dumps(entries, scores, flag_at=cfg.flag_threshold)
+    for i in dump_lines:
+        reasons[i] = [*reasons[i], "state printed along with a crash; the crash line is flagged"]
+
     threshold = cfg.flag_threshold
     if cfg.auto_threshold:
         auto = otsu_threshold(scores)
@@ -724,6 +733,8 @@ def detect(
         meta["rate_note"] = rate_note
     if cooc_note:
         meta["cooccurrence_note"] = cooc_note
+    if dump_note:
+        meta["dump_note"] = dump_note
     if floor_note:
         meta["safety_floor_note"] = floor_note
 

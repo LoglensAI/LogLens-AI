@@ -16,7 +16,7 @@ from loglens.detection.portable_model import load_portable, save_portable, to_po
 src, dst = sys.argv[1:3]
 blob = joblib.load(src)
 clf = blob["clf"] if isinstance(blob, dict) else blob
-save_portable(to_portable(clf), dst)
+save_portable(to_portable(clf), dst, encrypted=False)
 new = load_portable(dst)
 
 rng = np.random.default_rng(0)

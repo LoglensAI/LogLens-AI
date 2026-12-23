@@ -1,0 +1,95 @@
+"""What LogLens keeps on disk about your logs: list it, change its key, delete it."""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from loglens import _policy, _vault
+from loglens.application.baseline_store import default_state_dir
+from loglens.application.events import events_dir
+
+DAY = 86_400
+
+
+@dataclass
+class Stored:
+    path: Path
+    name: str  # what the vault calls it
+    encrypted: bool
+    size: int
+    age: float  # seconds since it was last written
+
+
+def results_dir() -> Path:
+    named = os.environ.get("LOGLENS_RESULTS_DIR")
+    return Path(named) if named else Path.home() / ".loglens" / "results"
+
+
+def stored() -> Iterator[Stored]:
+    state = Path(default_state_dir())
+    for path in sorted(state.glob("*.json")):
+        yield _describe(path, f"baseline {path.stem}")
+    for path in sorted((state / "models").glob("*")):
+        yield _describe(path, "training rows" if path.name.endswith(".buffer.npz") else "model")
+    for path in sorted(results_dir().glob("*.loglens.json")):
+        yield _describe(path, "results")
+    for path in sorted(events_dir().glob("*/*.event")):
+        yield _describe(path, "event")
+    for path in sorted((_vault.home() / "review").glob("*.index")):
+        yield _describe(path, "review index")
+    for path in sorted((_vault.home() / "cache").glob("synonyms.json")):
+        yield _describe(path, "synonyms")
+
+
+def _describe(path: Path, name: str) -> Stored:
+    with open(path, "rb") as fh:
+        encrypted = _vault.is_encrypted(fh.read(len(_vault.MAGIC)))
+    info = path.stat()
+    return Stored(path, name, encrypted, info.st_size, time.time() - info.st_mtime)
+
+
+def encrypt_again() -> tuple[int, list[str]]:
+    """Write every file with the current key. Returns how many, and what went wrong."""
+    done, problems = 0, []
+    for item in list(stored()):
+        try:
+            data = item.path.read_bytes()
+            if item.encrypted:
+                data = _vault.decrypt(data, item.name)
+            times = item.path.stat()
+            _vault.save(item.path, data, item.name)
+            os.utime(item.path, ns=(times.st_atime_ns, times.st_mtime_ns))
+            done += 1
+        except (OSError, _vault.VaultError) as exc:
+            problems.append(f"{item.path}: {exc}")
+    return done, problems
+
+
+def purge(days: float) -> list[Path]:
+    """Delete what was not written for ``days`` days. 0 deletes everything."""
+    gone = []
+    for item in list(stored()):
+        if item.age >= days * DAY:
+            item.path.unlink(missing_ok=True)
+            gone.append(item.path)
+    return gone
+
+
+def keep_policy() -> None:
+    """Delete what is older than the machine's rules allow; looks at most once an hour."""
+    days = _policy.load().keep_days
+    if days <= 0:
+        return
+    marker = Path(_vault.private_dir(default_state_dir())) / ".purged"
+    if marker.exists() and time.time() - marker.stat().st_mtime < 3600:
+        return
+    marker.touch()
+    gone = purge(days)
+    if gone:
+        from loglens.application import audit
+
+        audit.record("purge", f"{len(gone)} files", f"older than {days} days")

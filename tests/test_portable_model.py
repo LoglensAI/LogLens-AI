@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 
 from loglens.detection.benchmark import SupervisedHead
 from loglens.detection.portable_model import load_portable
+from loglens.domain.errors import LogLensError
 from loglens.interface import cli
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -53,11 +54,14 @@ def test_bundled_model_is_portable_and_no_pickle_ships():
     assert not list(ASSETS.glob("*.pkl"))
 
 
-def test_old_pickled_models_still_load(tmp_path):
+def test_old_pickled_models_load_only_when_asked(tmp_path, monkeypatch):
     X, y = _data()
     head = SupervisedHead(n_estimators=5).fit(X, y)
     path = str(tmp_path / "old.pkl")
     joblib.dump({"clf": head.clf, "version": 1}, path)
+    with pytest.raises(LogLensError, match="run any code"):
+        SupervisedHead.load(path)
+    monkeypatch.setenv("LOGLENS_ALLOW_PICKLE", "1")
     assert (SupervisedHead.load(path).predict(X) == head.predict(X)).all()
 
 

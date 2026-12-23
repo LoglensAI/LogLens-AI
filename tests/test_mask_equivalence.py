@@ -98,7 +98,11 @@ def test_real_log_lines_byte_identical():
         "upstream timed out (110: Connection timed out) while reading response",
         "Failed password for invalid user admin from 192.168.1.10 port 22",
         "[2024-01-01 12:00:00,123] ERROR worker Task 7 failed after 3 retries",
-        "block blk_-1608999687919862906 allocated on 10.251.73.220:50010",
     ]
     for msg in lines:
         assert template_key(msg) == _reference_template_key(msg), msg
+
+
+def test_positive_and_negative_block_ids_give_one_template():
+    a = template_key("block blk_-1608999687919862906 allocated on 10.251.73.220:50010")
+    assert a == template_key("block blk_7503483334202473044 allocated on 10.251.73.1:50010")

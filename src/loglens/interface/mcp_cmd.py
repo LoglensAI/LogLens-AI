@@ -314,6 +314,7 @@ def mcp(
         ui.out.print("\nFor other editors, in their MCP settings:", markup=False)
         print(json.dumps({"mcpServers": {"loglens": entry}}, indent=2))
         return
+    sealed = sealed or ui.must_seal()
     if sealed:
         from loglens.infrastructure.seal import available
 

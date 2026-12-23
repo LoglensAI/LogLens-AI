@@ -36,6 +36,7 @@ _MASKS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"(?<!\S)\S*\d\S*"), "<id>"),
 ]
 
+_BLOCK_ID = re.compile(r"\bblk_-?\d+(?:_\d+)?")
 _WS = re.compile(r"\s+")
 _HAS_DIGIT = re.compile(r"\d")
 
@@ -44,6 +45,8 @@ def _template_key_uncached(message: str) -> str:
     t = message.strip()
     has_digit = bool(_HAS_DIGIT.search(t))
 
+    if "blk_" in t:  # HDFS block ids may be negative; one step, one template
+        t = _BLOCK_ID.sub("<id>", t)
     if "-" in t:  # uuid (requires hyphens)
         t = _MASKS[0][0].sub(_MASKS[0][1], t)
     if "0x" in t or "0X" in t:  # hex 0x…
@@ -98,6 +101,7 @@ _MONTHS = {
 }
 
 
+@lru_cache(maxsize=65_536)
 def parse_timestamp(ts: str) -> float | None:
     if not ts:
         return None

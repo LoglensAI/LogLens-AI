@@ -57,7 +57,8 @@ CATASTROPHE_PATTERNS = [
     r"double fault",
     r"filesystem read-?only",
 ]
-_CATASTROPHE_RE = re.compile("|".join(CATASTROPHE_PATTERNS), re.IGNORECASE)
+# Matched against lowercase text: much faster than IGNORECASE on every line.
+_CATASTROPHE_RE = re.compile("|".join(CATASTROPHE_PATTERNS))
 
 FAILURE_PATTERNS = [
     r"fail(?:ed|ure|ing)?\b",
@@ -88,15 +89,15 @@ FAILURE_PATTERNS = [
     r"\bdown\b",
     r"not responding",
 ]
-_FAILURE_RE = re.compile("|".join(FAILURE_PATTERNS), re.IGNORECASE)
+_FAILURE_RE = re.compile("|".join(FAILURE_PATTERNS))
 
 
 def has_catastrophe(message: str) -> bool:
-    return bool(_CATASTROPHE_RE.search(message))
+    return bool(_CATASTROPHE_RE.search(message.lower()))
 
 
 def has_failure(message: str) -> bool:
-    return bool(_FAILURE_RE.search(message))
+    return bool(_FAILURE_RE.search(message.lower()))
 
 
 @dataclass(frozen=True)

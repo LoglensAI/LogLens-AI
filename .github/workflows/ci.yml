@@ -10,14 +10,17 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   windows-watch-smoke:
     name: Windows watch smoke
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: pip
@@ -33,11 +36,15 @@ jobs:
         continue-on-error: true
         run: pytest tests/test_run_blame.py tests/test_rundiff.py tests/test_delta.py tests/test_machine_cmd.py tests/test_prove_rewind.py tests/test_project_cmds.py tests/test_signals.py tests/test_mcp.py tests/test_audit.py -q
 
+      - name: Verify the debugger, the vault, the metrics server and the review
+        continue-on-error: true
+        run: pytest tests/test_culprit.py tests/test_debug_cmd.py tests/test_sdk_live.py tests/test_vault_policy.py tests/test_collector.py tests/test_review.py tests/test_lsp.py tests/test_ship.py -q
+
   install-ps1-lint:
     name: Lint install.ps1 (PSScriptAnalyzer)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Run PSScriptAnalyzer on the Windows installer
         shell: pwsh
@@ -56,9 +63,9 @@ jobs:
     name: install.ps1 PyPI fallback (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -89,9 +96,9 @@ jobs:
       matrix:
         python: ["3.10", "3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -125,9 +132,9 @@ jobs:
     name: accuracy gate (BGL)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: pip
@@ -145,7 +152,7 @@ jobs:
       # they regressed it from 0.501). The floor sits just below so a real
       # drop fails the PR.
       - name: Unsupervised min-F1 gate (CLI)
-        run: loglens benchmark benchmarks/BGL_2k.log --format bgl --min-f1 0.51
+        run: loglens benchmark benchmarks/BGL_2k.log --format bgl --min-f1 0.64
 
       - name: Synthetic suite micro-F1 gate (G1 — fails PR on any accuracy drop)
         run: loglens bench-suite --dir testlogs --exclude big.log --min-f1 0.99
@@ -154,9 +161,9 @@ jobs:
     name: consistency
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: pip
@@ -195,3 +202,53 @@ jobs:
 
       - name: Architecture (import-linter layering)
         run: lint-imports
+
+  editor:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Package
+        run: npx vsce package --no-dependencies -o loglens.vsix
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: loglens-vsix
+          path: editors/vscode/loglens.vsix
+
+  review:
+    name: LogLens reviews the change
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e .
+
+      # Shows what it finds next to the lines; it does not block a merge.
+      - name: Review
+        env:
+          BASE: ${{ github.base_ref }}
+        run: loglens review --since "origin/$BASE" --github
