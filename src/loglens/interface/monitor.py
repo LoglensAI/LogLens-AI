@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
 import queue
 import sys
 import threading
 import traceback
 
+from loglens.detection.culprit import diagnose
 from loglens.detection.detector import get_severity
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.domain.redact import redact
 from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env, load_dotenv
 from loglens.infrastructure.llm import LLMConfig
 from loglens.infrastructure.llm.client import LLMClient
+from loglens.interface import sdk
 from loglens.interface.handler import LogLensHandler
 
 logger = logging.getLogger("loglens.interface.monitor")
@@ -83,6 +86,8 @@ class Monitor:
         **detector_kwargs,
     ):
         self.app_name = app_name
+        self.client: sdk.Client | None = None
+        self.app: object = None  # the application to serve, when init() was given one
         self.dispatcher = dispatcher
         self.use_ai = use_ai
         self._min_sev = _sev(min_alert_level)
@@ -102,6 +107,23 @@ class Monitor:
             threading.excepthook = self._thread_excepthook
         atexit.register(self.stop)
 
+    def on_event(self, event: dict) -> None:
+        """An error that the SDK diagnosed: alert with the line that caused it."""
+        place = event.get("cause") or event.get("broke") or {}
+        where = f"{os.path.basename(place.get('file', ''))}:{place.get('line')}" if place else ""
+        message = f"{event['error']} ({where})" if where else event["error"]
+        a = Anomaly(
+            level="ERROR",
+            score=0.95,
+            message=message,
+            service=self.app_name,
+            reasons=[event.get("why") or "an error with its traceback"],
+            entry=LogEntry(level="ERROR", service=self.app_name, message=message, raw=message),
+        )
+        steps = event.get("steps") or []
+        why = " ".join(x for x in (event.get("why", ""), steps[0]["what"] if steps else "") if x)
+        self.dispatcher.dispatch(a, why or self._rca_line(a))
+
     def _enqueue(self, a: Anomaly) -> None:
         if get_severity(a.level) > self._min_sev:
             return  # below the alerting bar
@@ -112,18 +134,26 @@ class Monitor:
 
     def _excepthook(self, exc_type, exc, tb) -> None:
 
+        client, exc = sdk.client(), exc if exc is not None else exc_type()
+        if client is not None and not issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+            client.capture(exc, "crash", now=True)
+        found = diagnose(exc)
+        place = found.cause or found.broke
         frame = traceback.extract_tb(tb)[-1] if tb else None
         where = f"{frame.filename}:{frame.lineno}" if frame else "unknown"
+        if place is not None:
+            where = f"{place.file}:{place.line}"
         a = Anomaly(
             level="FATAL",
             score=1.0,
-            message=f"uncaught {exc_type.__name__}: {exc} ({where})",
+            message=f"uncaught {found.error} ({where})",
             service=self.app_name,
-            reasons=["uncaught exception — process crashing"],
+            reasons=[found.why or "uncaught exception — process crashing"],
             entry=LogEntry(level="FATAL", service=self.app_name, message=str(exc), raw=str(exc)),
         )
         # deliver synchronously — the process is about to die
-        self.dispatcher.dispatch(a, self._rca_line(a))
+        if not issubclass(exc_type, KeyboardInterrupt):  # Ctrl-C is no incident
+            self.dispatcher.dispatch(a, found.why or self._rca_line(a))
         if self._old_excepthook:
             self._old_excepthook(exc_type, exc, tb)
 
@@ -135,6 +165,9 @@ class Monitor:
                 self._old_thread_excepthook(args)
             return
         where = args.thread.name if args.thread else "unknown-thread"
+        client = sdk.client()
+        if client is not None and args.exc_value is not None:
+            client.capture(args.exc_value, f"crash in thread {where}")
         a = Anomaly(
             level="ERROR",
             score=0.9,
@@ -182,6 +215,8 @@ class Monitor:
         if self._stopped:
             return
         self._stopped = True
+        if sdk.client() is self.client:
+            sdk.stop()
         try:
             logging.getLogger().removeHandler(self.handler)
         except Exception as exc:
@@ -215,14 +250,26 @@ def init(
     cooldown: float = 300.0,
     max_per_hour: int = 30,
     alerters: list | None = None,
+    app: object = None,
+    url: str | None = None,
+    token: str | None = None,
+    release: str | None = None,
+    environment: str | None = None,
     **detector_kwargs,
 ) -> Monitor:
+    """Watch this program: errors with the line that caused them, crashes, unusual log lines,
+    and metrics. One call, at the start.
+
+    ``app`` is a FastAPI, Flask, Starlette, Quart, WSGI or ASGI application whose requests are
+    measured. ``url`` and ``token`` (or LOGLENS_URL and LOGLENS_TOKEN) name a LogLens server;
+    without one, everything stays on this computer. See docs/SDK.md.
+    """
     load_dotenv(dotenv)
     channels = alerters if alerters is not None else alerters_from_env(dotenv)
     dispatcher = AlertDispatcher(
         channels, app=app_name, cooldown=cooldown, max_per_hour=max_per_hour
     )
-    return Monitor(
+    monitor = Monitor(
         app_name,
         dispatcher,
         use_ai=rca,
@@ -230,3 +277,14 @@ def init(
         min_alert_level=min_alert_level,
         **detector_kwargs,
     )
+    named = {"url": url, "token": token, "release": release, "environment": environment}
+    monitor.client = sdk.start(
+        app_name,
+        on_event=monitor.on_event,
+        **{k: v for k, v in named.items() if v is not None},
+    )
+    if app is not None:
+        from loglens.interface.web import watch_app
+
+        monitor.app = watch_app(app)
+    return monitor

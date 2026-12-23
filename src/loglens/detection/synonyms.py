@@ -5,12 +5,12 @@ import json
 import logging
 import os
 import re
-import tempfile
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 import platformdirs
 
+from loglens import _vault
 from loglens.detection.limits import DEFAULT_MAX_SYNONYM_VOCAB, max_synonym_vocab
 
 logger = logging.getLogger("loglens.synonyms")
@@ -210,23 +210,51 @@ def detect_unknown_word(word: str, synonyms: dict[str, str] | None = None) -> st
     return word.lower()
 
 
-def normalize_message(msg: str, synonyms: dict[str, str] | None = None) -> str:
+class _Words(dict):
+    """token -> normalised token, worked out once per distinct token."""
 
-    syn = synonyms if synonyms is not None else BASE_SYNONYMS
-    result: list[str] = []
-    for tok in _TOKEN_RE.findall(msg):
+    MAX = 200_000  # ids can make every token different; do not grow forever
+
+    def __init__(self, synonyms: dict[str, str]):
+        super().__init__()
+        self.synonyms = synonyms
+
+    def __missing__(self, tok: str) -> str:
         low = tok.lower()
         if low.isdigit():
-            result.append(tok)
-        elif low in syn:
-            result.append(syn[low])
-        else:
-            result.append(detect_unknown_word(tok, syn))
-    return " ".join(result)
+            return tok
+        found = self.synonyms.get(low)
+        word = found if found is not None else detect_unknown_word(tok, self.synonyms)
+        if len(self) >= self.MAX:
+            self.clear()
+        self[tok] = word
+        return word
+
+
+class WordMap(dict):
+    """A synonym table that remembers how it normalised each token."""
+
+    def __init__(self, synonyms: dict[str, str]):
+        super().__init__(synonyms)
+        self.words = _Words(self)
+
+
+_BASE_WORDS = _Words(BASE_SYNONYMS)
+
+
+def normalize_message(msg: str, synonyms: dict[str, str] | None = None) -> str:
+
+    if synonyms is None:
+        words = _BASE_WORDS
+    elif isinstance(synonyms, WordMap):
+        words = synonyms.words
+    else:
+        words = WordMap(synonyms).words
+    return " ".join([words[tok] for tok in _TOKEN_RE.findall(msg)])
 
 
 def _corpus_fingerprint(messages: list[str]) -> str:
-    h = hashlib.sha1()
+    h = hashlib.sha1(usedforsecurity=False)
     h.update(str(len(messages)).encode())
     for m in messages[:500]:
         h.update(m.encode("utf-8", errors="replace"))
@@ -253,10 +281,16 @@ class SynonymLearner:
         self.similarity_threshold = similarity_threshold
         self.use_cache = use_cache
         self.learned: dict[str, str] = {}
+        self._merged: tuple[dict[str, str], WordMap] | None = None
         self.word_freq: dict[str, int] = defaultdict(int)
         self.cooccurrence: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-        base = cache_dir or platformdirs.user_cache_dir("loglens")
-        self._cache_path = os.path.join(base, "synonyms.json")
+        # Next to the key it is encrypted with. Up to 0.13 it was not encrypted, and elsewhere.
+        self._cache_path = os.path.join(cache_dir or _vault.home() / "cache", "synonyms.json")
+        self._old_path = (
+            None
+            if cache_dir
+            else os.path.join(platformdirs.user_cache_dir("loglens"), "synonyms.json")
+        )
 
     def _load_cache(self, fingerprint: str) -> bool:
         """Return True (and populate ``learned``) only when the cached
@@ -264,12 +298,11 @@ class SynonymLearner:
         if not self.use_cache:
             return False
         try:
-            with open(self._cache_path, encoding="utf-8") as f:
-                data = json.load(f)
+            data = json.loads(_vault.load(self._cache_path, "synonyms"))
             if data.get("version") == self.CACHE_VERSION and data.get("corpus_hash") == fingerprint:
                 self.learned = dict(data.get("learned", {}))
                 return True
-        except (OSError, ValueError, TypeError) as e:
+        except (OSError, ValueError, TypeError, _vault.VaultError) as e:
             # Corrupt/unreadable cache — relearn from scratch, but leave a trace.
             logger.debug("synonym cache read skipped (%s): %s", type(e).__name__, e)
         return False
@@ -278,17 +311,15 @@ class SynonymLearner:
         if not self.use_cache:
             return
         try:
-            os.makedirs(os.path.dirname(self._cache_path), exist_ok=True)
             payload = {
                 "version": self.CACHE_VERSION,
                 "corpus_hash": fingerprint,
                 "learned": self.learned,
             }
-            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self._cache_path), suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2)
-            os.replace(tmp, self._cache_path)
-        except OSError as e:
+            _vault.save(self._cache_path, json.dumps(payload).encode(), "synonyms")
+            if self._old_path and os.path.exists(self._old_path):
+                os.remove(self._old_path)
+        except (OSError, _vault.VaultError) as e:
             logger.debug("synonym cache write skipped: %s", e)
 
     def _tokenize(self, msg: str) -> list[str]:
@@ -299,10 +330,17 @@ class SynonymLearner:
             toks.append(t)
         return toks
 
-    def fit(self, messages: Iterable[str]) -> None:
+    def fit(self, messages: Iterable[str], weights: Sequence[int] | None = None) -> None:
+        """Learn from ``messages``; ``weights`` says how often each one occurred."""
         messages = list(messages)
+        times = list(weights) if weights is not None else [1] * len(messages)
+        total = sum(times)
         # The cap changes which synonyms are learned, so it is part of the cache key.
         fingerprint = f"{_corpus_fingerprint(messages)}:cap={max_synonym_vocab()}"
+        if weights is not None:
+            fingerprint += (
+                ":" + hashlib.sha1(repr(times).encode(), usedforsecurity=False).hexdigest()
+            )
         if self._load_cache(fingerprint):
             return
 
@@ -312,16 +350,16 @@ class SynonymLearner:
 
         min_cooc = self.min_cooccurrence
         if min_cooc is None:
-            min_cooc = max(2, len(messages) // 500)
+            min_cooc = max(2, total // 500)
 
-        for msg in messages:
+        for msg, count in zip(messages, times, strict=True):
             tokens = self._tokenize(msg)
             for token in tokens:
-                self.word_freq[token] += 1
+                self.word_freq[token] += count
             for i, t1 in enumerate(tokens):
                 for t2 in tokens[max(0, i - 3) : i + 4]:
                     if t1 != t2:
-                        self.cooccurrence[t1][t2] += 1
+                        self.cooccurrence[t1][t2] += count
 
         known = set(BASE_SYNONYMS)
         # Synonym search is O(vocab^2). On high-cardinality logs (unique node ids,
@@ -371,6 +409,6 @@ class SynonymLearner:
         self._save_cache(fingerprint)
 
     def get_all_synonyms(self) -> dict[str, str]:
-        merged = dict(BASE_SYNONYMS)
-        merged.update(self.learned)
-        return merged
+        if self._merged is None or self._merged[0] is not self.learned:
+            self._merged = (self.learned, WordMap(BASE_SYNONYMS | self.learned))
+        return self._merged[1]

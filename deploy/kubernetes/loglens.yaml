@@ -1,0 +1,124 @@
+# LogLens server for a cluster: errors, logs and metrics in, Grafana out.
+#
+#   kubectl create namespace loglens
+#   kubectl -n loglens create secret generic loglens \
+#     --from-literal=token=$(openssl rand -hex 24) --from-literal=key=$(openssl rand -base64 32)
+#   kubectl -n loglens apply -f loglens.yaml
+#
+# Programs in the cluster then use LOGLENS_URL=http://loglens.loglens:9464 and the same token.
+# For other clusters or the internet put an ingress with TLS in front of it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loglens
+data:
+  # The rules of docs/ENTERPRISE.md. A typing error in here stops LogLens on purpose.
+  policy.toml: |
+    [network]
+    allow = []                 # add hooks.slack.com, your OTLP address, ...
+    [ai]
+    enabled = false
+    [data]
+    require-encryption = true
+    require-own-key = true
+    keep-days = 90
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: loglens
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loglens
+  labels: {app: loglens}
+spec:
+  replicas: 1                  # one file holds the data, so never more than one
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: loglens}
+  template:
+    metadata:
+      labels: {app: loglens}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: loglens
+          image: loglensai/loglens:latest   # write a version here, better its digest
+          args: ["serve", "--host", "0.0.0.0", "--keep-days", "15"]
+          env:
+            - name: LOGLENS_TOKEN
+              valueFrom: {secretKeyRef: {name: loglens, key: token}}
+            - name: LOGLENS_KEY_FILE
+              value: /run/loglens/key
+            - name: LOGLENS_STATE_DIR
+              value: /data/state
+          ports:
+            - {name: http, containerPort: 9464}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+            - {name: policy, mountPath: /etc/loglens, readOnly: true}
+            - {name: key, mountPath: /run/loglens, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: loglens}
+        - name: tmp
+          emptyDir: {}
+        - name: policy
+          configMap: {name: loglens}
+        - name: key
+          secret:
+            secretName: loglens
+            defaultMode: 0440
+            items: [{key: key, path: key}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loglens
+spec:
+  selector: {app: loglens}
+  ports:
+    - {name: http, port: 9464, targetPort: http}
+---
+# Only the namespace of Grafana and namespaces with the label loglens=client may talk to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loglens
+spec:
+  podSelector:
+    matchLabels: {app: loglens}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {loglens: client}
+      ports:
+        - {port: http}

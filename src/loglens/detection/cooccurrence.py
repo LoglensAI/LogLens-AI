@@ -7,6 +7,13 @@ import numpy as np
 
 from loglens.detection.templates import template_key
 from loglens.domain.models import LogEntry
+from loglens.domain.scoring import has_failure
+from loglens.domain.severity import get_severity
+
+
+def _can_be_part(e: LogEntry) -> bool:
+    """Busy moments make many ordinary INFO lines arrive together; that is no incident."""
+    return get_severity(e.level) <= 4 or has_failure(e.message or "")
 
 
 def _bin_count(n: int) -> int:
@@ -70,7 +77,7 @@ def cooccurrence_boost(
         partner_set = set(overlapping)
         for t in overlapping:
             for i in counts[(b, t)]:
-                if scores[i] >= base_gate and scores[i] < 1.0:
+                if scores[i] >= base_gate and scores[i] < 1.0 and _can_be_part(entries[i]):
                     new = min(1.0, scores[i] + boost)
                     if new > scores[i]:
                         scores[i] = new

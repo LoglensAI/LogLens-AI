@@ -64,6 +64,51 @@ loglens version
 
 ---
 
+## `run`, `blame`, `undo` and `fixes`
+
+Run any command through LogLens. When it fails, find the exact change that broke it and take only that out.
+See [BLAME.md](BLAME.md).
+
+---
+
+## More commands
+
+| Commands | Page |
+|---|---|
+| `debug`, `dev`, `errors` | [DEBUGGING.md](DEBUGGING.md) |
+| `review` | [REVIEW.md](REVIEW.md) |
+| `setup`, `setup-js`, `loglens.init()` | [SDK.md](SDK.md) |
+| `serve`, `grafana` | [METRICS.md](METRICS.md) |
+| `ship check`, `ship watch` | [below](#ship) |
+| `lsp` and VS Code | [EDITOR.md](EDITOR.md) |
+| `vault` and the rule file | [ENTERPRISE.md](ENTERPRISE.md) |
+| `prove`, `rewind`, `mcp` | [AI_CODE.md](AI_CODE.md) |
+| `check`, `same`, `logcheck`, `config` and `.loglens.toml` | [PROJECT.md](PROJECT.md) |
+| `flow`, `fleet`, `autopilot`, `cluster`, `timeline` | [AUTOMATION.md](AUTOMATION.md) |
+| `seal`, `audit` | [SECURITY_MODEL.md](SECURITY_MODEL.md) |
+
+---
+
+## `ship`
+
+**`loglens ship check`** answers whether this may go out: is everything committed and pushed, do the checks in `.loglens.toml` pass,
+does the review of the change find something serious, are the tools the same as in the lock file, are there open errors. Exit code 1
+means wait.
+
+**`loglens ship watch --app NAME`**, right after a deployment, compares new errors, failed requests and response times with the hour
+before (`--before`). If it gets clearly worse within 10 minutes (`--minutes`), it runs `--rollback "<command>"` and exits 1. It reads the
+metrics of this computer or of the server in `LOGLENS_URL`, so the program has to report there ([SDK.md](SDK.md)). With little traffic
+it can only see new errors.
+
+---
+
+## `why`, `guard`, `verdict` and `wrapped`
+
+Find the first sign before a crash, get warned when it returns, and see how healthy a computer is.
+See [MACHINE.md](MACHINE.md).
+
+---
+
 ## `demo` and `feedback`
 
 `loglens demo` runs `analyze` on a bundled example incident (a web app's log with a
@@ -138,8 +183,10 @@ There are **two decision layers**, and this is the usual reason two modes report
 different anomaly counts on the same file:
 
 - **fast** and **deep** apply the **bundled supervised model** by default (a
-  RandomForest trained on infra logs) on top of the unsupervised score. It's more
-  conservative and tends to flag fewer, higher-confidence anomalies. Pass
+  RandomForest trained on Loghub BGL) on top of the unsupervised score, but only
+  to logs in the format it was trained on (BGL/HPC). On those it is more
+  conservative and tends to flag fewer, higher-confidence anomalies; on every other
+  format it is skipped and the run is unsupervised (the header says so). Pass
   `--no-model` to skip it and see the raw unsupervised policy, or `--model my.pkl`
   to use your own (`loglens train`).
 - **turbo** is **always unsupervised** - a fast count-based scan that never loads
@@ -171,7 +218,7 @@ per-request values), so they are capped. Logs below the caps are unaffected.
   to between 10,000 and 160,000 groups. Synonym learning is bounded by CPU time,
   not memory, so it has no `auto`.
 - **Accuracy:** on `benchmarks/BGL_2k.log`, default, `auto` and raised caps all
-  give F1 0.426; see [docs/BENCHMARKS.md](BENCHMARKS.md#7-detection-caps).
+  give F1 0.530; see [docs/BENCHMARKS.md](BENCHMARKS.md#7-detection-caps).
 
 ### Examples
 
@@ -308,6 +355,20 @@ Really serious lines (CRITICAL, FATAL, EMERGENCY) are shown **immediately**, wit
 - Something feels slow or broken and you want to stare at one clean feed of problems instead of a firehose of noise.
 - You want to keep an eye on a server overnight - leave `watch` running and check the summary in the morning.
 
+A single line longer than 1 MiB (a huge JSON blob, a binary dump) is cut at 1 MiB and
+ends with a marker such as `…[8,951,424 bytes truncated]`; the lines after it are read
+normally.
+
+Stop it with Ctrl-C, or with SIGTERM (`kill`, `docker stop`, systemd, a CI timeout): either
+way the summary is printed and the watched command (including anything its shell started)
+is stopped too.
+
+When you watch `tail -F`, its own notices about the file (rotated, truncated, deleted,
+reappeared) are shown as dim `↻` notes and counted as "file events" in the summary; they are
+not analyzed as log lines. Note that a line written and then truncated or deleted before
+`tail` reads it is gone for any reader, so rotate with at least a moment between the last
+write and the truncate.
+
 ### Useful options
 
 | Option | What it means |
@@ -433,6 +494,8 @@ One-time setup (same as the CLI): set `LOGLENS_LLM_PROVIDER`, `LOGLENS_LLM_MODEL
 ---
 
 ## Always-on monitoring & alerts (`loglens.init`)
+
+Errors with their cause, metrics, web frameworks and all settings are in [SDK.md](SDK.md). This part is about alerts.
 
 **What it does, in one line:** add ONE line to your app, and the moment anything serious goes wrong, a message lands in your Slack, Teams, or email - with a one-sentence explanation of what probably broke.
 

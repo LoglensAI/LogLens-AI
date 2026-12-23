@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -11,7 +12,7 @@ from loglens.application.reporting import ask_about_anomalies, html_for_anomalie
 from loglens.detection.detector import DetectionResult
 from loglens.detection.ingestion import stream_command, stream_lines
 from loglens.detection.parser import StreamParser
-from loglens.detection.run import RunConfig, run
+from loglens.detection.run import RunConfig, no_gc, run
 from loglens.detection.textio import open_text
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
 from loglens.infrastructure.llm import save_report
@@ -140,6 +141,19 @@ def analyze_entries(
 DEFAULT_HEAD_PROTECT_SCORE = 0.90
 DEFAULT_HEAD_RARE_ERROR_SHARE = 0.10
 
+# The bundled model is a RandomForest trained on Loghub BGL, which parses as the
+# HPC format. Its verdict *replaces* the detector's, so on any other format it
+# is out of its domain: on testlogs/ it dropped 95% of the labelled anomalies
+# (recall 0.047; error bursts, rate bursts, parameter outliers and HDFS
+# sessions all removed) while the detector alone scored 1.000. It is applied
+# only to the formats it was trained on; `--model` (your own head) is not gated.
+DEFAULT_HEAD_FORMATS = frozenset({"HPC"})
+
+
+def default_head_applies(fmt: str | None) -> bool:
+    """Whether the bundled default model is in its domain for this log format."""
+    return (fmt or "").upper() in DEFAULT_HEAD_FORMATS
+
 
 def default_head_protected(entries: list[LogEntry], scores) -> np.ndarray:
     from loglens.domain.severity import get_severity
@@ -160,6 +174,8 @@ def apply_supervised_head(
 
     from loglens.detection.benchmark import SupervisedHead, build_feature_matrix
 
+    if is_default and not default_head_applies(res.format):
+        return res
     head = SupervisedHead.load(model_path)
     det = res.detection
     entries = res.entries
@@ -259,9 +275,10 @@ def analyze(
         entries, detected = _parse(lines, fmt)
         return analyze_entries(entries, cfg, baseline, fmt or detected)
     if cmd is None and source is not None and not _needs_loop(source):
-        with open_text(source) as f:
+        size = os.path.getsize(source) if os.path.isfile(source) else 0
+        with no_gc(size // 100), open_text(source) as f:
             entries, detected = _parse((ln.rstrip("\n") for ln in f), fmt)
-        return analyze_entries(entries, cfg, baseline, fmt or detected)
+            return analyze_entries(entries, cfg, baseline, fmt or detected)
 
     try:
         asyncio.get_running_loop()

@@ -8,6 +8,8 @@ import tarfile
 import tempfile
 import urllib.request
 
+from loglens import _net
+
 BGL_SAMPLE_URL = "https://raw.githubusercontent.com/logpai/loghub/master/BGL/BGL_2k.log"
 _BLK_RE = re.compile(r"blk_-?\d+")
 
@@ -21,7 +23,7 @@ DATASET_ARCHIVES = {
 def _download(url: str, dest: str, on_progress=None) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": "loglens-bench"})
     with (
-        urllib.request.urlopen(req, timeout=300) as resp,  # noqa: S310
+        _net.urlopen(req, timeout=300) as resp,
         open(dest, "wb") as out,
     ):
         total_hdr = resp.headers.get("Content-Length")

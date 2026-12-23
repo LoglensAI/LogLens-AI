@@ -1,5 +1,7 @@
 # Benchmark run - findings & recommendations
 
+> Older version. The current numbers are in [BENCHMARK.md](BENCHMARK.md).
+
 Ran the benchmark on a clean checkout against the public **LogHub BGL 2k**
 sample (`scripts/fetch_benchmark.sh`, 1,999 lines, 143 labeled anomalies =
 7.15%). Everything below is reproducible with the commands shown.
@@ -15,9 +17,10 @@ sample (`scripts/fetch_benchmark.sh`, 1,999 lines, 143 labeled anomalies =
 
 ## The gap you need to know about
 
-`BENCHMARK.md` headlines **F1 0.957** (deep) / **0.948** (fast). Both are real
-- but they're measured on the **full 500,000-line** BGL file with a tuned
-threshold (0.8339). On the **2k sample that `fetch_benchmark.sh` actually
+`BENCHMARK.md` headlines **F1 0.946** (fast and turbo, re-measured
+2026-11-30) and **0.957** (deep, July build). Both are real - but they're
+measured on the **full 500,000-line** BGL file at the best threshold of a
+sweep (0.572 on the current build). On the **2k sample that `fetch_benchmark.sh` actually
 downloads**, the *unsupervised* detector scores ~**0.50–0.58**, not 0.95.
 
 This isn't dishonesty in the algorithm - it's a scale effect. The detector's

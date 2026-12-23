@@ -2,6 +2,8 @@ import asyncio
 import functools
 import json
 import os
+import re
+import signal
 import sys
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -14,6 +16,9 @@ from rich.panel import Panel
 from rich.table import Table
 
 from loglens import __version__
+from loglens._policy import PolicyError
+from loglens._vault import VaultError
+from loglens.application.stored_data import keep_policy
 from loglens.detection.filetype import InvalidSourceError
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import LogEntry
@@ -23,7 +28,22 @@ from loglens.domain.severity import (
     RICH_STYLES,
     get_severity,
 )
-from loglens.infrastructure.output.terminal import LiveProgress
+from loglens.interface import (
+    debug_cmd,
+    dev_cmd,
+    fleet_cmd,
+    machine_cmd,
+    mcp_cmd,
+    ops_cmd,
+    project_cmd,
+    review_cmd,
+    run_cmd,
+    security_cmd,
+    serve_cmd,
+    ship_cmd,
+    signals_cmd,
+)
+from loglens.interface.settings_group import SettingsGroup
 
 
 def _reset_sigpipe() -> None:
@@ -43,6 +63,8 @@ _CLEAN_ERRORS: tuple[type[BaseException], ...] = (
     FileNotFoundError,
     IsADirectoryError,
     PermissionError,
+    VaultError,
+    PolicyError,
 )
 
 
@@ -68,16 +90,12 @@ if TYPE_CHECKING:
     from loglens.detection.benchmark import (
         run_benchmark,
     )
-    from loglens.detection.deep_embeddings import DeepEmbeddingEngine
-    from loglens.detection.detector import cluster_summary, detect_anomalies
-    from loglens.detection.embeddings import EmbeddingEngine
+    from loglens.detection.detector import cluster_summary
     from loglens.detection.grouping import group_anomalies
     from loglens.detection.ingestion import AsyncCommandReader, CommandError, stream_lines
     from loglens.detection.parser import parse_line, sniff_format
     from loglens.detection.speedbench import bench_file, to_markdown
-    from loglens.detection.templates import TemplateRegistry
     from loglens.detection.turbo import scan_file as turbo_scan
-    from loglens.detection.worker import run_worker_pool
     from loglens.infrastructure.llm import LLMConfig, LLMError, run_ask, run_rca, save_report
     from loglens.infrastructure.output.html_report import render_html_report
 
@@ -89,13 +107,9 @@ def _load():
     if _LOADED:
         return
     g = globals()
+    from loglens.application.live import LiveDetector  # noqa: F401
     from loglens.detection.benchmark import run_benchmark  # noqa: F401
-    from loglens.detection.detector import (  # noqa: F401
-        DetectorConfig,
-        cluster_summary,
-        detect_anomalies,
-    )
-    from loglens.detection.embeddings import EmbeddingEngine  # noqa: F401
+    from loglens.detection.detector import cluster_summary  # noqa: F401
     from loglens.detection.grouping import group_anomalies  # noqa: F401
     from loglens.detection.ingestion import (  # noqa: F401
         AsyncCommandReader,
@@ -104,16 +118,7 @@ def _load():
     )
     from loglens.detection.parser import parse_line, sniff_format  # noqa: F401
     from loglens.detection.speedbench import bench_file, to_markdown  # noqa: F401
-    from loglens.detection.templates import TemplateRegistry  # noqa: F401
     from loglens.detection.turbo import scan_file as turbo_scan  # noqa: F401
-    from loglens.detection.worker import run_worker_pool  # noqa: F401
-    from loglens.infrastructure.output.html_report import render_html_report  # noqa: F401
-
-    try:
-        from loglens.detection.deep_embeddings import DeepEmbeddingEngine  # noqa: F401
-    except ImportError:
-        DeepEmbeddingEngine = None
-    from loglens.application.live import LiveDetector  # noqa: F401
     from loglens.infrastructure.llm import (  # noqa: F401
         LLMConfig,
         LLMError,
@@ -121,6 +126,7 @@ def _load():
         run_rca,
         save_report,
     )
+    from loglens.infrastructure.output.html_report import render_html_report  # noqa: F401
 
     for k, v in list(locals().items()):
         if k != "g":
@@ -130,6 +136,7 @@ def _load():
 
 app = typer.Typer(
     name="loglens",
+    cls=SettingsGroup,
     help=(
         "LogLens AI — intelligent, local log analysis and anomaly detection.\n\n"
         "Run [bold]loglens COMMAND --help[/bold] to see a command's flags and examples "
@@ -148,6 +155,48 @@ app = typer.Typer(
 console = Console()
 
 INFO_KEYWORDS = {"error", "fail", "timeout", "refused", "crash", "panic", "oom", "kill"}
+
+
+def _esc(value: object, limit: int | None = None) -> str:
+    """Log-derived text made safe for Rich markup, optionally clipped.
+
+    Log lines are data: a line containing `[/bold]` used to crash `analyze` and
+    `watch` with a MarkupError, and `[red]...` restyled the report. Clipping
+    also keeps Rich's highlighter off huge lines (a 1 MiB token took 36 s).
+    """
+    text = "" if value is None else str(value)
+    if limit is not None and len(text) > limit:
+        text = f"{text[:limit]} …[+{len(text) - limit:,} chars]"
+    return escape_markup(text)
+
+
+# Detectors built to find problems in INFO-level lines: rate bursts (B),
+# parameter outliers (P) and session/sequence anomalies (S). Their findings are
+# kept even without an error keyword.
+_INFO_DETECTORS = ("B", "P", "S")
+
+# `watch`: after this many seconds without output, analyse the line the parser
+# is holding back (see LiveDetector.idle), so the last line before a silence
+# is reported now rather than when the next line arrives.
+_WATCH_IDLE_S = 0.5
+
+
+def _keep_info_anomaly(entry, flag_at: float = 0.70) -> bool:
+    """Whether to show an anomaly, given the INFO false-positive filter.
+
+    Non-INFO anomalies are always kept. An INFO anomaly is kept when its text has
+    an error keyword, or when a specific detector flagged it on its own. The
+    keyword-only filter used to drop every INFO finding of those detectors, e.g.
+    a storm of "reconnecting to database" lines, so `analyze` reported nothing on
+    files where `bench-suite` (which has no such filter) scored 1.000.
+    """
+    if entry.level.upper() != "INFO":
+        return True
+    if any(kw in entry.message.lower() for kw in INFO_KEYWORDS):
+        return True
+    comps = (getattr(entry, "metadata", None) or {}).get("scores") or {}
+    return any(float(comps.get(k, 0.0)) >= flag_at for k in _INFO_DETECTORS)
+
 
 # --- CI/CD helpers: machine-readable output + build gating -------------------- #
 # Severity a --fail-on threshold maps to (fail if any anomaly is this bad or worse).
@@ -205,7 +254,7 @@ def _template_id(template: str) -> str:
     """Stable short id for a template/family, so tooling can join across runs."""
     import hashlib
 
-    return hashlib.sha1((template or "").encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1((template or "").encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def _seed_everything(seed: int) -> None:
@@ -499,6 +548,67 @@ def _validate_analyze_options(sort_by: str, output_format: str, fail_on: str) ->
         )
 
 
+_MODE_CHOICES = ("fast", "deep")  # watch / analyze-multi / bench-suite (turbo is analyze-only)
+_BENCH_MODE_CHOICES = ("fast", "turbo", "deep")
+_SENSITIVITY_CHOICES = ("low", "normal", "high")
+_OUT_CHOICES = ("terminal", "json")
+_IMPACT_CHOICES = ("blocking", "non-blocking", "unknown")
+_LABEL_FORMAT_CHOICES = ("bgl", "jsonl", "labeled")  # benchmark / train
+
+
+def _choice(value: str, choices: tuple[str, ...], flag: str, *, allow_empty: bool = False) -> str:
+    """Return ``value`` normalised to lower case, or fail with a usage error.
+
+    An unknown value used to be accepted silently and quietly replaced by a
+    default (e.g. `watch --mode bogus` ran fast mode and printed "mode=bogus").
+    """
+    v = (value or "").strip().lower()
+    if allow_empty and not v:
+        return v
+    if v not in choices:
+        raise typer.BadParameter(f"{value!r} is not one of: {', '.join(choices)}", param_hint=flag)
+    return v
+
+
+_DURATION_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)?\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|"
+    r"d|days?|w|weeks?)\s*)+$",
+    re.IGNORECASE,
+)
+
+
+def _parse_last(value: str):
+    """`explain --last`: a positive duration such as 24h, 90m, 2d or 1h30m."""
+    from loglens.detection.timeutil import parse_duration
+
+    dur = parse_duration(value) if _DURATION_RE.match(value or "") else None
+    if dur is None or dur.total_seconds() <= 0:
+        raise typer.BadParameter(
+            f"{value!r} is not a positive duration (e.g. 24h, 90m, 2d, 1h30m)", param_hint="--last"
+        )
+    return dur
+
+
+def _parse_bound(value: str, flag: str):
+    """`explain --since/--until`: a date or date-time; '' means not given."""
+    import datetime as _dt
+
+    from loglens.detection.timeutil import parse_ts
+
+    if not (value or "").strip():
+        return None
+    ts = parse_ts(value)
+    if ts is None:
+        try:
+            ts = _dt.datetime.strptime(value.strip(), "%Y-%m-%d")
+        except ValueError:
+            raise typer.BadParameter(
+                f"{value!r} is not a date or time (e.g. '2024-01-01' or '2024-01-01 13:00:00')",
+                param_hint=flag,
+            ) from None
+    return ts
+
+
 def _report_error(msg: str, as_json: bool) -> None:
     """Show an error even when JSON mode has muted the console.
 
@@ -554,18 +664,6 @@ def _level_color(lvl: str) -> str:
 def _severity(a) -> int:
     # Canonical rank: 0 = most severe. Sort ascending for worst-first.
     return get_severity(a.level)
-
-
-def _select_engine(deep: bool):
-    if deep:
-        if DeepEmbeddingEngine is None:
-            console.print(
-                "[bold red]Deep mode requires sentence-transformers.[/bold red]\n"
-                "Install with: [yellow]pip install sentence-transformers[/yellow]"
-            )
-            raise typer.Exit(code=1)
-        return DeepEmbeddingEngine()
-    return EmbeddingEngine()
 
 
 def _groups_to_rca_entries(groups) -> list:
@@ -796,7 +894,7 @@ def _resolve_model_path(
     try:
         from importlib.resources import files
 
-        cand = files("loglens") / "assets" / "default_model.pkl"
+        cand = files("loglens") / "assets" / "default_model.npz"
         if cand.is_file():
             return str(cand), True
     except Exception:  # noqa: BLE001 — missing bundled model → just stay unsupervised
@@ -880,8 +978,17 @@ def _run_parallel(
         try:
             SupervisedHead.load(model)
         except Exception as exc:  # noqa: BLE001 — surface any load failure cleanly
-            console.print(f"[bold red][LogLens][/bold red] could not load model '{model}': {exc}")
-            raise typer.Exit(code=1) from exc
+            if not used_default:
+                console.print(
+                    f"[bold red][LogLens][/bold red] could not load model '{model}': {_esc(exc)}"
+                )
+                raise typer.Exit(code=1) from exc
+            # Never let the optional bundled model stop an analysis.
+            model, used_default = "", False
+            console.print(
+                "[yellow][LogLens][/yellow] The bundled model could not be loaded; "
+                "continuing with unsupervised detection."
+            )
 
     console.print(
         f"\n[bold cyan][LogLens][/bold cyan] Source: [yellow]{source}[/yellow]", highlight=False
@@ -889,7 +996,9 @@ def _run_parallel(
     sup = ""
     if model:
         sup = " [green]+ supervised head[/green] " + (
-            "[dim](bundled default)[/dim]" if used_default else "[dim](your model)[/dim]"
+            "[dim](bundled default; BGL/HPC-format slices only)[/dim]"
+            if used_default
+            else "[dim](your model)[/dim]"
         )
     console.print(
         f"[bold cyan][LogLens][/bold cyan] Mode: [bold magenta]⧉ Parallel "
@@ -900,6 +1009,12 @@ def _run_parallel(
     def _total_failure(r: dict) -> bool:
         # Every slice crashed (workers killed — usually OOM on a very large file).
         return r.get("faulted_slices", 0) > 0 and r.get("lines_parsed", 0) == 0
+
+    def _oom_like(r: dict) -> bool:
+        # A worker killed mid-run (OOM) shows up as a crash, not as a Python
+        # exception; an exception is a bug or bad input, and halving the
+        # workers won't help, so say what it was instead of guessing OOM.
+        return not r.get("fault_reason", "").startswith("exception")
 
     def _scan(nw: int, progress=None) -> dict:
         return parallel_analyze_file(
@@ -919,7 +1034,7 @@ def _run_parallel(
         nw = pw
         while True:
             result = _scan(nw)
-            if not _total_failure(result) or nw <= 1:
+            if not _total_failure(result) or nw <= 1 or not _oom_like(result):
                 break
             nw = max(1, nw // 2)
         result["elapsed_seconds"] = round(_time.perf_counter() - started, 3)
@@ -947,7 +1062,7 @@ def _run_parallel(
                 _bar.update(_task, completed=done, total=total)
 
             result = _scan(nw, _progress)
-        if not _total_failure(result) or nw <= 1:
+        if not _total_failure(result) or nw <= 1 or not _oom_like(result):
             break
         nw = max(1, nw // 2)
         console.print(
@@ -955,6 +1070,14 @@ def _run_parallel(
             f"retrying with [bold]{nw}[/bold] worker(s)…"
         )
 
+    if _total_failure(result) and not _oom_like(result):
+        console.print(
+            "[bold red][LogLens][/bold red] every slice failed: "
+            f"{_esc(result['fault_reason'])}\n"
+            "Try [bold]--no-auto-scale[/bold] for the exact single-pass run, and please report "
+            "this at https://github.com/LoglensAI/LogLens-AI/issues"
+        )
+        raise typer.Exit(code=1)
     if _total_failure(result):
         console.print(
             "[bold red][LogLens][/bold red] every slice failed even on a single worker — the "
@@ -997,11 +1120,11 @@ def _run_parallel(
         for f in fams:
             svc = ", ".join(f.get("services", [])) or "-"
             table.add_row(
-                str(f.get("level", "")),
+                _esc(f.get("level", "")),
                 f"{f.get('count', 0):,}",
                 f"{float(f.get('score', 0.0)):.2f}",
-                svc[:24],
-                str(f.get("sample", ""))[:80],
+                _esc(svc[:24]),
+                _esc(str(f.get("sample", ""))[:80]),
             )
         console.print(table)
     console.print(
@@ -1175,7 +1298,12 @@ def analyze(
 ):
     """Analyze a log file for anomalies (fast / turbo / deep, with CI/CD gating)."""
     _validate_analyze_options(sort_by, output_format, fail_on)
+    if provider:
+        from loglens.infrastructure.llm.config import SUPPORTED_PROVIDERS
+
+        _choice(provider, SUPPORTED_PROVIDERS, "--provider")
     _apply_cap_flags(max_cluster_groups, max_synonym_vocab)
+    keep_policy()
     source = source or path or ""
     if not source:
         _report_error(
@@ -1319,10 +1447,10 @@ def analyze(
                 for a in display:
                     col = _level_color(a.level)
                     head = (
-                        f"[{col}][{a.level}][/{col}] [yellow]{a.service}[/yellow] "
-                        f"[dim](×{a.count:,}, score {a.score:.2f})[/dim]  {a.sample[:100]}"
+                        f"[{col}]\\[{_esc(a.level)}][/{col}] [yellow]{_esc(a.service)}[/yellow] "
+                        f"[dim](×{a.count:,}, score {a.score:.2f})[/dim]  {_esc(a.sample[:100])}"
                     )
-                    why = "; ".join(a.reasons) or "no signals"
+                    why = _esc("; ".join(a.reasons) or "no signals")
                     blocks.append(f"{head}\n   [dim]↳ why: {why}[/dim]")
                 console.print(
                     Panel(
@@ -1452,44 +1580,6 @@ def analyze(
                 "[bold cyan][LogLens][/bold cyan] Mode: [bold green]⚙ Fast (TF-IDF embeddings)[/bold green] "
                 "[dim]— signals: TF-IDF clustering + timing + severity + keywords[/dim]"
             )
-        engine = _select_engine(deep)
-
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Computing embeddings for [bold]{len(entries):,}[/bold] entries..."
-        )
-        if deep and hasattr(engine, "embed_templates"):
-            registry = TemplateRegistry(entries)
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] Unique templates: "
-                f"[bold]{len(registry):,}[/bold] "
-                f"[dim](encoding templates, not lines)[/dim]"
-            )
-            with console.status(
-                "[bold magenta]🧠 Encoding templates with the neural model…[/bold magenta]",
-                spinner="dots",
-            ):
-                vectors = engine.embed_templates(entries, registry)
-        else:
-            # Large inputs embed in chunks — show a live bar so it never looks hung.
-            if len(entries) > 50_000 and not as_json:
-                emb_prog = LiveProgress(total=len(entries))
-                emb_prog.start()
-                try:
-                    vectors = engine.embed(
-                        entries, progress=lambda done, total: emb_prog.update(done)
-                    )
-                finally:
-                    emb_prog.stop()
-            else:
-                with console.status(
-                    "[bold cyan]⚙ Computing embeddings…[/bold cyan]", spinner="dots"
-                ):
-                    vectors = engine.embed(entries)
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Embeddings ready: "
-            f"[bold green]shape={vectors.shape}[/bold green]"
-        )
-
         # --- self-learning baseline (zero-touch memory) ---
         # Load what we've learned as "normal" for this source so genuinely new
         # templates score as novel; after detection we fold this run's normal lines
@@ -1501,12 +1591,18 @@ def analyze(
         _baseline = _bstore.load_baseline(_bkey, _sdir) if learn else None
 
         # --- anomaly detection ---
-        with console.status(
-            "[bold cyan]🔍 Detecting anomalies (clustering + scoring)…[/bold cyan]", spinner="dots"
-        ):
-            normal, anomalies, labels = detect_anomalies(
-                entries, vectors, config=DetectorConfig(seed=seed), baseline=_baseline
+        from loglens.detection.run import RunConfig, run
+
+        doing = "🧠 Reading with the neural model" if deep else "🔍 Detecting anomalies"
+        with console.status(f"[bold cyan]{doing}…[/bold cyan]", spinner="dots"):
+            _det = run(
+                entries, RunConfig(mode="deep" if deep else "fast", seed=seed), baseline=_baseline
             )
+        anomalies, labels = _det.anomalies, _det.labels
+        console.print(
+            f"[bold cyan][LogLens][/bold cyan] Unique templates: "
+            f"[bold]{_det.meta.get('unique_templates', 0):,}[/bold]"
+        )
         summary = cluster_summary(labels)
 
         if learn:
@@ -1535,11 +1631,15 @@ def analyze(
                 from loglens.application import autotrain as _autotrain
                 from loglens.detection.benchmark import build_feature_matrix as _bfm
 
+                # No more rows than are kept anyway.
+                _recent = entries[-_autotrain.MAX_ROWS :]
                 _scores_at = _np.array(
-                    [getattr(e, "anomaly_score", 0.0) for e in entries], dtype=float
+                    [getattr(e, "anomaly_score", 0.0) for e in _recent], dtype=float
                 )
-                _feats = _bfm(entries, _scores_at)
-                _ymask = _np.array([1 if f else 0 for f in _flagged_mask], dtype=int)
+                _feats = _bfm(_recent, _scores_at)
+                _ymask = _np.array(
+                    [1 if f else 0 for f in _flagged_mask[-_autotrain.MAX_ROWS :]], dtype=int
+                )
                 _auto_path, _auto_ready = _autotrain.record_and_maybe_fit(
                     _bkey, _feats, _ymask, _sdir
                 )
@@ -1570,8 +1670,16 @@ def analyze(
             try:
                 from importlib.resources import files
 
-                cand = files("loglens") / "assets" / "default_model.pkl"
-                if cand.is_file():
+                from loglens.application.api import default_head_applies
+
+                cand = files("loglens") / "assets" / "default_model.npz"
+                if not default_head_applies(fmt):
+                    console.print(
+                        "[bold cyan][LogLens][/bold cyan] Model:      [dim]none - the bundled "
+                        f"model is trained on BGL/HPC logs, not {fmt}; using unsupervised "
+                        "detection (`loglens train` builds one for your logs)[/dim]"
+                    )
+                elif cand.is_file():
                     model_path = str(cand)
                     used_default = True
             except Exception as exc:
@@ -1587,6 +1695,7 @@ def analyze(
 
             from loglens.detection.benchmark import SupervisedHead, build_feature_matrix
 
+            head = None
             try:
                 head = SupervisedHead.load(model_path)
             except Exception as exc:
@@ -1595,13 +1704,21 @@ def analyze(
                     if isinstance(exc, FileNotFoundError)
                     else "not a LogLens model file (create one with `loglens train`)"
                 )
-                _report_error(f"Could not load model '{model_path}': {why}", as_json)
-                raise typer.Exit(code=1) from exc
+                if not used_default:
+                    _report_error(f"Could not load model '{model_path}': {why}", as_json)
+                    raise typer.Exit(code=1) from exc
+                # Never let the optional bundled model stop an analysis.
+                console.print(
+                    "[yellow][LogLens][/yellow] The bundled model could not be loaded; "
+                    "continuing with unsupervised detection."
+                )
+                model_path = ""
+        if model_path and head is not None:
             if used_default:
                 console.print(
                     "[bold cyan][LogLens][/bold cyan] Model:      "
                     "[magenta]bundled default[/magenta] "
-                    "[dim](trained on infra logs; `loglens train` for your own; "
+                    "[dim](trained on BGL/HPC logs; `loglens train` for your own; "
                     "--no-model to disable)[/dim]"
                 )
             else:
@@ -1635,8 +1752,8 @@ def analyze(
                     "\n".join(
                         f"[bold]{getattr(e, 'anomaly_score', 0.0):.3f}[/bold] "
                         f"[{'red' if getattr(e, 'anomaly_score', 0) >= 0.70 else 'yellow'}]"
-                        f"[{e.level}][/] [cyan]{e.service}[/cyan] {e.message[:70]}\n"
-                        f"        [dim]{'; '.join(getattr(e, 'anomaly_reasons', [])) or 'no signals'}[/dim]"
+                        f"\\[{_esc(e.level)}][/] [cyan]{_esc(e.service)}[/cyan] {_esc(e.message[:70])}\n"
+                        f"        [dim]{_esc('; '.join(getattr(e, 'anomaly_reasons', [])) or 'no signals')}[/dim]"
                         for e in ranked
                     ),
                     title=f"[bold cyan]TOP {len(ranked)} SCORED ENTRIES "
@@ -1693,31 +1810,11 @@ def analyze(
                 f"[{color}]{lvl:<10}[/{color}] : [bold]{level_counts[lvl]:,}[/bold]"
             )
 
-        # --- worker pool ---
-        progress = LiveProgress(total=len(entries))
-        processed_count = 0
-
-        def process_fn(entry):
-            nonlocal processed_count
-            processed_count += 1
-            if not as_json:
-                progress.update(processed_count)
-
-        if not as_json:
-            progress.start()
-
-        async def entry_stream():
-            for e in entries:
-                yield e
-
-        stats = await run_worker_pool(
-            entry_stream(),
-            process_fn,
-            num_workers=(workers or 4),  # 0 = auto → the classic default
-        )
-
-        if not as_json:
-            progress.stop()
+        # Every entry has been parsed, embedded and scored by this point; this is
+        # only the tally shown to the user. It used to push each entry through a
+        # thread pool just to count it (~100 µs per entry, about a third of an
+        # exact-mode run on 100k lines).
+        stats = {"processed": len(entries), "skipped": 0}
 
         console.print(
             f"\n[bold cyan][LogLens][/bold cyan] Processed: [bold green]{stats['processed']:,}[/bold green]"
@@ -1727,11 +1824,7 @@ def analyze(
         )
 
         # --- severity ranking (suppress INFO false positives) ---
-        filtered_anomalies = [
-            a
-            for a in anomalies
-            if a.level.upper() != "INFO" or any(kw in a.message.lower() for kw in INFO_KEYWORDS)
-        ]
+        filtered_anomalies = [a for a in anomalies if _keep_info_anomaly(a)]
 
         # Sort the *members* (affects which sample/reasons a family shows first).
         if sort_by == "severity":
@@ -1800,13 +1893,14 @@ def analyze(
                 _chip, _icol = _IMPACT_STYLE.get(_d.impact, ("❓ Unknown", "dim"))
                 head = (
                     f"[{_icol}]{_chip.split()[0]}[/{_icol}] "
-                    f"[{col}][{g.level}][/{col}] [yellow]{g.service}[/yellow] "
+                    f"[{col}]\\[{_esc(g.level)}][/{col}] [yellow]{_esc(g.service)}[/yellow] "
                     f"[dim](×{g.count:,} · score {g.max_score:.2f} · {_when_str(id(g), g.count)})[/dim]"
-                    f"  {g.sample[:100]}"
+                    f"  {_esc(g.sample[:100])}"
                 )
                 why = "; ".join(getattr(g, "reasons", []) or []) or "no signals"
                 if r is not None and r.note:
                     why = f"{why}; {r.note}"
+                why = _esc(why)
                 badge = (
                     f"   [dim]↳ why: {why}[/dim]  "
                     f"[[{_conf_color(conf)}]confidence: {conf}[/{_conf_color(conf)}]]"
@@ -1944,7 +2038,10 @@ def analyze(
             table.add_row("message", sample_entry.message)
             console.print(table)
 
-    asyncio.run(_run())
+    from loglens.detection.run import no_gc
+
+    with no_gc():
+        asyncio.run(_run())
     _elapsed = time.perf_counter() - _run_start
     console.print(
         f"[bold cyan][LogLens][/bold cyan] ✓ completed in [bold]{_elapsed:.2f}s[/bold]",
@@ -2020,6 +2117,13 @@ def explain(
     (frequency + timeline), and where (polished stack trace / source location) —
     within a time window (default: the last 24h of the log)."""
     source = _require_source(source or path or "", "explain")
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
+    impact_filter = _choice(impact_filter, _IMPACT_CHOICES, "--impact", allow_empty=True)
+    dur = _parse_last(last)
+    since_dt = _parse_bound(since, "--since")
+    until_dt = _parse_bound(until, "--until")
+    if since_dt and until_dt and since_dt > until_dt:
+        raise typer.BadParameter(f"{since!r} is after --until {until!r}", param_hint="--since")
     import datetime as _dt
 
     from rich.markup import escape
@@ -2032,7 +2136,6 @@ def explain(
         bucketize,
         humanize_delta,
         humanize_span,
-        parse_duration,
         parse_ts,
         sparkline,
     )
@@ -2075,9 +2178,8 @@ def explain(
 
     newest = max((d for _, d in parsed), default=None)
     anchor = _dt.datetime.now() if now else newest
-    win_hi = parse_ts(until) if until else anchor
-    dur = parse_duration(last) or _dt.timedelta(hours=24)
-    win_lo = parse_ts(since) if since else (win_hi - dur if win_hi else None)
+    win_hi = until_dt or anchor
+    win_lo = since_dt or (win_hi - dur if win_hi else None)
 
     if win_lo is not None and win_hi is not None:
         in_window = [(a, d) for a, d in parsed if win_lo <= d <= win_hi]
@@ -2395,8 +2497,8 @@ def explain(
 
         chip = ilabel.split()[0]  # the emoji
         title = (
-            f"[{icolor}]{chip}[/{icolor}] [{col}]{rec['level']}[/{col}] · "
-            f"[yellow]{rec['service']}[/yellow] · {escape(rec['message'][:70])}"
+            f"[{icolor}]{chip}[/{icolor}] [{col}]{_esc(rec['level'])}[/{col}] · "
+            f"[yellow]{_esc(rec['service'])}[/yellow] · {escape(rec['message'][:70])}"
         )
         console.print()
         console.print(Panel("\n".join(lines), title=title, title_align="left", border_style=col))
@@ -2446,17 +2548,12 @@ def ask(
             console.print("[bold red]No valid log entries found.[/bold red]")
             raise typer.Exit(code=1)
 
-        engine = _select_engine(deep)
-        if deep:
-            registry = TemplateRegistry(entries)
-            vectors = engine.embed_templates(entries, registry)
-        else:
-            vectors = engine.embed(entries)
+        from loglens.detection.run import RunConfig, run
 
         console.print(
             f"[bold cyan][LogLens][/bold cyan] Detecting anomalies locally on [bold]{len(entries):,}[/bold] entries..."
         )
-        normal, anomalies, labels = detect_anomalies(entries, vectors)
+        anomalies = run(entries, RunConfig(mode="deep" if deep else "fast")).anomalies
         console.print(
             f"[bold cyan][LogLens][/bold cyan] Anomalies found: [bold red]{len(anomalies):,}[/bold red]"
         )
@@ -2515,6 +2612,7 @@ def benchmark(
     min_f1: float = typer.Option(None, "--min-f1", help="Fail (exit 1) if baseline F1 below this"),
 ):
     """Measure detection accuracy (precision/recall/F1) on a labeled dataset."""
+    fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
     _load()
     console.print(
         f"\n[bold cyan][LogLens][/bold cyan] Benchmarking: [yellow]{dataset}[/yellow] "
@@ -2582,6 +2680,7 @@ def train(
     ),
 ):
     """Train a supervised model on labeled logs, for use with `analyze --model`."""
+    fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
     from loglens.detection.benchmark import cross_validate_supervised, load_labeled, train_and_save
 
     console.print(
@@ -2631,8 +2730,10 @@ def bench(
     out: str = typer.Option(None, "--out", help="Write markdown results to this file"),
 ):
     """Measure processing speed (throughput) across modes on a log file."""
+    mode_list = [_choice(m, _BENCH_MODE_CHOICES, "--modes") for m in modes.split(",") if m.strip()]
+    if not mode_list:
+        raise typer.BadParameter("give at least one mode", param_hint="--modes")
     _load()
-    mode_list = [m.strip() for m in modes.split(",") if m.strip()]
     console.print(
         f"\n[bold cyan][LogLens][/bold cyan] Benchmarking [yellow]{source}[/yellow] — modes: {mode_list}"
     )
@@ -2682,6 +2783,7 @@ def bench_suite(
     as_json: bool = typer.Option(False, "--json", help="Print the full JSON report to stdout"),
 ):
     """Score detection accuracy + throughput over a labeled suite (LogLens Bench)."""
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
     _load()
     _seed_everything(seed)
     # Unconditional: reset the shared console so a prior JSON run can't silence this one.
@@ -2917,6 +3019,7 @@ def bench_routineness(
 
     With ``--download bgl|thunderbird`` it fetches the dataset, evaluates, and removes
     everything afterwards (nothing persists on disk) unless ``--keep`` is given."""
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
     _load()
     import shutil
     import tempfile
@@ -3102,6 +3205,8 @@ def watch(
     ),
 ):
     """Watch a live command's output and flag anomalies in real time."""
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
+    sensitivity = _choice(sensitivity, _SENSITIVITY_CHOICES, "--sensitivity")
     _load()
 
     det = LiveDetector(window=window, mode=mode, sensitivity=sensitivity, threshold=threshold)
@@ -3115,31 +3220,90 @@ def watch(
 
     def show(a):
         s = style.get(a.level.upper(), "cyan")
-        svc = f" [magenta]{a.service}[/magenta]" if a.service not in ("", "unknown") else ""
+        svc = f" [magenta]{_esc(a.service)}[/magenta]" if a.service not in ("", "unknown") else ""
         console.print(
-            f"[dim]{a.timestamp or '—'}[/dim] [{s}]\\[{a.level}][/{s}]{svc} "
-            f"[bold]{a.score:.2f}[/bold] {a.message}"
+            f"[dim]{_esc(a.timestamp or '—')}[/dim] [{s}]\\[{_esc(a.level)}][/{s}]{svc} "
+            f"[bold]{a.score:.2f}[/bold] {_esc(a.message, 500)}"
         )
         if a.reasons:
-            console.print(f"          [dim]{'; '.join(a.reasons[:3])}[/dim]")
+            console.print(f"          [dim]{_esc('; '.join(a.reasons[:3]))}[/dim]")
+
+    stopped_by: list[str] = []
+    notices: list[str] = []  # `tail -F` rotation/truncation notes, not log lines
 
     async def _watch():
-        reader = AsyncCommandReader(cmd)
+        # SIGTERM (`kill`, docker stop, systemd, CI timeouts) stops the watch the
+        # way Ctrl-C does, so the summary below is still printed. Without this
+        # the default action killed the process mid-stream with no summary.
+        # Ctrl-C (SIGINT) takes the same route: on Python 3.10 the default
+        # KeyboardInterrupt left the watched command running.
+        loop = asyncio.get_running_loop()
+        main = asyncio.current_task()
+
+        def _on_stop(name: str) -> None:
+            stopped_by.append(name)
+            if main is not None:
+                main.cancel()
+
+        try:
+            loop.add_signal_handler(signal.SIGTERM, _on_stop, "SIGTERM")
+            loop.add_signal_handler(signal.SIGINT, _on_stop, "SIGINT")
+        except (NotImplementedError, RuntimeError, AttributeError):
+            pass  # Windows / non-main thread: no POSIX signal handlers
+
+        def _notice(line: str) -> None:
+            notices.append(line)
+            if not quiet:
+                console.print(f"[dim]  ↻ {_esc(line, 300)}[/dim]")
+
+        reader = AsyncCommandReader(cmd, on_notice=_notice)
         if not quiet:
             console.print(
-                f"[bold cyan][LogLens][/bold cyan] watching: [bold]{cmd}[/bold] "
+                f"[bold cyan][LogLens][/bold cyan] watching: [bold]{_esc(cmd)}[/bold] "
                 f"[dim](window={window}, mode={mode}, Ctrl-C to stop)[/dim]"
             )
         n = 0
-        async for line in reader:
-            n += 1
-            for a in det.feed(line):
-                show(a)
-            if not quiet and n % 500 == 0:
-                s = det.summary()
-                console.print(
-                    f"[dim]… {s['entries']:,} lines, {s['anomalies']} anomalies so far[/dim]"
-                )
+        lines = reader.__aiter__()
+        nxt: asyncio.Future | None = None
+        try:
+            while True:
+                if nxt is None:
+                    nxt = asyncio.ensure_future(lines.__anext__())
+                # Wait without cancelling the read, so a quiet stream can be
+                # handled (det.idle) and the same read resumed.
+                done, _ = await asyncio.wait({nxt}, timeout=_WATCH_IDLE_S)
+                if not done:
+                    for a in det.idle():
+                        show(a)
+                    continue
+                try:
+                    line = nxt.result()
+                except StopAsyncIteration:
+                    break
+                nxt = None
+                n += 1
+                for a in det.feed(line):
+                    show(a)
+                if not quiet and n % 500 == 0:
+                    s = det.summary()
+                    console.print(
+                        f"[dim]… {s['entries']:,} lines, {s['anomalies']} anomalies so far[/dim]"
+                    )
+        except asyncio.CancelledError:
+            if not stopped_by:
+                raise
+            if main is not None and hasattr(main, "uncancel"):  # Python 3.11+
+                main.uncancel()
+        finally:
+            if nxt is not None and not nxt.done():
+                nxt.cancel()
+                await asyncio.gather(nxt, return_exceptions=True)
+            await lines.aclose()  # stops the watched command
+            try:
+                loop.remove_signal_handler(signal.SIGTERM)
+                loop.remove_signal_handler(signal.SIGINT)
+            except (NotImplementedError, RuntimeError, AttributeError):
+                pass
 
     try:
         asyncio.run(_watch())
@@ -3160,7 +3324,12 @@ def watch(
         Panel(
             f"lines analyzed: [bold]{s['entries']:,}[/bold]\n"
             f"anomalies:      [bold]{s['anomalies']}[/bold]  ({lvl})\n"
-            f"incident mode:  {'[bold red]YES[/bold red]' if s['incident'] else 'no'}",
+            f"incident mode:  {'[bold red]YES[/bold red]' if s['incident'] else 'no'}"
+            + (
+                f"\nfile events:    {len(notices)} (rotation/truncation, from tail)"
+                if notices
+                else ""
+            ),
             title="[bold cyan]WATCH SUMMARY[/bold cyan]",
             border_style="cyan",
         )
@@ -3255,7 +3424,10 @@ def analyze_multi(
         )
         raise typer.Exit(code=1)
 
-    as_json = output_format.lower() == "json"
+    mode = _choice(mode, _MODE_CHOICES, "--mode")
+    sensitivity = _choice(sensitivity, _SENSITIVITY_CHOICES, "--sensitivity")
+    output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
+    as_json = output_format == "json"
     console.quiet = as_json
 
     # Validate the overflow policy early (even though live streaming shedding is
@@ -3518,6 +3690,22 @@ daemon_app = typer.Typer(
     add_completion=False,
 )
 app.add_typer(daemon_app, name="daemon")
+for _module in (
+    run_cmd,
+    debug_cmd,
+    dev_cmd,
+    ship_cmd,
+    mcp_cmd,
+    project_cmd,
+    review_cmd,
+    ops_cmd,
+    fleet_cmd,
+    signals_cmd,
+    machine_cmd,
+    serve_cmd,
+    security_cmd,
+):
+    _module.register(app)
 
 
 @daemon_app.command("start")
@@ -3694,8 +3882,12 @@ def main() -> None:
     daemon is down, unreachable, or errors, we fall straight through to running
     in-process, so behaviour never regresses.
     """
-    _reset_sigpipe()
     argv = sys.argv[1:]
+    if argv[:1] == ["__seal__"]:  # the standalone build has no Python to run the helper with
+        from loglens.infrastructure.seal import main as seal_main
+
+        raise SystemExit(seal_main(argv[1:]))
+    _reset_sigpipe()
     if _should_forward(argv):
         try:
             from loglens.application import daemon as d

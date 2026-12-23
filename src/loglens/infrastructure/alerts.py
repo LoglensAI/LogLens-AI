@@ -4,16 +4,20 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import smtplib
 import threading
 import time
 import urllib.request
+from dataclasses import replace
 from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlparse
 
+from loglens import _net, _policy
 from loglens.domain.models import Anomaly
+from loglens.domain.redact import redact
 from loglens.domain.severity import CARD_COLOR_DEFAULT, CARD_COLORS, EMOJI, EMOJI_DEFAULT
 
 logger = logging.getLogger("loglens.infrastructure.alerts")
@@ -29,7 +33,7 @@ class Alerter(Protocol):
 def _post_json(url: str, payload: dict, timeout: int) -> None:
     body = json.dumps(payload).encode()
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    urllib.request.urlopen(req, timeout=timeout).read()
+    _net.urlopen(req, timeout=timeout).read()
 
 
 # Hosts that are never legitimate webhook targets — classic SSRF pivots.
@@ -65,6 +69,15 @@ def validate_webhook_url(url: str) -> str:
     return url
 
 
+# A .env comes with the project, which may be one you just downloaded. It may hold settings,
+# but not make LogLens (or the programs it starts) run something or drop its guard.
+_NOT_FROM_DOTENV = re.compile(
+    r"(?:LD_|DYLD_|PYTHON|GIT_|LOGLENS_(?:POLICY|KEY_COMMAND|ALLOW_|AUDIT|STATE_DIR)|"
+    r"(?:https?|all|no)_proxy$|PATH$|HOME$|SHELL$|NODE_OPTIONS$|BASH_ENV$|SSL_CERT|REQUESTS_CA)",
+    re.IGNORECASE,
+)
+
+
 def load_dotenv(path: str = ".env") -> None:
     p = Path(path)
     if not p.exists():
@@ -75,7 +88,7 @@ def load_dotenv(path: str = ".env") -> None:
             continue
         k, _, v = line.partition("=")
         k, v = k.strip(), v.strip().strip("'\"")
-        if k and k not in os.environ:
+        if k and k not in os.environ and not _NOT_FROM_DOTENV.match(k):
             os.environ[k] = v
 
 
@@ -163,6 +176,7 @@ class EmailAlerter:
         msg["Subject"] = f"[LogLens] {app}: {a.level} — {a.message[:70]}"
         msg["From"] = self.sender
         msg["To"] = ", ".join(self.to)
+        _policy.check_url(f"smtp://{self.host}")
         with smtplib.SMTP(self.host, self.port, timeout=self.timeout) as s:
             if self.use_tls:
                 s.starttls()
@@ -228,6 +242,8 @@ class AlertDispatcher:
         key = self._key(a)
         if now - self._last_sent.get(key, 0.0) < self.cooldown:
             return False
+        if len(self._last_sent) > 5_000:  # a program that runs for months must not grow
+            self._last_sent = {k: t for k, t in self._last_sent.items() if now - t < self.cooldown}
         self._last_sent[key] = now
         self._hour_stamps.append(now)
         return True
@@ -242,6 +258,8 @@ class AlertDispatcher:
         # Network I/O happens outside the lock so a slow webhook can't block
         # the rate-limit bookkeeping.
         ok = False
+        a = replace(a, message=redact(a.message))  # secrets stay here
+        rca_line = redact(rca_line) if rca_line else rca_line
         for al in self.alerters:
             try:
                 al.send(self.app, a, rca_line)

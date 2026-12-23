@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 import threading
 import time
+import warnings
 
 import pytest
 
@@ -128,6 +130,7 @@ def test_wsl_skips_daemon_fast(monkeypatch):
     d._viable_cache = None
 
 
+@pytest.mark.skipif(d._is_wsl(), reason="the daemon is switched off on WSL on purpose")
 def test_local_ipc_viable_here():
     """A normal Linux environment can host the daemon."""
     d._viable_cache = None
@@ -273,3 +276,12 @@ def test_status_cli_no_repair_only_reports(tmp_path, monkeypatch):
     r = CliRunner().invoke(cli.app, ["daemon", "status", "--no-repair"])
     assert r.exit_code == 1
     assert "stale" in r.output
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux paths")
+def test_no_shared_folder_without_a_runtime_dir(monkeypatch, tmp_path):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert d._runtime_dir().startswith(str(tmp_path))

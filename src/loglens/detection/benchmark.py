@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import statistics as _st
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
-import joblib
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold, train_test_split
 
+from loglens import _policy
 from loglens.detection.detector import (
     DetectorConfig,
     detect,
@@ -19,6 +20,12 @@ from loglens.detection.detector import (
 )
 from loglens.detection.embeddings import EmbeddingEngine, features_cached
 from loglens.detection.parser import detect_format, parse_line
+from loglens.detection.portable_model import (
+    is_portable,
+    load_portable,
+    save_portable,
+    to_portable,
+)
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import LogEntry
 
@@ -249,13 +256,25 @@ class SupervisedHead:
         return self.clf.predict_proba(X)[:, 1]
 
     def save(self, path: str) -> None:
-        joblib.dump({"clf": self.clf, "version": 1}, path, compress=3)
+        """Save as plain arrays (see portable_model), readable by any scikit-learn."""
+        save_portable(to_portable(self.clf), path)
 
     @classmethod
     def load(cls, path: str) -> SupervisedHead:
         obj = cls.__new__(cls)
-        blob = joblib.load(path)
-        obj.clf = blob["clf"] if isinstance(blob, dict) else blob
+        if is_portable(path):
+            obj.clf = load_portable(path)
+        else:  # a pickle written by LogLens 0.13 or earlier: loading it can run code
+            if os.environ.get("LOGLENS_ALLOW_PICKLE") != "1" or _policy.load().path:
+                raise LogLensError(
+                    f"{path} is a model in the old pickle format. Loading one can run any code "
+                    "that is hidden in it. Train it again with this version; or, if you made "
+                    "the file yourself, set LOGLENS_ALLOW_PICKLE=1 for one run."
+                )
+            import joblib
+
+            blob = joblib.load(path)
+            obj.clf = blob["clf"] if isinstance(blob, dict) else blob
         obj.fitted = True
         return obj
 

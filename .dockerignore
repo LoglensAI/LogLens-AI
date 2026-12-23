@@ -8,6 +8,9 @@ tests/
 benchmarks/
 data/
 docs/
+editors/
+deploy/
+images/
 *.log
 *.html
 dist/

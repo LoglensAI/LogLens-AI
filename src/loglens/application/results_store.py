@@ -6,6 +6,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from loglens import _vault
+
 SCHEMA = "loglens.results.v1"
 
 SEVERITY_MENU: list[tuple[str, str]] = [
@@ -82,20 +84,18 @@ def default_results_path(source: str) -> str:
     base = os.environ.get("LOGLENS_RESULTS_DIR") or os.path.join(
         os.path.expanduser("~"), ".loglens", "results"
     )
-    os.makedirs(base, exist_ok=True)
+    _vault.private_dir(base)
     return os.path.join(base, f"{baseline_key(source)}.loglens.json")
 
 
 def save_results(path: str, result: dict[str, Any]) -> str:
     result = {**result, "schema": SCHEMA}
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(result, f)
+    _vault.save(path, json.dumps(result).encode(), "results")
     return path
 
 
 def load_results(path: str) -> dict[str, Any]:
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    return json.loads(_vault.load(path, "results"))
 
 
 def reference_epoch(result: dict[str, Any]) -> float | None:

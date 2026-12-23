@@ -118,7 +118,7 @@ class TestProviders:
 
 
 class TestLLMClient:
-    @mock.patch("urllib.request.urlopen")
+    @mock.patch("loglens._net.urlopen")
     def test_chat_returns_content_and_usage(self, m_open):
         m_open.return_value = _fake_response("hello world")
         resp = LLMClient(_cfg()).chat([{"role": "user", "content": "hi"}])
@@ -127,14 +127,14 @@ class TestLLMClient:
         assert resp.usage.total_tokens == 150
         assert resp.provider == "openai"
 
-    @mock.patch("urllib.request.urlopen")
+    @mock.patch("loglens._net.urlopen")
     def test_azure_payload_has_no_model_over_wire(self, m_open):
         m_open.return_value = _fake_response()
         LLMClient(_cfg("azure")).chat([{"role": "user", "content": "hi"}])
         sent = json.loads(m_open.call_args[0][0].data)
         assert "model" not in sent
 
-    @mock.patch("urllib.request.urlopen")
+    @mock.patch("loglens._net.urlopen")
     def test_network_error_retries_then_fails(self, m_open):
         m_open.side_effect = OSError("boom")
         client = LLMClient(_cfg(retries=1))
@@ -143,7 +143,7 @@ class TestLLMClient:
                 client.chat([{"role": "user", "content": "hi"}])
         assert m_open.call_count == 2
 
-    @mock.patch("urllib.request.urlopen")
+    @mock.patch("loglens._net.urlopen")
     def test_retries_transient_5xx_then_succeeds(self, m_open):
         err = urllib.error.HTTPError("u", 503, "Service Unavailable", {}, io.BytesIO(b"down"))
         m_open.side_effect = [err, _fake_response("recovered")]
@@ -153,7 +153,7 @@ class TestLLMClient:
         assert resp.content == "recovered"
         assert m_open.call_count == 2
 
-    @mock.patch("urllib.request.urlopen")
+    @mock.patch("loglens._net.urlopen")
     def test_does_not_retry_client_errors(self, m_open):
         err = urllib.error.HTTPError("u", 400, "Bad Request", {}, io.BytesIO(b"nope"))
         m_open.side_effect = err
@@ -163,7 +163,7 @@ class TestLLMClient:
                 client.chat([{"role": "user", "content": "hi"}])
         assert m_open.call_count == 1  # 400 is not retried
 
-    @mock.patch("urllib.request.urlopen")
+    @mock.patch("loglens._net.urlopen")
     def test_401_gives_friendly_message(self, m_open):
         err = urllib.error.HTTPError("u", 401, "Unauthorized", {}, io.BytesIO(b"bad key"))
         m_open.side_effect = err
@@ -183,7 +183,7 @@ class TestRCA:
         res = run_rca([], _cfg())
         assert res.anomalies_sent == 0 and "No anomalies" in res.report
 
-    @mock.patch("urllib.request.urlopen")
+    @mock.patch("loglens._net.urlopen")
     def test_run_rca_end_to_end(self, m_open):
         m_open.return_value = _fake_response("## Incident Summary\nDB failed.")
         res = run_rca(ANOMALIES, _cfg(), scores=[0.9, 0.8], reasons=["rare", "severe"])
@@ -191,7 +191,7 @@ class TestRCA:
         assert res.anomalies_sent == 2
         assert res.usage.total_tokens == 150
 
-    @mock.patch("urllib.request.urlopen")
+    @mock.patch("loglens._net.urlopen")
     def test_run_ask_includes_question(self, m_open):
         m_open.return_value = _fake_response("Because the DB lagged.")
         res = run_ask("why did db degrade?", ANOMALIES, _cfg())

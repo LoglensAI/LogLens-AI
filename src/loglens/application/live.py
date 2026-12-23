@@ -79,6 +79,22 @@ class LiveDetector:
             out.extend(self._rescore())
         return out
 
+    def idle(self) -> list[Anomaly]:
+        """Call when the stream has gone quiet for a moment.
+
+        The parser holds the newest line back until the next one arrives (so a
+        stack trace's continuation lines can join it). On a live stream that
+        hid the last line before a silence - typically the crash itself - until
+        more output came or the stream ended. This releases it, and runs a
+        rescore that is due by time.
+        """
+        tail = self._parser.flush()
+        if tail is not None:
+            return self.feed_entry(tail)
+        if self._since and self._due():
+            return self._rescore()
+        return []
+
     def flush(self) -> list[Anomaly]:
         tail = self._parser.flush()
         out: list[Anomaly] = []

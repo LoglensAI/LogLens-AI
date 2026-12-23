@@ -15,10 +15,31 @@ not a guarantee — callers should still avoid sending sensitive logs off-box.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+
+
+def _card(m: re.Match) -> str:
+    digits = [int(c) for c in m[0] if c.isdigit()]
+    odd = sum(digits[-1::-2])
+    even = sum(d * 2 - 9 * (d > 4) for d in digits[-2::-2])
+    return "<card>" if (odd + even) % 10 == 0 and len(set(digits)) > 1 else m[0]
+
 
 # Each pattern maps a match to a stable placeholder. Order matters: more
 # specific patterns (assignments, auth headers) run before generic ones.
-_PATTERNS: list[tuple[re.Pattern, str]] = [
+_PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
+    # -----BEGIN PRIVATE KEY----- ... (also when the log cut it off)
+    (
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.S
+        ),
+        "<private-key>",
+    ),
+    # postgres://user:password@host
+    (
+        re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^\s:/@]{0,100}):[^\s/@]{1,200}@"),
+        r"\1:<redacted>@",
+    ),
     # key/secret/password/token assignments: foo_token = "abc123", api-key: xyz
     (
         re.compile(
@@ -35,11 +56,17 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     # AWS access key IDs
     (re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}\b"), "<aws-key>"),
     # Slack / GitHub / generic prefixed tokens (xoxb-, ghp_, sk-, etc.)
-    (re.compile(r"\b(?:xox[baprs]-|ghp_|gho_|github_pat_|sk-)[A-Za-z0-9_-]{10,}\b"), "<token>"),
+    (
+        re.compile(
+            r"\b(?:xox[baprs]-|gh[pousr]_|github_pat_|glpat-|npm_|pypi-|hf_|sk-|[sr]k_live_|whsec_|AIza|ya29\.|SG\.)[A-Za-z0-9_-]{10,}"
+        ),
+        "<token>",
+    ),
     # Emails
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<email>"),
-    # Credit-card-like: 13-16 digits, optional separators
-    (re.compile(r"\b(?:\d[ -]?){13,16}\b"), "<card>"),
+    # Card numbers: 13-16 digits whose check digit is right. Without that check, every
+    # timestamp in milliseconds was hidden as a card.
+    (re.compile(r"\b\d(?:[ -]?\d){12,15}\b"), _card),
     # Long opaque hex/base64 blobs (>= 32 chars) — likely keys/hashes/secrets
     (re.compile(r"\b[A-Fa-f0-9]{32,}\b"), "<hex>"),
     (re.compile(r"\b[A-Za-z0-9+/]{40,}={0,2}\b"), "<b64>"),

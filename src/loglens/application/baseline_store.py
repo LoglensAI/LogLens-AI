@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Sequence
 
+from loglens import _vault
 from loglens.detection.templates import template_key
 from loglens.domain.models import LogEntry
 
@@ -25,7 +26,7 @@ def baseline_key(source: str, profile: str = "") -> str:
     if profile:
         return re.sub(r"[^\w.-]+", "_", profile)[:80] or "profile"
     ident = os.path.abspath(source) if os.path.exists(source) else source
-    h = hashlib.sha1(ident.encode("utf-8")).hexdigest()[:8]
+    h = hashlib.sha1(ident.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     base = os.path.basename(source.rstrip("/\\")) or "source"
     slug = re.sub(r"[^\w.-]+", "_", base)[:60]
     return f"{slug}-{h}"
@@ -36,8 +37,7 @@ def load_baseline(key: str, state_dir: str | None = None) -> dict | None:
     if not os.path.isfile(path):
         return None
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
+        data = json.loads(_vault.load(path, f"baseline {key}"))
         if isinstance(data, dict) and "templates" in data and "total" in data:
             return data
     except (OSError, ValueError):
@@ -47,12 +47,8 @@ def load_baseline(key: str, state_dir: str | None = None) -> dict | None:
 
 def save_baseline(key: str, baseline: dict, state_dir: str | None = None) -> str:
     directory = state_dir or default_state_dir()
-    os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"{key}.json")
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(baseline, fh)
-    os.replace(tmp, path)  # atomic
+    _vault.save(path, json.dumps(baseline).encode(), f"baseline {key}")
     return path
 
 

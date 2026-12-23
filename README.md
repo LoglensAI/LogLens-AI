@@ -2,7 +2,7 @@
 
 <img src="https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/avatar.png" alt="LogLens AI" width="400">
 
-**Detect anomalies by meaning. Explain why they matter. Group them into incidents. Monitor services in real time.**
+**The line that caused the error. The change that broke it. The unusual lines in a million. On your own machine.**
 
 <p>
   <a href="https://pypi.org/project/loglensai/">PyPI</a> ·
@@ -36,26 +36,43 @@
 
 ## Overview
 
-Modern applications can generate thousands or millions of log lines. Finding the few lines that actually represent a failure, degradation, or security event is often more difficult than generating the logs themselves.
+LogLens finds what is wrong in your code and your logs, and says where it comes from. It runs locally: no account, no cloud,
+no AI needed.
 
-LogLens AI approaches this problem as an **anomaly detection and incident analysis pipeline**.
+```bash
+pip install loglensai
 
-Instead of treating every log line independently, it:
+loglens debug pytest -q          # which line caused this error, not only where it broke
+loglens blame pytest -q          # which change broke it, and take only that one out
+loglens review                   # mistakes and security holes in what you are about to push
+loglens analyze app.log          # the unusual lines in a big log
+loglens setup                    # watch a FastAPI, Flask, Django or Node program
+loglens serve                    # errors, logs and metrics for Grafana, without Prometheus
+```
 
-1. Parses and normalizes incoming logs.
-2. Learns recurring log templates.
-3. Represents templates using statistical or semantic embeddings.
-4. Detects unusual behavior.
-5. Groups related anomalies into incident families.
-6. Explains why each anomaly was detected.
-7. Optionally generates an AI-assisted root-cause narrative.
-8. Delivers the result through the CLI, live monitoring, alerts, or offline HTML reports.
+![An error in VS Code: the line that caused it and the line where it broke](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/editor.png)
 
-The detection pipeline runs locally, making the project suitable for environments where logs should remain on the machine or infrastructure that produced them.
+| You are | Start with |
+|---|---|
+| writing code | [`debug`, `dev`, `errors`](docs/DEBUGGING.md), [VS Code](docs/EDITOR.md) |
+| checking code, also AI-written | [`review`](docs/REVIEW.md), [`prove`](docs/AI_CODE.md), [`blame`](docs/BLAME.md) |
+| running programs | [the SDK](docs/SDK.md), [Grafana](docs/METRICS.md), [`ship`](#deploy-without-fear) |
+| responsible for security | [running it in a company](docs/ENTERPRISE.md), [what is protected](docs/SECURITY_MODEL.md) |
 
 ## Table of Contents
 
 * [Overview](#overview)
+* [The line that caused it](#the-line-that-caused-it)
+* [Check a change before it is merged](#check-a-change-before-it-is-merged)
+* [One line in your program](#one-line-in-your-program)
+* [Grafana without Prometheus](#grafana-without-prometheus)
+* [Deploy without fear](#deploy-without-fear)
+* [Find what broke it](#find-what-broke-it)
+* [Trust AI-written code](#trust-ai-written-code)
+* [One standard for the project](#one-standard-for-the-project)
+* [Automation that looks after itself](#automation-that-looks-after-itself)
+* [Sealed runs](#sealed-runs)
+* [Ask your computer](#ask-your-computer)
 * [Key Features](#key-features)
 
   * [Semantic Anomaly Detection](#semantic-anomaly-detection)
@@ -84,7 +101,8 @@ The detection pipeline runs locally, making the project suitable for environment
   * [7. Delivery](#7-delivery)
 * [Benchmarks](#benchmarks)
 
-  * [BGL Dataset](#bgl-dataset)
+  * [Accuracy](#accuracy)
+  * [Speed](#speed)
   * [Generalization Test](#generalization-test)
   * [Injected Incident Test](#injected-incident-test)
 * [Privacy and Data Handling](#privacy-and-data-handling)
@@ -95,6 +113,153 @@ The detection pipeline runs locally, making the project suitable for environment
 * [Contributing](#contributing)
 * [License](#license)
 
+
+## The line that caused it
+
+A traceback ends where the program noticed the problem. `loglens debug` follows the wrong value back.
+
+```
+$ loglens debug pytest -q
+
+TypeError: 'NoneType' object is not subscriptable
+
+The cause       shop.py:14 in load_user
+    13     if user is None:
+    14         return None
+Where it broke  shop.py:22 in greet
+How it got there
+  shop.py:14  load_user() returns None here when `user is None`
+  shop.py:24  user is None here
+  shop.py:26  None is given to greet() as user
+```
+
+No breakpoints, no changes to the code, no AI. `loglens dev <command>` does the same under your dev server, `loglens errors`
+lists each mistake once, and the [VS Code extension](docs/EDITOR.md) marks both lines. Full analysis for Python; for other
+languages the right line of the stack trace. More: [docs/DEBUGGING.md](docs/DEBUGGING.md).
+
+## Check a change before it is merged
+
+`loglens review` takes a few seconds. It reports security holes, mistakes that AI assistants make (packages that don't exist, code
+left out, tests made weaker) and everyday mistakes, only in lines of the change. Then it says which files to read first and which
+need no close reading. For pull requests it writes notes next to the lines. More: [docs/REVIEW.md](docs/REVIEW.md).
+
+## One line in your program
+
+```python
+import loglens
+loglens.init("shop", app=app)
+```
+
+Errors with their cause, crashes, request numbers and times, unusual log lines, alerts. `loglens setup` puts the lines in for
+you. Everything stays on the computer, or goes to your own server. More: [docs/SDK.md](docs/SDK.md).
+
+## Grafana without Prometheus
+
+`loglens serve` takes in OpenTelemetry, `/metrics` pages, log files and errors, and answers Grafana as a Prometheus data source.
+Logs and errors become metrics by themselves. `loglens grafana` writes the whole setup with a dashboard. It is made for a team or a
+few dozen services; [docs/METRICS.md](docs/METRICS.md) says when to stay with Prometheus.
+
+## Deploy without fear
+
+```bash
+loglens ship check                                   # may this go out?
+loglens ship watch --app shop --rollback "./rollback.sh"   # is the new version worse? then take it back
+```
+
+`check` looks at git, your own checks, the review, the versions of tools and open errors. `watch` compares new errors, failed requests
+and response times with the time before the deployment.
+
+---
+
+## Find what broke it
+
+`git blame` tells you who wrote a line. `loglens blame` tells you which line broke your build, and proves it.
+
+```bash
+loglens blame --demo      # see it work first, on a made-up project
+
+loglens run pytest -q     # run anything through LogLens: tests, builds, scripts
+loglens blame             # it failed? find the exact change that did it
+loglens undo              # take out only that change, keep all your other work
+```
+
+```text
+This change broke it, out of 63 changes since the last good run:
+
+  shop/price.py lines 5-8
+      -     out = 0
+      -     for price, qty in items:
+      -         out += price * qty
+      -     return out
+      +     result = 0
+      +     for cost, count in items:
+      +         result += cost + count
+      +     return result
+
+Proof:
+  ✓ the old version plus only this: fails the same way
+  ✓ your version without only this: works
+```
+
+The change can be a line of code, a Python package version, an environment variable or a value in `.env`. LogLens
+finds it by running your command again in private copies of the project, so your files are not touched. It works with
+any language and needs no AI and no account. Details: [run, blame and undo](docs/BLAME.md).
+
+## Trust AI-written code
+
+```bash
+loglens prove pytest -q   # which of these edits do the tests really check?
+loglens rewind 1          # go back to the last state that worked, committed or not
+loglens mcp --config      # let Claude Code, Cursor and others use run, blame, undo and prove
+```
+
+`prove` takes every edit out again in a private copy. If the tests still pass without it, nothing checks it. It also
+tells you when new tests pass on the old code, because then they prove nothing. Details: [prove, rewind and
+mcp](docs/AI_CODE.md).
+
+## One standard for the project
+
+```bash
+loglens check --init      # then: loglens check, the same for everyone and in CI
+loglens same              # "it works on my machine": what is different on yours?
+loglens logcheck          # secrets in logs, errors that vanish, messages that say nothing
+```
+
+Settings live in [`.loglens.toml`](docs/PROJECT.md), next to the code.
+
+## Automation that looks after itself
+
+```bash
+loglens flow nightly.toml           # retries what passes, repairs what you approved, stops at real errors
+loglens fleet --hosts all.txt "nginx -v"   # 197 are the same, these 3 are not
+loglens autopilot rules.toml        # approved fixes with limits, a check and a rollback
+loglens cluster -n shop             # each problem once, with the pods it hits
+loglens timeline app.log --metrics cpu.csv --deploys deploys.json   # what moved first?
+```
+
+Details: [flow, fleet, autopilot, cluster and timeline](docs/AUTOMATION.md).
+
+## Sealed runs
+
+```bash
+loglens seal npm test     # no network, no access to your keys, no changes outside this project
+```
+
+Works for `run`, `blame`, `prove` and `mcp` too, with `--sealed`. If a command can't be sealed, it does not run. What
+LogLens does by itself is written to a log that shows every later change: `loglens audit`. Linux and WSL. Details:
+[security](docs/SECURITY_MODEL.md).
+
+## Ask your computer
+
+```bash
+loglens why              # why did it crash? finds the first unusual sign before it
+loglens guard            # warns you when that sign comes back
+loglens verdict          # keep, fix or replace this computer?
+loglens wrapped          # your computer's year as a card to share
+```
+
+Each has a `--demo`. `why` and `guard` also take a log file: `loglens why app.log`. Everything is read on your own
+computer. Details: [why, guard, verdict and wrapped](docs/MACHINE.md).
 
 ## Key Features
 
@@ -421,31 +586,43 @@ Optional LLM-based RCA can add a higher-level narrative to the detected incident
 
 LogLens AI includes a reproducible benchmarking harness based on labeled datasets from [Loghub](https://github.com/logpai/loghub).
 
-### BGL Dataset
+### Accuracy
 
-The current benchmark evaluates 500,000 BGL log lines containing 206,847 labeled alerts.
+Default settings, no training, no threshold tuned on the answers. Measured on 2026-12-23.
 
-| Mode    | Engine                | Precision | Recall |    F1 | Approx. throughput |
-| ------- | --------------------- | --------: | -----: | ----: | -----------------: |
-| `fast`  | Statistical           |     0.901 |  1.000 | 0.948 |     ~6,700 lines/s |
-| `turbo` | Optimized statistical |     0.901 |  1.000 | 0.948 |     ~7,300 lines/s |
-| `deep`  | Semantic embeddings   |     0.917 |  1.000 | 0.957 |     ~3,400 lines/s |
+| Labelled data | | Precision | Recall | F1 | F1 in 0.13.1 |
+|---|---|---:|---:|---:|---:|
+| HDFS, 7,940 blocks | cluster file system | 0.928 | 0.492 | **0.643** | 0.076 |
+| BGL, lines 50,001 to 100,000 | supercomputer | 0.636 | 1.000 | **0.778** | 0.048 |
+| BGL, lines 1 to 50,000 | used while developing | 0.857 | 0.998 | 0.922 | 0.752 |
+| BGL, public 2,000-line sample | supercomputer | 0.485 | 1.000 | 0.653 | 0.530 |
 
-These figures are benchmark results on the specified dataset and configuration; they should not be interpreted as universal performance guarantees.
-
-**Reproduce it yourself** (don't take our word for it):
+In HDFS, 138 of the 313 bad blocks have the same lines as good ones, so without training no tool can reach a recall over 0.56.
+Your logs are different from these: test it with `loglens benchmark`.
 
 ```bash
-loglens benchmark path/to/BGL.log --format bgl --supervised
+python scripts/real_accuracy.py      # downloads the data and measures this table
 ```
 
-On the bundled 2,000-line sample (`benchmarks/BGL_2k.log`), the supervised head scores **F1 0.932** (precision 0.902, recall 0.965) and the unsupervised path reaches **1.000 recall** - see [BENCHMARKS.md](docs/BENCHMARKS.md) for the full measured baseline (accuracy, throughput, memory).
+### Speed
 
-The complete methodology and reproduction instructions are available in [BENCHMARKS.md](docs/BENCHMARKS.md).
+200,000 lines on two processor cores.
+
+| | 0.13.1 | Now |
+|---|---:|---:|
+| `analyze()` in Python, `fast` | 21.8 s | 6.7 s |
+| `analyze()` in Python, `turbo` | 22.2 s | 2.1 s |
+| `loglens analyze`, `fast`, first run with learning | 61 s | 18 s |
+
+### Older results
+
+With the best threshold of a sweep, `fast` and `turbo` reached F1 0.946 on 500,000 BGL lines (2026-11-30, version 0.13.1), and `deep`
+0.957 (2026-07-11). Those thresholds were chosen with the answers known, and the results are from older versions. More in
+[BENCHMARK.md](docs/BENCHMARK.md) and [BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### Generalization Test
 
-A separate evaluation uses 500,000 normal lines from the Sandia Thunderbird dataset without retuning the detector.
+A separate evaluation uses 500,000 normal lines from the Sandia Thunderbird dataset without retuning the detector (2026-07-11 build; not yet re-measured).
 
 | Mode   | False-alarm rate | Specificity | Approx. throughput |
 | ------ | ---------------: | ----------: | -----------------: |
@@ -481,6 +658,9 @@ Optional AI functionality requires an external LLM provider and is therefore sub
 When RCA or natural-language analysis is enabled, LogLens AI sends **grouped anomaly summaries rather than the complete raw log stream**.
 
 Alerting can also operate without an LLM using the built-in detection and explanation mechanisms.
+
+What LogLens learns from your logs is encrypted on disk, known secrets are masked before anything leaves the machine, and an administrator
+can forbid network and AI use with one file: [docs/ENTERPRISE.md](docs/ENTERPRISE.md).
 
 ---
 
@@ -533,10 +713,10 @@ Offline HTML reports and benchmark outputs.
 Planned improvements include:
 
 * Improved chronic-noise handling for Linux and macOS daemon logs
-* A prebuilt GitHub Action for CI log analysis
 * Additional alert integrations such as PagerDuty and Opsgenie
 * Generic webhook support
-* A lightweight optional web interface for generated reports
+* Following wrong values in JavaScript and TypeScript, as in Python
+* Accounts and roles for `loglens serve`
 
 ---
 

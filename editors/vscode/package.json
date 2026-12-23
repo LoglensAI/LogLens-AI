@@ -1,0 +1,234 @@
+{
+  "name": "loglens",
+  "displayName": "LogLens: errors at the line that caused them",
+  "description": "See real errors of your programs in your code, with the line they come from. Find the change that broke it, undo it, and check changes before you push.",
+  "version": "1.0.0",
+  "publisher": "LoglensAI",
+  "license": "MIT",
+  "icon": "icon.png",
+  "homepage": "https://loglensai.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LoglensAI/LogLens-AI.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/LoglensAI/LogLens-AI/issues"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Linters",
+    "Testing",
+    "Other"
+  ],
+  "keywords": [
+    "debug",
+    "error",
+    "root cause",
+    "code review",
+    "ai code",
+    "python",
+    "javascript",
+    "monitoring"
+  ],
+  "galleryBanner": {
+    "color": "#0f172a",
+    "theme": "dark"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "LogLens runs your project's tests and git, so it needs a folder that you trust."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "LogLens reads the files of the project on disk."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "loglens.debugFile",
+        "title": "Find the Cause of the Error in This File",
+        "category": "LogLens",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "loglens.debug",
+        "title": "Run a Command and Find the Cause of Its Error\u2026",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.dev",
+        "title": "Start the Dev Server with Error Explanations\u2026",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.blame",
+        "title": "Which Change Broke It?",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.undo",
+        "title": "Take Out the Change That Broke It",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.review",
+        "title": "Review My Change",
+        "category": "LogLens",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "loglens.prove",
+        "title": "Which of My Changes Do the Tests Check?\u2026",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.shipCheck",
+        "title": "Can This Go Out?",
+        "category": "LogLens",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "loglens.refresh",
+        "title": "Refresh Errors",
+        "category": "LogLens",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "loglens.openError",
+        "title": "Go to the Line That Caused It",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.fixedInList",
+        "title": "This Error Is Fixed",
+        "category": "LogLens",
+        "icon": "$(check)"
+      },
+      {
+        "command": "loglens.install",
+        "title": "Install or Update the LogLens Command",
+        "category": "LogLens"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "loglens",
+          "title": "LogLens",
+          "icon": "icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "loglens": [
+        {
+          "id": "loglens.errors",
+          "name": "Errors",
+          "contextualTitle": "LogLens"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "loglens.errors",
+        "contents": "No errors.\n[Run a command and find its error](command:loglens.debug)\nErrors of running programs show up here after `loglens.init()`: run `loglens setup` in a terminal.",
+        "when": "loglens.ready"
+      },
+      {
+        "view": "loglens.errors",
+        "contents": "The LogLens command is not installed.\n[Install it](command:loglens.install)",
+        "when": "!loglens.ready"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "loglens.review",
+          "when": "view == loglens.errors",
+          "group": "navigation@1"
+        },
+        {
+          "command": "loglens.shipCheck",
+          "when": "view == loglens.errors",
+          "group": "navigation@2"
+        },
+        {
+          "command": "loglens.refresh",
+          "when": "view == loglens.errors",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "loglens.fixedInList",
+          "when": "viewItem == error",
+          "group": "inline"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "loglens.debugFile",
+          "when": "editorLangId =~ /^(python|javascript|typescript)$/"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "loglens.openError",
+          "when": "false"
+        },
+        {
+          "command": "loglens.fixedInList",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "LogLens",
+      "properties": {
+        "loglens.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Where the `loglens` command is. Empty: the project's virtual environment, then the PATH."
+        },
+        "loglens.testCommand": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "How the tests run, for example: pytest -q"
+        },
+        "loglens.devCommand": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "How the dev server starts, for example: npm run dev"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/extension.test.js",
+    "vscode:prepublish": "esbuild extension.js --bundle --platform=node --target=node18 --external:vscode --minify --outfile=dist/extension.js",
+    "package": "vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.28.2"
+  }
+}

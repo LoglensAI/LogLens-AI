@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import io
 import os
 
 import numpy as np
 
-_MAX_ROWS = 50_000
+from loglens import _vault
+from loglens.detection.portable_model import is_portable
+
+MAX_ROWS = 50_000
 _MIN_PER_CLASS = 25
 _REFIT_EVERY = 200
 
@@ -28,7 +32,7 @@ def _load_buffer(path: str) -> tuple[np.ndarray | None, np.ndarray | None, int]:
     if not os.path.isfile(path):
         return None, None, 0
     try:
-        d = np.load(path)
+        d = np.load(io.BytesIO(_vault.load(path, "training rows")), allow_pickle=False)
         return d["X"], d["y"], int(d["last_fit"][0])
     except Exception:
         return None, None, 0
@@ -41,7 +45,7 @@ def record_and_maybe_fit(
     state_dir: str | None = None,
 ) -> tuple[str | None, bool]:
     try:
-        os.makedirs(models_dir(state_dir), exist_ok=True)
+        _vault.private_dir(models_dir(state_dir))
         bpath = _buffer_path(key, state_dir)
         X0, y0, last_fit = _load_buffer(bpath)
         X = features.astype(np.float32)
@@ -49,11 +53,13 @@ def record_and_maybe_fit(
         if X0 is not None and X0.shape[1] == X.shape[1]:
             X = np.vstack([X0, X])
             y = np.concatenate([y0, y])
-        if len(X) > _MAX_ROWS:  # keep most-recent
-            X, y = X[-_MAX_ROWS:], y[-_MAX_ROWS:]
+        if len(X) > MAX_ROWS:  # keep most-recent
+            X, y = X[-MAX_ROWS:], y[-MAX_ROWS:]
 
         mpath = auto_model_path(key, state_dir)
-        model_exists = os.path.isfile(mpath)
+        # A pickled head from 0.13 or earlier may not load in this scikit-learn;
+        # treat it as missing so the kept training rows build a portable one.
+        model_exists = os.path.isfile(mpath) and is_portable(mpath)
         pos = int((y == 1).sum())
         neg = int((y == 0).sum())
         fittable = pos >= _MIN_PER_CLASS and neg >= _MIN_PER_CLASS
@@ -67,7 +73,9 @@ def record_and_maybe_fit(
             last_fit = len(X)
             model_exists = True
 
-        np.savez_compressed(bpath, X=X, y=y, last_fit=np.array([last_fit]))
+        rows = io.BytesIO()
+        np.savez_compressed(rows, X=X, y=y, last_fit=np.array([last_fit]))
+        _vault.save(bpath, rows.getvalue(), "training rows")
         return (mpath if model_exists else None), model_exists
     except Exception:
         return None, False

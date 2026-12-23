@@ -40,7 +40,7 @@ class Incident:
 
 def _incident_id(source: str, template_ids: list[str]) -> str:
     key = source + "|" + "|".join(sorted(template_ids))
-    return "inc_" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
+    return "inc_" + hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
 
 
 def _root_cause(fams: list[Family]) -> Family:

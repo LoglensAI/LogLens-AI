@@ -395,8 +395,12 @@ def test_selflearn_writes_baseline(tmp_path: Path):
     files = glob.glob(os.path.join(state, "*.json"))
     assert files  # a baseline file was written
     import json as _json
+    from pathlib import Path as _Path
 
-    b = _json.load(open(files[0]))
+    from loglens import _vault
+
+    assert b"pool" not in open(files[0], "rb").read()  # nothing of the log can be read in it
+    b = _json.loads(_vault.load(files[0], f"baseline {_Path(files[0]).stem}"))
     assert b["total"] >= 30 and b["learned_runs"] == 1
 
 
@@ -527,5 +531,5 @@ def test_warn_model_found_nothing(capsys: CaptureFixture[str]):
         return buf.getvalue()
 
     assert "flagged 0 anomalies" in _emit("my_model.pkl", False, 0)  # explicit + none → warn
-    assert _emit("/x/default_model.pkl", True, 0) == ""  # bundled default → silent
+    assert _emit("/x/default_model.npz", True, 0) == ""  # bundled default → silent
     assert _emit("", False, 0) == ""  # no model → silent
