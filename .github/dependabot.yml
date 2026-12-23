@@ -11,6 +11,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # People install LogLens next to other packages. A higher minimum would only get in their way,
+    # so it is raised when a new version does not fit and not for every release.
+    versioning-strategy: increase-if-necessary
   - package-ecosystem: npm
     directory: /editors/vscode
     schedule:
@@ -23,6 +26,11 @@ updates:
     directory: /ci/requirements
     schedule:
       interval: weekly
+    ignore:
+      # Each Python needs another numpy, and Dependabot gives one of them a version that does not
+      # run there. ci/requirements/update.sh does it right, so run that now and then.
+      - dependency-name: numpy
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     groups:
       pipelines:
         patterns: ["*"]

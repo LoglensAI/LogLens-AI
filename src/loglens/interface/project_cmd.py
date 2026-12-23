@@ -315,10 +315,17 @@ def _source_files(root: Path, paths: list[str]) -> list[Path]:
 
 
 def config(
+    ctx: typer.Context,
     as_json: bool = typer.Option(False, "--json", help="Print as JSON."),
 ) -> None:
     """Show which .loglens.toml applies here and what it sets."""
+    from loglens.application.settings import SettingsError, option_defaults
+
     settings = _settings()
+    try:  # a name that no command knows is a typing mistake, and must not look as if it worked
+        option_defaults(settings, ctx.find_root().command.known_options())  # type: ignore[attr-defined]
+    except SettingsError as exc:
+        ui.stop(str(exc), 2)
     if as_json:
         print(json.dumps({"file": str(settings.path) if settings.path else None,
                           "defaults": settings.commands, "logcheck": settings.logcheck,
