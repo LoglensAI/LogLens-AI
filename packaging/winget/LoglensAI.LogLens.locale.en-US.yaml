@@ -1,13 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 PackageIdentifier: LoglensAI.LogLens
 PackageVersion: 0.13.0
 PackageLocale: en-US
 Publisher: LogLens AI
 PublisherUrl: https://github.com/LoglensAI
+PublisherSupportUrl: https://github.com/LoglensAI/LogLens-AI/issues
 Author: Paras Rajput
 PackageName: LogLens AI
 PackageUrl: https://github.com/LoglensAI/LogLens-AI
 License: PolyForm Shield License 1.0.0
 LicenseUrl: https://github.com/LoglensAI/LogLens-AI/blob/main/LICENSE
+Copyright: Copyright (c) 2025-2026 Paras Rajput
 ShortDescription: Local AI log analyzer. Finds what is wrong in your logs and explains it.
 Description: |-
   LogLens AI finds what is wrong in your logs and explains it in plain words. It lists each
@@ -23,4 +26,4 @@ Tags:
   - log-analyzer
   - monitoring
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.10.0

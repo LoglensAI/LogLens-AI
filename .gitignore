@@ -53,3 +53,4 @@ bgl_model.pkl
 diag_slice.py
 rca-report.html
 test.patch
+dist-packages/
