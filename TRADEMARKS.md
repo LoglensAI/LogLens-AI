@@ -1,7 +1,10 @@
 # The name and the logo
 
-"LogLens AI", "LogLens" for this software, and the logo stand for what this project publishes. The
-[license](LICENSE) is about the code; it gives no right to the name or the logo.
+"LogLens AI", `loglensai` and the logo stand for what this project publishes. The [license](LICENSE)
+is about the code; it gives no right to the name or the logo.
+
+Other, independent projects are called LogLens too. We have nothing to do with them, and this page
+is not about them. It is about our software and what is made from it.
 
 ## The originals
 
@@ -12,7 +15,7 @@ LogLens AI is published here, and nowhere else:
 - Containers: [`loglensai/loglens`](https://hub.docker.com/r/loglensai/loglens) on Docker Hub
 - Website: [loglensai.com](https://loglensai.com)
 
-Any other package, image or download with this name does not come from us.
+Any other package, image or download called LogLens AI does not come from us.
 
 ## What you may do
 
@@ -22,8 +25,8 @@ Any other package, image or download with this name does not come from us.
 
 ## What you may not do without our written agreement
 
-- Publish a package, an image, an extension or a repository under this name, or one that people
-  take for it, such as `loglens-pro`. A fork on GitHub for a pull request is fine.
+- Publish our software, or something made from it, as a package, an image or an extension under
+  this name or one that people take for it. A fork on GitHub for a pull request is fine.
 - Give a changed version this name or logo. It needs a name of its own and has to say that it is
   not the original.
 - Look as if we made, checked or support your product.
