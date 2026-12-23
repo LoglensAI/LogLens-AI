@@ -62,7 +62,7 @@ deep = [
     "torch>=2.0.0",
 ]
 dev = [
-    "pytest>=8.0.0",
+    "pytest>=9.2.0",
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=5.0.0",
     "anyio>=4.0.0",
