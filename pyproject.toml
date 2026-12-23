@@ -68,7 +68,7 @@ dev = [
     "anyio>=4.0.0",
     "ruff>=0.6",
     "mypy>=1.10",
-    "import-linter>=2.0",
+    "import-linter>=2.15",
 ]
 
 [project.scripts]
