@@ -6,10 +6,11 @@ release, and the GitHub Release assets all agree, so the one-line installers and
 
 ## Protection
 
-`main` changes only through pull requests with passing checks and one approval, and only the release makes `v*` tags.
+Others change `main` only through pull requests with passing checks and the approval of the owner in `.github/CODEOWNERS`, and
+only the release makes `v*` tags. Administrators may push to `main` and merge without an approval; **CI** then runs after the
+push, and the release does not start on a commit where it is not green. Nobody can delete `main` or change its history.
 `python scripts/protect_repo.py rules` sets this; the names of the required checks are in that file, so change them there when
-a job in `ci.yml` gets a new name. Administrators may merge their own pull request without the approval ("Merge without waiting
-for requirements to be met"), because GitHub lets nobody approve their own.
+a job in `ci.yml` gets a new name.
 
 The release pushes with a key of its own, `RELEASE_KEY`, in the environment `release`, which only runs on `main` can read.
 `python scripts/protect_repo.py key` makes it, and makes a new one when you run it again. Nothing is tagged or published

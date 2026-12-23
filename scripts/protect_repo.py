@@ -9,10 +9,10 @@
 Add --dry-run to only see it. Needs GitHub's command line tool with the login of an owner:
 https://cli.github.com, `gh auth login`.
 
-The rules: main changes only through pull requests with passing checks and one approval, and its
-history stays. GitHub lets nobody approve a pull request of their own, so an administrator may
-merge without the approval, but not without the checks. Only the release makes version tags, and
-it waits until the person who ran `key` has approved it.
+The rules: others change main only through pull requests with passing checks and the approval of
+the owner, who is named in .github/CODEOWNERS. An administrator may push to main and merge without
+an approval. Nobody can delete main or change its history. Only the release makes version tags,
+and it waits until the person who ran `key` has approved it.
 """
 
 from __future__ import annotations
@@ -40,13 +40,16 @@ ADMIN = 5  # GitHub's number for the role
 KEY, STORED_AS, ENVIRONMENT = "LogLens release", "RELEASE_KEY", "release"
 
 RELEASE = {"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}
+# "always": the rule is looked at, and GitHub asks before a merge that breaks it. "exempt": it is not.
+MAY_BREAK_IT = {"actor_type": "RepositoryRole", "actor_id": ADMIN, "bypass_mode": "always"}
+NOT_FOR_ADMINS = {**MAY_BREAK_IT, "bypass_mode": "exempt"}
 MAIN = {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}
 
 
 def pull_request(approvals: int) -> dict[str, Any]:
     return {"type": "pull_request", "parameters": {
         "required_approving_review_count": approvals, "dismiss_stale_reviews_on_push": approvals > 0,
-        "require_code_owner_review": False, "require_last_push_approval": False,
+        "require_code_owner_review": approvals > 0, "require_last_push_approval": False,
         "required_review_thread_resolution": False,
     }}  # fmt: skip
 
@@ -60,9 +63,9 @@ def rulesets(with_cla: bool) -> list[dict[str, Any]]:
     return [
         {
             "name": "main: pull request and checks", "target": "branch", "enforcement": "active",
-            "conditions": MAIN, "bypass_actors": [RELEASE],
+            "conditions": MAIN, "bypass_actors": [RELEASE, MAY_BREAK_IT],
             "rules": [
-                {"type": "deletion"}, {"type": "non_fast_forward"}, pull_request(0),
+                pull_request(0),
                 {"type": "required_status_checks", "parameters": {
                     "strict_required_status_checks_policy": False, "required_status_checks": checks,
                 }},
@@ -73,14 +76,15 @@ def rulesets(with_cla: bool) -> list[dict[str, Any]]:
             ],
         },
         {
-            # On its own, so that the exception for administrators is not one for the checks.
+            # On its own: administrators are not asked for an approval, but still see failed checks.
             "name": "main: one approval", "target": "branch", "enforcement": "active",
-            "conditions": MAIN,
-            "bypass_actors": [
-                RELEASE,
-                {"actor_type": "RepositoryRole", "actor_id": ADMIN, "bypass_mode": "pull_request"},
-            ],
+            "conditions": MAIN, "bypass_actors": [RELEASE, NOT_FOR_ADMINS],
             "rules": [pull_request(1)],
+        },
+        {
+            "name": "main: history stays", "target": "branch", "enforcement": "active",
+            "conditions": MAIN, "bypass_actors": [],
+            "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}],
         },
         {
             "name": "version tags", "target": "tag", "enforcement": "active",
