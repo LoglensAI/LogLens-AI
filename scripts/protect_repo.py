@@ -36,7 +36,7 @@ CHECKS = [
 ]  # fmt: skip
 GITHUB_ACTIONS = 15368  # only it may report these checks
 ADMIN = 5  # GitHub's number for the role
-KEY, SECRET, ENVIRONMENT = "LogLens release", "RELEASE_KEY", "release"
+KEY, STORED_AS, ENVIRONMENT = "LogLens release", "RELEASE_KEY", "release"
 
 RELEASE = {"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}
 MAIN = {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}
@@ -149,9 +149,7 @@ def off(dry: bool) -> None:
 def key(dry: bool) -> None:
     """The private half goes from a temporary folder into a secret that only runs on main get."""
     if dry:
-        print(
-            f"Would make the key {KEY!r} and the secret {SECRET} in the environment {ENVIRONMENT}."
-        )
+        print(f"Would make a key for the release and keep it in the environment {ENVIRONMENT!r}.")
         return
     if not shutil.which("ssh-keygen"):
         raise Failed("This needs ssh-keygen. In Ubuntu: sudo apt install openssh-client")
@@ -180,7 +178,7 @@ def key(dry: bool) -> None:
                 "privileges > Deploy keys > Enabled, then run this again."
             ) from None
         done = subprocess.run(
-            ["gh", "secret", "set", SECRET, "--repo", REPO, "--env", ENVIRONMENT],
+            ["gh", "secret", "set", STORED_AS, "--repo", REPO, "--env", ENVIRONMENT],
             input=file.read_text(), capture_output=True, text=True,
         )  # fmt: skip
         if done.returncode:
