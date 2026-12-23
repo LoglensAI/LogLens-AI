@@ -46,9 +46,14 @@ def _load_model():
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as exc:
+            if getattr(sys, "frozen", False):  # nothing can be added to the ready-made program
+                raise ImportError(
+                    "The installed program comes without the neural model, to stay small. For "
+                    'neural mode use the Python package: pipx install "loglensai[deep]". Without '
+                    "it, LogLens finds problems as well: leave out --deep."
+                ) from exc
             raise ImportError(
-                "Deep mode requires sentence-transformers.\n"
-                "Install it with: pip install sentence-transformers"
+                'Neural mode needs more packages: pip install "loglensai[deep]" (about 2 GB)'
             ) from exc
         try:
             bundled = _bundled_model_dir()

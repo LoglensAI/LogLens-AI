@@ -7,7 +7,7 @@ neither.
 |---|---|---|
 | [pip or pipx](#python) | Developers, pipelines, servers | 86 MB |
 | [Docker](#docker) | Containers, monitoring | one image for amd64 and arm64 |
-| [Installer](#installer-for-linux-macos-and-windows) | Computers without Python | larger, because it brings the neural model for `--deep` |
+| [Installer](#installer-for-linux-macos-and-windows) | Computers without Python | 44 MB to download, 107 MB on disk; everything except the neural model for `--deep` |
 
 ## Python
 

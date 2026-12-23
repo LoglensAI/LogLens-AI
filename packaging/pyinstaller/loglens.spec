@@ -4,10 +4,10 @@
 Produces a self-contained `loglens` (onedir) that needs no system Python. The
 same spec builds on Linux, macOS and Windows in CI.
 
-Neural (deep) mode is bundled when LOGLENS_BUNDLE_DEEP=1, so a system-wide
-install has `--deep` working out of the box with no extra `pip install`. When a
-model directory is provided via LOGLENS_BUNDLED_MODEL_DIR it is bundled too, so
-deep mode works fully offline on first run (no HuggingFace download).
+The programs of a release come without the neural model, which would make them ten
+times larger. For a build of your own with it, for computers without internet, set
+LOGLENS_BUNDLE_DEEP=1, and LOGLENS_BUNDLED_MODEL_DIR to the folder that
+scripts/download_model.py has filled.
 
 Build:
     pip install pyinstaller

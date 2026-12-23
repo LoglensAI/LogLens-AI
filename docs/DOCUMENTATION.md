@@ -84,7 +84,7 @@ time on, `NEW` marks what was not there in the runs before. Errors that come all
 | `--sort-by severity` | Or `recent`, `time`, `service` |
 | `-v`, `--verbose` | How the log was read, what was measured, and the errors that always come |
 | `--turbo` | A quick look by words, level and rarity, on all processor cores. It does not see bursts, unusual numbers or sessions. |
-| `--deep` | Compares meanings with a neural model (`pip install "loglensai[deep]"`, 2 GB). Most logs don't need it. |
+| `--deep` | Compares meanings with a neural model (`pip install "loglensai[deep]"`, 2 GB; not in the installers). Most logs don't need it. |
 | `--model shop` | A model of [`loglens train`](TRAINING.md); `auto` takes the newest. `--no-model` ignores the one in `.loglens.toml`. |
 | `--fail-on error` | Exit 2 for a problem of this level or worse: `fatal`, `critical`, `error`, `warning`, `any` |
 | `--format json` | For programs |
