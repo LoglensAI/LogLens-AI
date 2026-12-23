@@ -1294,7 +1294,15 @@ def tests_weakened(path: str, old: str, new: str) -> list[Finding]:
                     for x in ast.walk(n)
                 )
                 marks = " ".join(
-                    _dotted(d.func if isinstance(d, ast.Call) else d) for d in n.decorator_list
+                    _dotted(d.func if isinstance(d, ast.Call) else d)
+                    for d in n.decorator_list
+                    # skipif(sys.platform == "win32") still runs everywhere else.
+                    if not (
+                        isinstance(d, ast.Call)
+                        and _dotted(d.func).endswith(("skipif", "xfail"))
+                        and d.args
+                        and not isinstance(d.args[0], ast.Constant)
+                    )
                 )
                 out[n.name] = (n.lineno, checks, bool(re.search(r"\bskip|xfail", marks)))
         return out

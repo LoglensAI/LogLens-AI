@@ -7,6 +7,7 @@ instead (e.g. `watch --mode bogus` ran fast mode and printed "mode=bogus").
 from __future__ import annotations
 
 import pathlib
+import re
 
 import pytest
 import typer
@@ -53,7 +54,8 @@ def _isolated(tmp_path, monkeypatch):
 def test_invalid_value_is_a_usage_error(args, flag):
     r = CliRunner().invoke(cli.app, args)
     assert r.exit_code == 2, r.output
-    assert flag in r.output
+    # On GitHub, Typer colours its messages, with a colour code inside of the flag.
+    assert flag in re.sub(r"\x1b\[[\d;]*m", "", r.output)
 
 
 def test_choice_normalises_case():

@@ -140,6 +140,10 @@ def test_tests_that_got_weaker():
     )
     skipped = old.replace("def test_a", "@pytest.mark.skip\ndef test_a")
     assert "skipped" in r.tests_weakened("t.py", old, skipped)[0].message
+    always = old.replace("def test_a", "@pytest.mark.skipif(True, reason='x')\ndef test_a")
+    assert "skipped" in r.tests_weakened("t.py", old, always)[0].message
+    on_windows = always.replace("True", "sys.platform == 'win32'")
+    assert not r.tests_weakened("t.py", old, on_windows)
     assert "test_b" in r.tests_weakened("t.py", old, old.split("def test_b")[0])[0].message
 
 

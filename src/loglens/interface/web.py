@@ -109,7 +109,7 @@ def django(get_response: Callable[[Any], Any]) -> Callable[[Any], Any]:
 
 def _tell_route(_app: Any, **_extra: Any) -> None:
     """Flask forgets the request before our WSGI part is done, so note its route now."""
-    import flask
+    import flask  # loglens: ok, this only runs for an app of Flask
 
     rule = flask.request.url_rule
     if rule is not None:

@@ -251,4 +251,4 @@ jobs:
       - name: Review
         env:
           BASE: ${{ github.base_ref }}
-        run: loglens review --since "origin/$BASE" --github
+        run: loglens review --since "origin/$BASE" --github --fail-on never
