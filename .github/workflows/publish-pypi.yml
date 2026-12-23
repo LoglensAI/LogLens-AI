@@ -13,6 +13,10 @@ on:
         description: "Git tag to publish (e.g. v0.13.2)."
         type: string
         required: true
+      only_build:
+        description: "Build and sign the files, and leave the upload to the caller."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,7 +26,7 @@ env:
   IN_TAG: ${{ inputs.tag }}
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -78,14 +82,32 @@ jobs:
         with:
           subject-path: dist/*
 
-      - name: Check + publish to PyPI
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          if [ -z "$TWINE_PASSWORD" ]; then
-            echo "::error:: PYPI_API_TOKEN secret not set — add it in Settings → Secrets → Actions"
-            exit 1
-          fi
-          twine check dist/*
-          twine upload --skip-existing dist/*
+      - name: Check the files
+        run: twine check --strict dist/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-files
+          path: dist/
+          if-no-files-found: error
+
+  # PyPI trusts this file and release.yml by name, together with the environment, so no password is
+  # stored. It accepts nothing from a workflow that was called by another one, which is why
+  # release.yml only lets the files be built here and has an upload of its own.
+  publish:
+    if: ${{ !inputs.only_build }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/loglensai
+    permissions:
+      id-token: write # shows PyPI who is asking
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-files
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true # so that a run that stopped halfway can be repeated

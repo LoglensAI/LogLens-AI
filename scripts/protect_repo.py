@@ -2,6 +2,7 @@
 
     python scripts/protect_repo.py cla      # once: puts the contributor agreement where CLA assistant reads it
     python scripts/protect_repo.py key      # once: the key with which the release pushes
+    python scripts/protect_repo.py pypi     # once: the environment from which PyPI accepts files
     python scripts/protect_repo.py rules    # sets the rules; run it again after a change here
     python scripts/protect_repo.py off      # switches them off, for an emergency
 
@@ -146,6 +147,29 @@ def off(dry: bool) -> None:
     print("Switch them on again with: python scripts/protect_repo.py rules")
 
 
+def environment(name: str, **rules: Any) -> None:
+    """A place for jobs that only runs on main can enter."""
+    place = f"repos/{REPO}/environments/{name}"
+    only_some = {"protected_branches": False, "custom_branch_policies": True}
+    gh("api", "-X", "PUT", place, data={"deployment_branch_policy": only_some, **rules})
+    policies = json.loads(gh("api", f"{place}/deployment-branch-policies") or "{}")
+    if "main" not in {p["name"] for p in policies.get("branch_policies", [])}:
+        gh("api", "-X", "POST", f"{place}/deployment-branch-policies", data={"name": "main"})
+
+
+def pypi(dry: bool) -> None:
+    """PyPI then trusts the workflows themselves, and no password for it has to be stored."""
+    if not dry:
+        environment("pypi")
+    owner, name = REPO.split("/")
+    print(f"{'Would make' if dry else 'Made'} the environment 'pypi'. Now open")
+    print(
+        "https://pypi.org/manage/project/loglensai/settings/publishing/ and add these two (GitHub):"
+    )
+    for file in ("release.yml", "publish-pypi.yml"):
+        print(f"    Owner: {owner}   Repository: {name}   Workflow: {file}   Environment: pypi")
+
+
 def key(dry: bool) -> None:
     """The private half goes from a temporary folder into a secret that only runs on main get."""
     if dry:
@@ -153,16 +177,8 @@ def key(dry: bool) -> None:
         return
     if not shutil.which("ssh-keygen"):
         raise Failed("This needs ssh-keygen. In Ubuntu: sudo apt install openssh-client")
-    place = f"repos/{REPO}/environments/{ENVIRONMENT}"
-    only_some = {"protected_branches": False, "custom_branch_policies": True}
     me = json.loads(gh("api", "user") or "{}")["id"]
-    gh("api", "-X", "PUT", place, data={
-        "deployment_branch_policy": only_some, "prevent_self_review": False,
-        "reviewers": [{"type": "User", "id": me}],
-    })  # fmt: skip
-    policies = json.loads(gh("api", f"{place}/deployment-branch-policies") or "{}")
-    if "main" not in {p["name"] for p in policies.get("branch_policies", [])}:
-        gh("api", "-X", "POST", f"{place}/deployment-branch-policies", data={"name": "main"})
+    environment(ENVIRONMENT, prevent_self_review=False, reviewers=[{"type": "User", "id": me}])
     old = [k["id"] for k in ask("keys?per_page=100") if k["title"] == KEY]
     with tempfile.TemporaryDirectory() as folder:
         file = Path(folder) / "key"
@@ -224,7 +240,7 @@ def cla(dry: bool) -> None:
 def main(args: list[str]) -> int:
     dry = "--dry-run" in args
     wanted = [a for a in args if a != "--dry-run"]
-    todo = {"cla": cla, "key": key, "rules": rules, "off": off}
+    todo = {"cla": cla, "key": key, "pypi": pypi, "rules": rules, "off": off}
     if len(wanted) != 1 or wanted[0] not in todo:
         print(__doc__)
         return 2
