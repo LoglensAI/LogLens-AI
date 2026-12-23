@@ -4,6 +4,19 @@ The goal: the git tag, the version in `src/loglens/_version.py`, the PyPI
 release, and the GitHub Release assets all agree, so the one-line installers and
 `pip install loglensai` always work.
 
+## Protection
+
+`main` changes only through pull requests with passing checks and one approval, and only the release makes `v*` tags.
+`python scripts/protect_repo.py rules` sets this; the names of the required checks are in that file, so change them there when
+a job in `ci.yml` gets a new name. Administrators may merge their own pull request without the approval ("Merge without waiting
+for requirements to be met"), because GitHub lets nobody approve their own.
+
+The release pushes with a key of its own, `RELEASE_KEY`, in the environment `release`, which only runs on `main` can read.
+`python scripts/protect_repo.py key` makes it, and makes a new one when you run it again. Nothing is tagged or published
+before the person who ran it has approved the release: **Actions > the run > Review deployments > release > Approve**.
+
+When you change `CLA.md`, run `python scripts/protect_repo.py cla`. Everybody then signs the new text with their next pull request.
+
 ## Single source of truth
 
 The version lives in `src/loglens/_version.py`. `pyproject.toml` reads it
@@ -22,7 +35,7 @@ step only starts if the previous one succeeded:
 
 | Job | What it does | Guards |
 |---|---|---|
-| `prepare` | Bumps `_version.py`, regenerates `CHANGELOG.md`, commits, tags `vX.Y.Z`, pushes, creates a **draft** GitHub Release | Must run on `main`; CI must be green on the commit (override: `skip_ci_check`); the new tag must not exist; the version must not already be on PyPI |
+| `prepare` | Bumps `_version.py`, regenerates `CHANGELOG.md`, commits, tags `vX.Y.Z`, pushes with `RELEASE_KEY`, creates a **draft** GitHub Release. The tag also starts **Publish Docker image** | Must run on `main`; CI must be green on the commit (override: `skip_ci_check`); the new tag must not exist; the version must not already be on PyPI |
 | `binaries` | Calls `release-binaries.yml`: builds Linux / macOS arm64 / Windows (zip + MSI) / .deb, smoke-tests each binary (Windows also through `install.ps1`), attaches them and `install.sh` / `install.ps1` to the draft, pushes .deb to Cloudsmith, updates the Homebrew tap and Scoop bucket | Any failed build stops the release before PyPI |
 | `pypi` | Calls `publish-pypi.yml` for the same tag | Needs `PYPI_API_TOKEN`; skips files already uploaded |
 | `publish` | Takes the release out of draft and marks it latest | Only after binaries and PyPI succeeded, so `/releases/latest` never points at a release without assets |
@@ -73,6 +86,7 @@ It prints `OK` / `MISSING` per item and exits non-zero if anything is missing.
   tag's code (version taken from its `_version.py`), uploads to the existing
   release and then verifies it. Leave `ref` blank only if you mean to build the
   current branch.
+- **To delete a tag**, as in the next two points, first run `python scripts/protect_repo.py off`, and `... rules` afterwards.
 - **Tag/version mismatch:** fix `_version.py`, delete the bad tag
   (`git tag -d vX && git push origin :refs/tags/vX`) and its release, then cut
   the release again.
