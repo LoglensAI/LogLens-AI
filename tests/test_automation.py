@@ -355,8 +355,10 @@ def test_equal_problems_are_joined_across_pods():
 def test_cluster_uses_kubectl_and_reads_before_a_restart(folder, monkeypatch):
     tool = folder / "bin" / "kubectl"
     tool.parent.mkdir()
-    tool.write_text(
-        f"#!{sys.executable}\nimport sys\na = sys.argv[1:]\n"
+    script = folder / "kubectl.py"
+    tool.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    script.write_text(
+        "import sys\na = sys.argv[1:]\n"
         "open('calls', 'a').write(' '.join(a) + '\\n')\n"
         "if 'get' in a:\n"
         "    print('pod/web-1\\npod/web-2' if 'name' in a else 'web-1=0\\nweb-2=2')\n"

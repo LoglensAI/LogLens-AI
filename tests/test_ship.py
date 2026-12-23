@@ -80,7 +80,8 @@ def test_dev_with_another_language(project):
 
 def test_ship_check(project):
     root, git = project
-    (root / ".loglens.toml").write_text(f"[check.a]\nrun = '''{sys.executable} -c pass'''\n")
+    run = f'"{sys.executable}" -c pass'
+    (root / ".loglens.toml").write_text(f"[check.a]\nrun = '''{run}'''\n")
     done = loglens("ship", "check", "--json")
     rows = {r["title"]: r["state"] for r in json.loads(done.stdout)["rows"]}
     assert (

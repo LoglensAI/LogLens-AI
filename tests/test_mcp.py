@@ -102,7 +102,7 @@ def test_only_known_commands_run(project):
 
 
 def test_patterns_do_not_allow_chains(project):
-    server = Server([f"{sys.executable}*"], False, False)
+    server = Server([f"{shlex.quote(sys.executable)}*"], False, False)
     assert not call("run_command", server, command=CHECK)["isError"]
     assert call("run_command", server, command=f"{CHECK}; touch made.txt")["isError"]
     assert call("run_command", server, command=f"{CHECK} > made.txt")["isError"]
@@ -110,7 +110,7 @@ def test_patterns_do_not_allow_chains(project):
 
 
 def test_what_an_assistant_ran_is_not_approved_by_that(project):
-    server = Server([f"{sys.executable}*"], False, False)
+    server = Server([f"{shlex.quote(sys.executable)}*"], False, False)
     call("run_command", server, command=CHECK)
     assert call("run_command", command=CHECK)["isError"]
 

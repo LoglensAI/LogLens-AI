@@ -13,7 +13,7 @@ from loglens.application.settings import SettingsError, load_settings, parse_dur
 from loglens.detection.logcheck import check_source
 from loglens.interface.cli import app
 
-PY = json.dumps(sys.executable)[1:-1]
+PY = f'"{sys.executable}"'  # its folder may have a space in its name
 
 
 @pytest.fixture(autouse=True)
