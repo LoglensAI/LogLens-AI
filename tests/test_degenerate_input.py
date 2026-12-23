@@ -38,7 +38,7 @@ def test_word_vocabulary_still_used_when_present():
     eng = EmbeddingEngine(use_synonym_cache=False)
     eng.embed(_entries(["connection refused by db"] * 20 + ["disk full on node"] * 20))
     assert eng.vectorizer is not None
-    assert eng.vectorizer.get_params()["analyzer"] == "word"
+    assert not eng.vectorizer.chars
 
 
 @pytest.fixture

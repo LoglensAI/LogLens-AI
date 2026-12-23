@@ -15,3 +15,18 @@ updates:
     directory: /editors/vscode
     schedule:
       interval: weekly
+    ignore:
+      # A new major version must be tried in a real editor first.
+      - dependency-name: vscode-languageclient
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: pip # the exact versions of the pipelines
+    directory: /ci/requirements
+    schedule:
+      interval: weekly
+    groups:
+      pipelines:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

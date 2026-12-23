@@ -1,4 +1,6 @@
-# LogLens in the editor
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# VS Code and other editors
 
 ![An error in VS Code: the line that caused it and the line where it broke](../images/editor.png)
 

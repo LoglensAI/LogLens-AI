@@ -11,6 +11,8 @@ from pathlib import Path
 from loglens import _policy, _vault
 from loglens.application.baseline_store import default_state_dir
 from loglens.application.events import events_dir
+from loglens.application.models import models_folder
+from loglens.infrastructure import log_store
 
 DAY = 86_400
 
@@ -33,8 +35,14 @@ def stored() -> Iterator[Stored]:
     state = Path(default_state_dir())
     for path in sorted(state.glob("*.json")):
         yield _describe(path, f"baseline {path.stem}")
-    for path in sorted((state / "models").glob("*")):
+    for path in sorted((state / "models").glob("*")):  # made by 0.13 and earlier
         yield _describe(path, "training rows" if path.name.endswith(".buffer.npz") else "model")
+    for path in sorted(models_folder().glob("*/v*.model")):
+        yield _describe(path, "model")
+    for path in sorted((_vault.home() / "logs").glob("*/*-*.*")):
+        if path.suffix in (".journal", ".block"):
+            info = path.stat()
+            yield Stored(path, "log lines", True, info.st_size, time.time() - info.st_mtime)
     for path in sorted(results_dir().glob("*.loglens.json")):
         yield _describe(path, "results")
     for path in sorted(events_dir().glob("*/*.event")):
@@ -52,16 +60,28 @@ def _describe(path: Path, name: str) -> Stored:
     return Stored(path, name, encrypted, info.st_size, time.time() - info.st_mtime)
 
 
+def check(item: Stored) -> None:
+    """Raises VaultError when the file is not what LogLens wrote, or the key is not here."""
+    if item.name == "log lines":
+        for name, body in log_store.sealed_parts(item.path):
+            _vault.decrypt(body, name)
+    else:
+        _vault.decrypt(item.path.read_bytes(), item.name)
+
+
 def encrypt_again() -> tuple[int, list[str]]:
     """Write every file with the current key. Returns how many, and what went wrong."""
     done, problems = 0, []
     for item in list(stored()):
         try:
-            data = item.path.read_bytes()
-            if item.encrypted:
-                data = _vault.decrypt(data, item.name)
             times = item.path.stat()
-            _vault.save(item.path, data, item.name)
+            if item.name == "log lines":
+                log_store.encrypt_again(item.path)
+            else:
+                data = item.path.read_bytes()
+                if item.encrypted:
+                    data = _vault.decrypt(data, item.name)
+                _vault.save(item.path, data, item.name)
             os.utime(item.path, ns=(times.st_atime_ns, times.st_mtime_ns))
             done += 1
         except (OSError, _vault.VaultError) as exc:

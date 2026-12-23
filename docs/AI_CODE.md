@@ -1,4 +1,6 @@
-# prove, rewind and mcp
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# AI-written code: prove, rewind, mcp
 
 ## `loglens prove <your tests>`
 

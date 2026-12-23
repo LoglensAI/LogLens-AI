@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import signal
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +30,33 @@ def serve(
     port: int = typer.Option(
         DEFAULT_PORT, "--port", "-p", min=0, max=65535, help="Port to listen on."
     ),
+    log: list[str] = typer.Option(
+        [], "--log", help="Log files to follow, as path, pattern or name=path. Repeat for more."
+    ),
+    docker: bool = typer.Option(False, "--docker", help="Follow all containers of this computer."),
+    kubernetes: bool = typer.Option(
+        False, "--kubernetes", help="Follow all pods of this node (needs /var/log/pods)."
+    ),
+    journal: bool = typer.Option(False, "--journal", help="Follow the system journal (Linux)."),
+    from_start: bool = typer.Option(
+        False, "--from-start", help="Also read what is in the files already."
+    ),
+    to: str = typer.Option(
+        "", "--to", help="Only collect here, and send everything to this LogLens server."
+    ),
     scrape: list[str] = typer.Option(
         [], "--scrape", help="A /metrics page to read regularly. Repeat for more."
     ),
-    log: list[str] = typer.Option([], "--log", help="A log file to follow, as path or name=path."),
     every: int = typer.Option(15, "--every", min=1, max=3600, help="Seconds between two readings."),
-    keep_days: int = typer.Option(15, "--keep-days", min=1, help="Delete metrics that are older."),
+    keep_days: int = typer.Option(
+        15, "--keep-days", min=1, help="Delete logs and metrics that are older."
+    ),
+    max_gb: float = typer.Option(
+        10.0, "--max-gb", min=0.01, help="Delete the oldest logs beyond this size on disk."
+    ),
+    no_logs: bool = typer.Option(
+        False, "--no-logs", help="Look at log lines, but do not keep them."
+    ),
     forward: str = typer.Option(
         "", "--forward", help="Also send metrics here, for example Grafana Cloud's OTLP address."
     ),
@@ -45,35 +69,67 @@ def serve(
     key: str = typer.Option("", "--key", help="Key file of the certificate."),
     db: str = typer.Option("", "--db", help="Metrics file (default: ~/.loglens/metrics.db)."),
     alert: bool = typer.Option(
-        False, "--alert", help="Tell Slack, Teams or email about new errors."
+        False, "--alert", help="Tell the channels of the LOGLENS_* settings what is unusual."
+    ),
+    alert_to: list[str] = typer.Option(
+        [],
+        "--alert-to",
+        help="Tell this channel: a webhook address (Slack, Teams, Discord, ...), "
+        "telegram:TOKEN:CHAT, pagerduty:KEY or opsgenie:KEY. Repeat for more.",
     ),
 ) -> None:
-    """Take in errors, logs and metrics, and answer Grafana, without a Prometheus server.
+    """Take in logs, errors and metrics; find what is unusual; answer Grafana.
 
-    Programs with [cyan]loglens.init()[/cyan] find it through LOGLENS_URL and LOGLENS_TOKEN.
-    OpenTelemetry sends to it over HTTP. Grafana uses it as a data source of the type Prometheus.
-    [cyan]loglens grafana[/cyan] sets that up.
+    Follows files, containers or pods by itself, and takes what programs, OpenTelemetry, Fluent
+    Bit, Vector and others send. Search with [cyan]loglens logs[/cyan]. For the background, see
+    [cyan]loglens agent[/cyan].
+
+    Example: [cyan]loglens serve --docker --alert[/cyan]
     """
     from loglens.application.collector import Collector, make_server
+    from loglens.application.followers import (
+        DockerFollower,
+        FileFollower,
+        JournalFollower,
+        Places,
+    )
+    from loglens.application.helper import small
+    from loglens.infrastructure.log_store import LogStore
     from loglens.infrastructure.metrics_store import MetricsStore
 
-    token = os.environ.get("LOGLENS_TOKEN", "")
-    on_error = _alerting() if alert else None
+    logging.basicConfig(format="[LogLens] %(message)s", level=logging.WARNING)
+    stop = threading.Event()
+    for name in ("SIGTERM", "SIGINT"):
+        signal.signal(getattr(signal, name), lambda *_: stop.set())
+
+    places = Places()
+    followers: list[Any] = []
+    if log or kubernetes:
+        followers.append(FileFollower(log, places, from_start=from_start, kubernetes=kubernetes))
+    if docker:
+        followers.append(DockerFollower(places))
+    if journal:
+        followers.append(JournalFollower(places))
+    if to:
+        if not followers:
+            ui.stop("Say what to collect: --log, --docker, --kubernetes or --journal.", 2)
+        _collect(followers, _sender(to), stop, f"Sending to {to}")
+        places.save()
+        return
+
+    on_error, on_anomaly = _alerting(alert, alert_to) if alert or alert_to else (None, None)
     store = MetricsStore(db or None)
-    collector = Collector(store, on_error)
+    logs = None if no_logs else LogStore()
+    collector = Collector(store, on_error, logs, on_anomaly)
     try:
         server = make_server(
-            collector, host, port, token, tuple(allow_origin), cert, key,
-            os.environ.get("LOGLENS_SEND_TOKEN", ""),
+            collector, host, port, os.environ.get("LOGLENS_TOKEN", ""), tuple(allow_origin), cert,
+            key, os.environ.get("LOGLENS_SEND_TOKEN", ""),
         )  # fmt: skip
     except (ValueError, OSError) as exc:
         ui.stop(str(exc), 2)
-    stop = threading.Event()
-    for entry in log:
-        name, _, path = entry.rpartition("=")
-        threading.Thread(
-            target=_follow, args=(collector, name or Path(path).stem, path, stop), daemon=True
-        ).start()
+
+    small()
 
     def regular() -> None:
         next_purge = 0.0
@@ -82,47 +138,115 @@ def serve(
                 for url in scrape:
                     collector.scrape(url)
                 collector.flush()
+                small(again=True)
                 if forward:
                     _forward(forward, store, every)
                 if time.monotonic() > next_purge:
                     store.purge(keep_days)
+                    if logs is not None:
+                        logs.purge(keep_days, int(max_gb * 1e9))
                     next_purge = time.monotonic() + 3600
             except Exception as exc:  # noqa: BLE001 — keep going; the next round may work
                 ui.err.print(f"[LogLens] {exc}", markup=False)
 
+    worker = threading.Thread(target=collector.work, args=(stop,), daemon=True, name="loglens-look")
+    worker.start()
     threading.Thread(target=regular, daemon=True, name="loglens-regular").start()
-    for name in ("SIGTERM", "SIGINT"):
-        signal.signal(
-            getattr(signal, name), lambda *_: threading.Thread(target=server.shutdown).start()
-        )
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True
+    ).start()
     address = f"{'https' if cert else 'http'}://{host}:{server.server_address[1]}"
-    ui.out.print(
-        f"LogLens listens on [cyan]{address}[/cyan]"
-        + ("" if token else " (this computer only, no token)")
-    )
-    ui.out.print(f"  Grafana data source, type Prometheus: {address}", markup=False)
-    ui.out.print(
-        f"  OpenTelemetry: OTEL_EXPORTER_OTLP_ENDPOINT={address} OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
-        markup=False,
-        soft_wrap=True,
-    )
-    ui.out.print(f"  Python SDK:    LOGLENS_URL={address}", markup=False)
     try:
-        server.serve_forever(poll_interval=0.2)
+        _collect(followers, collector.lines, stop, f"LogLens listens on {address}")
     finally:
         stop.set()
+        server.shutdown()
         server.server_close()
+        worker.join(20)
+        places.save()
         collector.flush()
         store.close()
 
 
-def _alerting() -> Any:
-    from loglens.domain.models import Anomaly
-    from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env
+def _collect(followers: list[Any], sink: Any, stop: threading.Event, said: str) -> None:
+    """Run the followers until somebody stops LogLens."""
+    threads = [threading.Thread(target=f.run, args=(sink, stop), name=type(f).__name__, daemon=True) for f in followers]  # fmt: skip
+    for t in threads:
+        t.start()
+    ui.out.print(said, markup=False)
+    while not stop.wait(1.0):
+        pass
+    until = time.monotonic() + 10
+    for t in threads:  # what they have taken must be kept and remembered
+        t.join(max(0.0, until - time.monotonic()))
 
-    channels = alerters_from_env()
+
+def _sender(url: str) -> Any:
+    """A sink that sends lines to another LogLens, or raises ConnectionError."""
+    import gzip
+    from urllib.parse import quote
+
+    from loglens import _net
+
+    token = os.environ.get("LOGLENS_SEND_TOKEN") or os.environ.get("LOGLENS_TOKEN", "")
+    where = urllib.parse.urlsplit(url)
+    if token and where.scheme != "https" and where.hostname not in ("localhost", "127.0.0.1", "::1"):  # fmt: skip
+        ui.err.print("[yellow]The token and your logs travel readable to all in between. Use https outside of a private network.[/yellow]")  # fmt: skip
+    headers = {"Content-Type": "application/json", "Content-Encoding": "gzip"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    def send(app: str, lines: list[bytes], times: list[float]) -> None:
+        for a, b in _portions(lines):
+            rows = [
+                {"time": t, "log": line.decode("utf-8", "replace")}
+                for line, t in zip(lines[a:b], times[a:b], strict=True)
+            ]
+            body = gzip.compress(json.dumps(rows).encode(), 1)
+            request = urllib.request.Request(
+                f"{url.rstrip('/')}/v1/lines?app={quote(app)}", body, headers
+            )
+            try:
+                with _net.urlopen(request, timeout=30) as answer:
+                    answer.read(1_000)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    raise ConnectionError(f"{url} refuses the token (LOGLENS_SEND_TOKEN)") from None
+                if exc.code in (400, 413, 415):  # it will not be better next time
+                    logging.warning("%s did not take %d lines of %s: %s", url, b - a, app, exc)
+                    continue
+                raise ConnectionError(f"{url}: {exc}") from None
+            except OSError as exc:
+                raise ConnectionError(f"{url}: {exc}") from None
+
+    return send
+
+
+def _portions(lines: list[bytes], many: int = 5_000, large: int = 4_000_000) -> Iterator[tuple[int, int]]:  # fmt: skip
+    begin = size = 0
+    for i, line in enumerate(lines):
+        if i > begin and (i - begin >= many or size + len(line) > large):
+            yield begin, i
+            begin, size = i, 0
+        size += len(line)
+    if begin < len(lines):
+        yield begin, len(lines)
+
+
+def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any]:
+    from loglens.domain.models import Anomaly
+    from loglens.domain.severity import get_severity
+    from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env, channel
+
+    try:
+        channels = [*(alerters_from_env() if from_settings else []), *map(channel, named)]
+    except ValueError as exc:
+        ui.stop(str(exc), 2)
     if not channels:
-        ui.stop("No channel is set up. Set LOGLENS_SLACK_WEBHOOK, or see docs/DOCUMENTATION.md.", 2)
+        ui.stop(
+            "No channel is set up. Add --alert-to ADDRESS, or set LOGLENS_SLACK_WEBHOOK or another.",
+            2,
+        )
     dispatcher = AlertDispatcher(channels, app="LogLens")
 
     def tell(app: str, entry: dict[str, Any]) -> None:
@@ -133,51 +257,14 @@ def _alerting() -> Any:
             level="ERROR", score=0.95, message=f"{news}{entry['error']}{where}", service=app
         )
         threading.Thread(
-            target=dispatcher.dispatch, args=(a, entry.get("why") or None), daemon=True
+            target=dispatcher.dispatch, args=(a, entry.get("why") or None, app), daemon=True
         ).start()
 
-    return tell
+    def unusual(app: str, a: Anomaly) -> None:
+        if get_severity(a.level) <= 4:
+            threading.Thread(target=dispatcher.dispatch, args=(a, None, app), daemon=True).start()
 
-
-def _follow(collector: Any, app: str, path: str, stop: threading.Event) -> None:
-    """Like ``tail -F``: new lines, also after the file was rotated or cut."""
-    fh = None
-    inode, at, rest, first = -1, 0, b"", True
-    while not stop.is_set():
-        try:
-            if fh is None:
-                fh = open(path, "rb")  # noqa: SIM115 — stays open between rounds
-                info = os.fstat(fh.fileno())
-                if info.st_ino != inode or info.st_size < at:  # another file, or cut
-                    inode, rest = info.st_ino, b""
-                    at = info.st_size if first else 0
-                fh.seek(at)
-            first = False
-            data = fh.read(1 << 20)
-            if data:
-                at = fh.tell()
-                *lines, rest = (rest + data).split(b"\n")
-                for line in lines:
-                    collector.line(app, line.decode("utf-8", "replace").rstrip("\r"))
-                continue
-            if os.name == "nt":  # there, nobody can rename or delete a file that we keep open
-                fh.close()
-                fh = None
-            else:
-                now = os.stat(path)
-                if now.st_ino != inode or now.st_size < at:
-                    fh.close()
-                    fh = None
-                    continue
-        except OSError as exc:
-            if fh is not None:
-                fh.close()
-            fh, first = None, False
-            if isinstance(exc, FileNotFoundError):
-                inode = -1  # the next file of this name is a new one
-        stop.wait(0.5)
-    if fh is not None:
-        fh.close()
+    return tell, unusual
 
 
 _sent_until = 0.0
@@ -286,6 +373,8 @@ def dashboard() -> dict[str, Any]:
         _panel(9, "Steps of the work (95%)", "timeseries", 12, 20, 12, 8, [(f"topk(5, histogram_quantile(0.95, sum by (le, operation) (rate(operation_seconds_bucket{j}[$__rate_interval]))))", "{{operation}}")], "s"),
         _panel(10, "Log lines", "timeseries", 0, 28, 12, 8, [(f"sum by (level) (rate(log_lines_total{j}[$__rate_interval]))", "{{level}}")], "ops"),
         _panel(11, "Errors over time", "timeseries", 12, 28, 12, 8, [(f"sum by (error) (rate(loglens_errors_total{j}[$__rate_interval]))", "{{error}}")], "ops"),
+        _log_panel(12, "Errors in the logs", 36, '{app=~"$job", level=~"error|fatal"}'),
+        _log_panel(13, "All logs", 48, '{app=~"$job"}'),
     ]  # fmt: skip
     return {
         "uid": "loglens-overview", "title": "LogLens", "tags": ["loglens"], "schemaVersion": 39,
@@ -298,9 +387,23 @@ def dashboard() -> dict[str, Any]:
     }  # fmt: skip
 
 
-def _source(url: str) -> dict[str, Any]:
-    return {"name": "LogLens", "uid": "loglens", "type": "prometheus", "access": "proxy", "url": url,
-            "jsonData": {"httpMethod": "POST", "prometheusType": "Prometheus", "timeInterval": "15s"}}  # fmt: skip
+def _sources(url: str) -> list[dict[str, Any]]:
+    return [
+        {"name": "LogLens", "uid": "loglens", "type": "prometheus", "access": "proxy", "url": url,
+         "jsonData": {"httpMethod": "POST", "prometheusType": "Prometheus", "timeInterval": "15s"}},
+        {"name": "LogLens logs", "uid": "loglens-logs", "type": "loki", "access": "proxy", "url": url,
+         "jsonData": {"maxLines": 1000}},
+    ]  # fmt: skip
+
+
+def _log_panel(n: int, title: str, y: int, query: str) -> dict[str, Any]:
+    source = {"type": "loki", "uid": "loglens-logs"}
+    return {
+        "id": n, "title": title, "type": "logs", "datasource": source,
+        "gridPos": {"x": 0, "y": y, "w": 24, "h": 12},
+        "options": {"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending", "dedupStrategy": "none"},
+        "targets": [{"refId": "A", "expr": query, "datasource": source}],
+    }  # fmt: skip
 
 
 COMPOSE = """\
@@ -308,13 +411,16 @@ COMPOSE = """\
 services:
   loglens:
     image: loglensai/loglens:latest
-    command: ["serve", "--host", "0.0.0.0"]
+    command: ["serve", "--host", "0.0.0.0", "--docker"]
     environment:
       LOGLENS_TOKEN: ${LOGLENS_TOKEN:?set a token of 16 characters or more}
       LOGLENS_KEY: ${LOGLENS_KEY:?set a key, for example from: openssl rand -base64 32}
       LOGLENS_STATE_DIR: /data/state
+      DOCKER_HOST: tcp://docker-api:2375
     ports: ["9464:9464"]
     volumes: ["loglens:/data"]
+    networks: ["default", "docker-api"]
+    depends_on: ["docker-api"]
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
@@ -322,6 +428,14 @@ services:
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:9464/healthz', timeout=3)"]
       interval: 15s
+    restart: unless-stopped
+  docker-api:   # Docker's own socket is as good as root. This lets LogLens read, and nothing else.
+    image: tecnativa/docker-socket-proxy:latest
+    environment: {CONTAINERS: 1, POST: 0}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: ["docker-api"]
+    read_only: true
+    tmpfs: ["/run", "/tmp"]
     restart: unless-stopped
   grafana:
     image: grafana/grafana-oss:latest
@@ -334,6 +448,9 @@ services:
       - grafana:/var/lib/grafana
     depends_on: ["loglens"]
     restart: unless-stopped
+networks:
+  docker-api:
+    internal: true
 volumes:
   loglens:
   grafana:
@@ -353,13 +470,14 @@ def grafana(
     force: bool = typer.Option(False, "--force", help="Replace files that are there."),
 ) -> None:
     """Set up Grafana with LogLens as its data source and a ready dashboard."""
-    source = _source(url)
+    sources = _sources(url)
     if push:
-        _push(push.rstrip("/"), source)
+        _push(push.rstrip("/"), sources)
         return
     if os.environ.get("LOGLENS_TOKEN") or url.startswith("http://loglens"):
-        source["jsonData"]["httpHeaderName1"] = "Authorization"
-        source["secureJsonData"] = {"httpHeaderValue1": "Bearer ${LOGLENS_TOKEN}"}
+        for source in sources:
+            source["jsonData"]["httpHeaderName1"] = "Authorization"
+            source["secureJsonData"] = {"httpHeaderValue1": "Bearer ${LOGLENS_TOKEN}"}
     # JSON is YAML too, so there is no need for a YAML package.
     provider = {
         "name": "LogLens",
@@ -369,7 +487,7 @@ def grafana(
     texts = {
         "docker-compose.yml": COMPOSE,
         "provisioning/datasources/loglens.yml": json.dumps(
-            {"apiVersion": 1, "datasources": [source]}, indent=2
+            {"apiVersion": 1, "datasources": sources}, indent=2
         )
         + "\n",
         "provisioning/dashboards/loglens.yml": json.dumps(
@@ -391,15 +509,16 @@ def grafana(
     )  # fmt: skip
 
 
-def _push(address: str, source: dict[str, Any]) -> None:
+def _push(address: str, sources: list[dict[str, Any]]) -> None:
     from loglens import _net
 
     token = os.environ.get("GRAFANA_TOKEN", "")
     if not token:
         ui.stop("Set GRAFANA_TOKEN to a service account token with the role Admin.", 2)
     if os.environ.get("LOGLENS_TOKEN"):
-        source["jsonData"]["httpHeaderName1"] = "Authorization"
-        source["secureJsonData"] = {"httpHeaderValue1": f"Bearer {os.environ['LOGLENS_TOKEN']}"}
+        for source in sources:
+            source["jsonData"]["httpHeaderName1"] = "Authorization"
+            source["secureJsonData"] = {"httpHeaderValue1": f"Bearer {os.environ['LOGLENS_TOKEN']}"}
 
     def send(path: str, data: dict[str, Any]) -> None:
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
@@ -410,11 +529,12 @@ def _push(address: str, source: dict[str, Any]) -> None:
             answer.read()
 
     try:
-        try:
-            send("/api/datasources", source)
-        except urllib.error.HTTPError as exc:
-            if exc.code != 409:  # 409: it is there already
-                raise
+        for source in sources:
+            try:
+                send("/api/datasources", source)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 409:  # 409: it is there already
+                    raise
         send("/api/dashboards/db", {"dashboard": dashboard(), "overwrite": True})
     except (urllib.error.URLError, OSError) as exc:
         ui.stop(f"Grafana said: {exc}")

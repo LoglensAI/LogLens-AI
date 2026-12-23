@@ -29,6 +29,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from loglens.domain.errors import LogLensError
 from loglens.domain.redact import redact
 from loglens.infrastructure import seal
 
@@ -82,7 +83,7 @@ _NOISE_ENV = re.compile(
 _DOTENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.*?)\s*$")
 
 
-class StateError(Exception):
+class StateError(LogLensError):
     """The project's state could not be read or rebuilt."""
 
 
@@ -394,7 +395,9 @@ class Project:
                 continue
             path.write_bytes(self.blob(change.new))
             if os.name == "posix":
-                os.chmod(path, 0o755 if mode == b"100755" else 0o644)
+                rights = stat.S_IMODE(path.stat().st_mode)
+                may_run = rights | (rights & 0o444) >> 2  # for everyone who may read it
+                os.chmod(path, may_run if mode == b"100755" else rights & ~0o111)
         return done
 
     def past_trees(self, steps: Iterable[int]) -> list[tuple[str, str]]:

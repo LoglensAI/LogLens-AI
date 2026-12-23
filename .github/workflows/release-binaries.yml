@@ -27,7 +27,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   # As variables, never pasted into a script: an input can't become a command.
@@ -39,6 +39,8 @@ env:
 jobs:
   # --------------------------------------------------------------------------- #
   build:
+    permissions:
+      contents: write # the files of the release
     name: build (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -97,8 +99,12 @@ jobs:
       - name: Install build deps
         shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install . pyinstaller
+          if [ -f ci/requirements/release.txt ]; then
+            pip install --require-hashes -r ci/requirements/release.txt
+            pip install --no-deps --no-build-isolation .
+          else # a tag from before 1.0
+            pip install . pyinstaller
+          fi
           pip install sentence-transformers torch --extra-index-url https://download.pytorch.org/whl/cpu
 
       - name: Pre-download neural model (for offline --deep)
@@ -305,6 +311,8 @@ jobs:
 
   # --------------------------------------------------------------------------- #
   update-taps:
+    permissions:
+      contents: write # the files of the release
     name: update Homebrew tap + Scoop bucket
     needs: build
     if: github.event_name == 'release' || inputs.publish
@@ -391,6 +399,8 @@ jobs:
           fi
   # --------------------------------------------------------------------------- #
   attach-installers:
+    permissions:
+      contents: write # the files of the release
     name: attach install scripts to release
     if: github.event_name == 'release' || inputs.publish
     runs-on: ubuntu-22.04

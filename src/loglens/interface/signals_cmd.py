@@ -12,6 +12,7 @@ import typer
 from rich.markup import escape
 
 from loglens.interface import ui
+from loglens.interface.report import essence
 
 T = TypeVar("T")
 
@@ -150,7 +151,7 @@ def _log_moments(path: str, shift: int) -> list:
             continue
         key = template_key(a.message)
         if key not in first or when - shift < first[key].time:
-            text = f"{a.level} {a.message.splitlines()[0]}"
+            text = f"{a.level} {essence(a.message.splitlines()[0])}"
             first[key] = Moment(
                 when - shift, "log", a.service or os.path.basename(path), text, a.level
             )

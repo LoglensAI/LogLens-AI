@@ -5,53 +5,67 @@ build-backend = "hatchling.build"
 [project]
 name = "loglensai"
 dynamic = ["version"]
-description = "Finds the line that caused an error, the change that broke it, and the unusual lines in your logs. Local, no account."
+description = "Local AI log analyzer: finds what is wrong in your logs, explains it in plain words, and watches apps and containers. Runs on your machine, no cloud."
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = "LicenseRef-PolyForm-Shield-1.0.0"
+license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
 authors = [
     { name = "Paras Rajput", email = "pr8101999@gmail.com" },
 ]
 keywords = [
-  "logging",
+  "log-analyzer",
   "log-analysis",
+  "log-analytics",
+  "log-monitoring",
+  "logging",
+  "logs",
   "anomaly-detection",
-  "structured-logging",
-  "observability",
-  "incident-response",
-  "devops",
-  "site-reliability-engineering",
-  "machine-learning",
-  "nlp",
-  "ai",
-  "llm",
-  "rca",
   "root-cause-analysis",
-  "log-analytics"
+  "observability",
+  "monitoring",
+  "alerting",
+  "opentelemetry",
+  "docker-logs",
+  "kubernetes",
+  "grafana",
+  "loki",
+  "devops",
+  "sre",
+  "machine-learning",
+  "ai",
+  "local-first",
+  "self-hosted",
+  "debugging"
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Framework :: FastAPI",
+    "Framework :: Flask",
+    "Framework :: Django",
     "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
     "Intended Audience :: System Administrators",
-    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: System :: Logging",
     "Topic :: System :: Monitoring",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Debuggers",
+    "Typing :: Typed",
 ]
 dependencies = [
     "typer>=0.12.0",
     "rich>=13.0.0",
-    "aiofiles>=25.1.0",
-    "aiohttp>=3.9.0",
-    "scikit-learn>=1.7.2,<2.0",
     "numpy>=1.26.0",
-    "joblib>=1.3",
-    "psutil>=5.9",
-    "platformdirs>=4.12.4",
+    "platformdirs>=4.0.0",
     "cryptography>=42",
     "tomli>=2.0; python_version < '3.11'",
 ]
@@ -78,11 +92,11 @@ loglens = "loglens.interface.cli:main"
 path = "src/loglens/_version.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/loglens", "/tests", "/scripts", "/docs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+include = ["/src/loglens", "/tests", "/scripts", "/docs", "/README.md", "/CHANGELOG.md", "/LICENSE", "/NOTICE", "/LICENSES"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/loglens"]
-artifacts = ["src/loglens/assets/*.npz", "src/loglens/assets/*.log", "src/loglens/assets/*.js"]
+artifacts = ["src/loglens/assets/*.log", "src/loglens/assets/*.js"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -157,4 +171,6 @@ exclude_lines = [
 "Homepage" = "https://loglensai.com"
 "Bug Tracker" = "https://github.com/LoglensAI/LogLens-AI/issues"
 "Source Code" = "https://github.com/LoglensAI/LogLens-AI"
-"Documentation" = "https://github.com/LoglensAI/LogLens-AI/blob/main/docs/DOCUMENTATION.md"
+"Documentation" = "https://github.com/LoglensAI/LogLens-AI/blob/main/docs/README.md"
+"Docker Hub" = "https://hub.docker.com/r/loglensai/loglens"
+"Changelog" = "https://github.com/LoglensAI/LogLens-AI/blob/main/CHANGELOG.md"

@@ -86,7 +86,7 @@ def test_json_parse():
             "- 1117838570 2005.06.03 R02-M1-N0-C:J12-U11 2005-06-03-15.42.50.363779 R02-M1-N0-C:J12-U11 RAS KERNEL INFO instruction cache parity error",
             "HPC",
             "INFO",
-            "R02-M1-N0-C:J12-U11",
+            "kernel",
         ),
         (
             "20171223-22:15:29:606|Step_LSC|30002312|onStandStepChanged 3579",
@@ -238,3 +238,36 @@ def test_java_exception_header_stays_with_its_error():
     es = list(StreamParser().parse_all(lines))
     assert len(es) == 2
     assert es[0].level == "ERROR" and "NullPointerException" in es[0].message
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("closing socket due to TLS CLOSE_NOTIFY alert", "INFO"),
+        ("cannot read user info of 7: error 5", "ERROR"),
+        ("ALERT disk is full", "ALERT"),
+        ("alert: disk is full", "ALERT"),
+        ("12:00:01 [info] an error page was shown", "INFO"),
+        ("level=info msg=error", "INFO"),
+        ("2 debug sessions, 1 failed", "ERROR"),
+    ],
+)
+def test_a_word_in_a_sentence_is_not_the_level(text, expected):
+    assert infer_level(text) == expected
+
+
+def test_program_names_with_spaces_and_the_machine():
+    entry = parse_line("Jul  4 23:22:09 mac Microsoft Word[14463]: Cocoa error: a", "SYSLOG")
+    assert (entry.service, entry.message) == ("Microsoft Word[14463]", "Cocoa error: a")
+    assert entry.metadata["host"] == "mac"
+    entry = parse_line("Jul  4 23:22:09 host sshd: Failed for a b[1]: c", "SYSLOG")
+    assert (entry.service, entry.message) == ("sshd", "Failed for a b[1]: c")
+
+
+def test_lines_of_clusters():
+    line = "- 1131566461 2005.11.09 dn228 Nov 9 12:01:01 dn228/dn228 crond(pam_unix)[2915]: session closed"
+    entry = parse_line(line, detect_format(line))
+    assert (entry.service, entry.message) == ("crond(pam_unix)", "session closed")
+    assert (entry.timestamp, entry.metadata["host"]) == ("2005-11-09T12:01:01", "dn228")
+    entry = parse_line(line[2:], detect_format(line[2:]))  # labels cut off
+    assert (entry.service, entry.metadata["alert_label"]) == ("crond(pam_unix)", "-")

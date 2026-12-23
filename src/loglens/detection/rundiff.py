@@ -27,12 +27,19 @@ _FAILURE = re.compile(
     re.IGNORECASE,
 )
 # Said by almost any failing run, so they do not identify one.
+_SAYS_NOTHING = frozenset(
+    "fail failed passed ok error errors warning warnings skipped test tests suite suites total in s ms".split()
+)
 _GENERIC = re.compile(
-    r"^(?:\W*(?:<n>|fail|failed|passed|ok|errors?|warnings?|skipped|tests?|suites?|total|in|s|ms)\W*)+$|"
     r"^\W*(?:error: )?(?:command|recipe|process|script|build|test run)\b.*\b(?:failed|exited|code)\b|"
     r"^npm err! (?:code|errno|a complete log)|^\W*interrupted: <n> error|^exit status|"
     r"^\W*error: could not compile|^\W*traceback"
 )
+
+
+def _generic(line: str) -> bool:
+    words = re.findall(r"\w+", line.replace("<n>", " "))
+    return all(w in _SAYS_NOTHING for w in words) or _GENERIC.search(line) is not None
 
 
 def strip_ansi(line: str) -> str:
@@ -100,7 +107,7 @@ def failure_lines(lines: Iterable[str], known: Collection[str] = ()) -> list[str
         if not (starts_block or _FAILURE.search(text) or _NAMED_ERROR.search(text)):
             continue
         norm = normalise(line)
-        if _GENERIC.search(norm) or len(re.findall(r"[a-z]", norm)) < 4 or norm in seen:
+        if _generic(norm) or len(re.findall(r"[a-z]", norm)) < 4 or norm in seen:
             continue
         # Source lines quoted by a traceback, such as "raise ValueError(...)".
         if not marked and re.match(

@@ -14,8 +14,11 @@ from typer.testing import CliRunner
 
 import loglens as loglens_package
 from loglens import _net, _policy, _vault
-from loglens.application import autotrain, baseline_store, results_store, stored_data
+from loglens.application import baseline_store, models, results_store, stored_data
+from loglens.detection.log_model import LogModel
+from loglens.domain.models import LogEntry
 from loglens.domain.redact import redact
+from loglens.infrastructure import log_store
 from loglens.interface.cli import app
 
 SECRET = b"customer 4711 could not pay"
@@ -131,9 +134,17 @@ def test_old_files_are_read_once_and_then_encrypted():
 
 
 def test_a_new_key_keeps_the_data_and_forgets_the_old_key():
-    X, y = np.random.default_rng(0).random((80, 4)), np.arange(80) % 2
-    model, ok = autotrain.record_and_maybe_fit("k", X, y)
-    assert ok
+    lines = [
+        f"{'ERROR disk is full on' if i % 4 == 0 else 'INFO wrote'} part {i}" for i in range(80)
+    ]
+    entries = [LogEntry("", x.split()[0], "db", x, x) for x in lines]
+    trained = LogModel.train(entries, np.arange(80) % 4 == 0)
+    models.Registry().add("k", trained)
+    model = models.Registry().path("k")
+    logs = log_store.LogStore()
+    logs.append("shop", [b"one line", b"another"], 1.0)
+    logs.append("web", [b"%d" % i for i in range(log_store.BLOCK_LINES)], 1.0)
+    assert logs.seal() == 1
     results = results_store.save_results(results_store.default_results_path("a.log"), {"n": 1})
     before = Path(model).read_bytes()
     result = loglens("vault", "rotate")
@@ -141,6 +152,10 @@ def test_a_new_key_keeps_the_data_and_forgets_the_old_key():
     assert len(_vault._keys()) == 1
     assert results_store.load_results(results)["n"] == 1
     assert loglens("vault", "status").exit_code == 0
+    assert models.Registry().load("k").info.problems == 20
+    logs = log_store.LogStore()
+    assert len(logs.search("line", "shop")) == 1
+    assert len(logs.search("65535", "web")) == 1
     with pytest.raises(_vault.VaultError):
         _vault.decrypt(before, "model")
 
@@ -160,7 +175,7 @@ def test_every_kind_of_file_is_rotated_and_deleted(tmp_path, monkeypatch):
     monkeypatch.setenv("LOGLENS_STATE_DIR", str(tmp_path / "s"))
     monkeypatch.setenv("LOGLENS_RESULTS_DIR", str(tmp_path / "r"))
     places = {
-        "baseline x": "s/x.json", "model": "s/models/a.npz", "training rows": "s/models/a.buffer.npz",
+        "baseline x": "s/x.json", "model": "s/trained/shop/v0001.model", "training rows": "s/models/a.buffer.npz",
         "results": "r/a.loglens.json", "event": "s/events/shop/a.event",
         "review index": "s/review/a.index", "synonyms": "s/cache/synonyms.json",
     }  # fmt: skip
@@ -171,7 +186,7 @@ def test_every_kind_of_file_is_rotated_and_deleted(tmp_path, monkeypatch):
         for p in source.rglob("*.py")
         for name in re.findall(r'_vault\.save\([^\n]*, "([^"]+)"\)', p.read_text(encoding="utf-8"))
     }
-    assert used == places.keys() - {"baseline x"}
+    assert used == places.keys() - {"baseline x", "training rows"}  # rows: of 0.13 and earlier
 
     monkeypatch.setenv("LOGLENS_KEY", "first key, long enough")
     for name, place in places.items():

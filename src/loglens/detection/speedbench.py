@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 from types import ModuleType
 
-from loglens.detection.parser import detect_format, parse_line
+from loglens.detection.parser import parse_line, sniff_format
 from loglens.detection.run import RunConfig, run
 from loglens.detection.turbo import scan_file
 
@@ -40,8 +40,8 @@ def bench_file(path: str, modes: list[str], workers: int = 4) -> list[BenchResul
 
     with open(path, encoding="utf-8", errors="replace") as fh:
         lines = [ln.rstrip("\n") for ln in fh if ln.strip()]
-    fmt = detect_format(lines[0]) if lines else "generic"
-    entries = [e for e in (parse_line(ln, fmt) for ln in lines) if e is not None]
+    fmt, _sure, layout = sniff_format(lines[:500])
+    entries = [e for e in (parse_line(ln, fmt, layout) for ln in lines) if e is not None]
 
     for mode in modes:
         t0 = time.perf_counter()

@@ -188,7 +188,8 @@ class AsyncCommandReader:
             await self._terminate(proc)
             self.returncode = proc.returncode
 
-        if self.returncode not in (0, None) and not produced_any:
+        # 126 and 127: the shell could not start it, and only said so.
+        if self.returncode in (126, 127) or (self.returncode not in (0, None) and not produced_any):
             raise CommandError(self.display, self.returncode, "\n".join(self._stderr_tail[-5:]))
 
     @staticmethod

@@ -1,4 +1,6 @@
-# flow, fleet, autopilot, cluster and timeline
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Automation: flow, fleet, autopilot, cluster, timeline
 
 ## `loglens flow job.toml`
 

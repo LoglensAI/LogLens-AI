@@ -4,7 +4,6 @@ import json
 import os
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, cast
 
 from loglens.application.api import analyze_entries
 from loglens.detection.parser import parse_line, sniff_format
@@ -74,12 +73,18 @@ def _prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
 def _pr_auc(scores: list[float], labels: list[int]) -> float | None:
     if len(set(labels)) < 2:
         return None
-    try:
-        from sklearn.metrics import average_precision_score
-
-        return round(float(average_precision_score(labels, scores)), 4)
-    except Exception:
-        return None
+    order = sorted(zip(scores, labels, strict=True), key=lambda t: -t[0])
+    area, hits, positives = 0.0, 0, sum(labels)
+    at = 0
+    while at < len(order):  # lines with the same score count as one step
+        end = at
+        while end < len(order) and order[end][0] == order[at][0]:
+            end += 1
+        new = sum(label for _s, label in order[at:end])
+        hits += new
+        area += new / positives * hits / end
+        at = end
+    return round(area, 4)
 
 
 def _set_prf(pred: set, truth: set) -> tuple[float, float, float]:
@@ -111,24 +116,17 @@ def _template_prf(
     return _set_prf(pred, truth)
 
 
-def _supervised_prf(entries, labeled: set[int], seed: int) -> tuple[float, float, float] | None:
+def _supervised_prf(entries, labeled: set[int]) -> tuple[float, float, float] | None:
     n = len(entries)
     y = [1 if (i + 1) in labeled else 0 for i in range(n)]
     pos = sum(y)
-    if pos < 5 or (n - pos) < 5:  # 5-fold CV needs ≥5 of each class
+    if pos < 5 or (n - pos) < 5:
         return None
     try:
-        from loglens.detection.benchmark import cross_validate_supervised
+        from loglens.detection.benchmark import train_supervised
 
-        cv = cast(
-            "dict[str, Any]",
-            cross_validate_supervised(entries, y, n_splits=5, model="rf", random_state=seed),
-        )
-        return (
-            round(float(cv["precision"]["mean"]), 4),
-            round(float(cv["recall"]["mean"]), 4),
-            round(float(cv["f1"]["mean"]), 4),
-        )
+        _model, m = train_supervised(entries, y)
+        return round(m.precision, 4), round(m.recall, 4), round(m.f1, 4)
     except Exception:
         return None
 
@@ -192,7 +190,7 @@ def bench_file(
     wp, wr, wf = _window_prf(n, flagged_lines, labeled, window)
     tmpl_of = [template_key(e.message or "") for e in entries]
     tp_p, tp_r, tp_f = _template_prf(tmpl_of, flagged_lines, labeled)
-    sup = _supervised_prf(entries, labeled, seed) if supervised else None
+    sup = _supervised_prf(entries, labeled) if supervised else None
 
     families = len(result.detection.groups)
     compression = (len(flagged_lines) / families) if families else 0.0

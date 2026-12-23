@@ -1,4 +1,6 @@
-# run, blame and undo
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Find what broke it: run, blame, undo
 
 It worked yesterday. Today it fails, and since then you (or an AI assistant) edited forty files, a package was
 upgraded and somebody touched a setting. Which one was it?

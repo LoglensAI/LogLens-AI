@@ -1,11 +1,11 @@
 class Loglens < Formula
-  desc "Local, privacy-first log anomaly detection (with neural mode built in)"
+  desc "Local AI log analyzer that explains what is wrong in plain words"
   homepage "https://github.com/LoglensAI/LogLens-AI"
   version "0.13.0"
-  license "MIT"
+  license :cannot_represent # PolyForm Shield 1.0.0
 
   on_macos do
-    # Apple Silicon only. Intel-Mac users: `pipx install loglensai` (PyPI).
+    # Apple Silicon only. Macs with Intel: `pipx install loglensai`.
     on_arm do
       url "https://github.com/LoglensAI/LogLens-AI/releases/download/v0.13.0/loglens-macos-arm64.tar.gz"
       sha256 "REPLACED_BY_CI_ARM64"
@@ -13,25 +13,16 @@ class Loglens < Formula
   end
 
   on_linux do
-    url "https://github.com/LoglensAI/LogLens-AI/releases/download/v0.13.0/loglens-linux-x86_64.tar.gz"
-    sha256 "REPLACED_BY_CI_LINUX"
+    on_intel do
+      url "https://github.com/LoglensAI/LogLens-AI/releases/download/v0.13.0/loglens-linux-x86_64.tar.gz"
+      sha256 "REPLACED_BY_CI_LINUX"
+    end
   end
 
   def install
-    # The tarball contains the onedir directory `loglens/`.
+    # Homebrew has already gone into the only folder of the archive, `loglens/`.
     libexec.install Dir["*"]
-    (bin/"loglens").write <<~SH
-      #!/bin/sh
-      exec "#{libexec}/loglens/loglens" "$@"
-    SH
-    chmod 0755, bin/"loglens"
-  end
-
-  service do
-    run [opt_bin/"loglens", "daemon", "start", "--foreground", "--idle-timeout", "0"]
-    keep_alive true
-    log_path var/"log/loglens.log"
-    error_log_path var/"log/loglens.log"
+    bin.write_exec_script libexec/"loglens"
   end
 
   test do

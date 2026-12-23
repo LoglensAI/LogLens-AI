@@ -5,7 +5,6 @@ import sys
 import threading
 
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
 
 from loglens.detection.embeddings import (
     N_LOG_FEATURES,
@@ -13,6 +12,7 @@ from loglens.detection.embeddings import (
     extract_features,
 )
 from loglens.detection.synonyms import STOPWORDS, SynonymLearner, normalize_message
+from loglens.detection.textvec import TfIdf
 from loglens.domain.models import LogEntry
 
 _model = None
@@ -108,15 +108,9 @@ class DeepEmbeddingEngine:
         semantic = _row_normalize(semantic)
 
         if self.tfidf_dims > 0:
-            vec = TfidfVectorizer(
-                max_features=self.tfidf_dims,
-                sublinear_tf=True,
-                min_df=2 if len(messages) >= 10 else 1,
-                token_pattern=r"(?u)\b[a-zA-Z0-9_]{2,}\b",
-                stop_words=sorted(STOPWORDS),
-            )
+            vec = TfIdf(self.tfidf_dims, min_df=2, stop_words=STOPWORDS, pairs=False)
             try:
-                tfidf = vec.fit_transform(messages).toarray().astype(np.float32)
+                tfidf = vec.fit(messages).transform(messages)
             except ValueError:  # empty vocabulary: no word tokens in any message
                 tfidf = np.zeros((len(messages), 0), dtype=np.float32)
             if tfidf.shape[1] < self.tfidf_dims:

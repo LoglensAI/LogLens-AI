@@ -3,10 +3,11 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from functools import lru_cache
 
 import numpy as np
 
-from loglens.detection.templates import template_key
+from loglens.detection.templates import shape, template_key
 from loglens.domain.models import LogEntry
 
 _STRUCTURAL = [
@@ -20,40 +21,50 @@ _STRUCTURAL = [
 ]
 _LONG_HEX_HINT = re.compile(r"[0-9a-fA-F]{12}")
 _LETTERS_FIRST = re.compile(r"[A-Za-z_/\-]")
+_TOKEN = re.compile(r"\S+")
+_AROUND = ",;:()[]{}<>=\"'"
 _NUM_TOKEN = re.compile(r"^([0-9][0-9,]*(?:\.\d+)?)([A-Za-z%]{0,4})$")
 
 
-def numeric_slots(message: str) -> list[float]:
-    t = message.strip()
+def _blank(m: re.Match[str]) -> str:
+    return " " * len(m[0])
+
+
+@lru_cache(maxsize=65_536)
+def _number_places(t: str) -> tuple[tuple[int, int], ...]:
+    """Where the numbers are in every message of this shape."""
     uuid, hexa, longhex, ip, iso, double, single = _STRUCTURAL
     # Each pattern only runs when its necessary characters are there: same result, and
     # most lines need none or one of them.
     if t.count("-") >= 4:
-        t = uuid.sub(" ", t)
+        t = uuid.sub(_blank, t)
     if "0x" in t or "0X" in t:
-        t = hexa.sub(" ", t)
+        t = hexa.sub(_blank, t)
     if len(t) >= 12 and _LONG_HEX_HINT.search(t):
-        t = longhex.sub(" ", t)
+        t = longhex.sub(_blank, t)
     if t.count(".") >= 3:
-        t = ip.sub(" ", t)
+        t = ip.sub(_blank, t)
     if ":" in t and t.count("-") >= 2:
-        t = iso.sub(" ", t)
+        t = iso.sub(_blank, t)
     if '"' in t:
-        t = double.sub(" ", t)
+        t = double.sub(_blank, t)
     if "'" in t:
-        t = single.sub(" ", t)
-    vals: list[float] = []
-    for tok in t.split():
+        t = single.sub(_blank, t)
+    places = []
+    for found in _TOKEN.finditer(t):
+        tok = found[0]
         if _LETTERS_FIRST.match(tok):  # a word can't be a number
             continue
-        tok = tok.strip(",;:()[]{}<>=\"'")
-        m = _NUM_TOKEN.match(tok)
+        bare = tok.lstrip(_AROUND)
+        at = found.start() + len(tok) - len(bare)
+        m = _NUM_TOKEN.match(bare.rstrip(_AROUND))
         if m:
-            try:
-                vals.append(float(m.group(1).replace(",", "")))
-            except ValueError:
-                continue
-    return vals
+            places.append((at, at + len(m[1])))
+    return tuple(places)
+
+
+def numeric_slots(message: str) -> list[float]:
+    return [float(message[a:b].replace(",", "")) for a, b in _number_places(shape(message))]
 
 
 def _fmt(x: float) -> str:

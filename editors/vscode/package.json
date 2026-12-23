@@ -4,7 +4,7 @@
   "description": "See real errors of your programs in your code, with the line they come from. Find the change that broke it, undo it, and check changes before you push.",
   "version": "1.0.0",
   "publisher": "LoglensAI",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "icon": "icon.png",
   "homepage": "https://loglensai.com",
   "repository": {
@@ -225,7 +225,7 @@
     "package": "vsce package --no-dependencies"
   },
   "dependencies": {
-    "vscode-languageclient": "^12.0.0"
+    "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
     "@vscode/vsce": "^3.0.0",

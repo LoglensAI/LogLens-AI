@@ -20,7 +20,34 @@ _ENV = {
 }
 
 
+# The first screen of a new user: what is needed most, at the top. Hidden commands work as before.
+PANELS = {
+    "Look into logs": ("analyze", "explain", "watch", "logs", "ask", "analyze-multi", "cluster", "timeline", "explore", "demo"),
+    "Watch all the time": ("agent", "serve", "grafana", "setup", "setup-js", "ship", "why", "guard"),
+    "While you write code": ("run", "blame", "undo", "fixes", "debug", "errors", "dev", "prove", "rewind", "review", "logcheck", "lsp", "mcp"),
+    "Teach it your logs": ("train", "models"),
+    "For a team": ("check", "same", "flow", "autopilot", "fleet"),
+    "Safety": ("seal", "audit", "vault"),
+    "Your computer": ("verdict", "wrapped"),
+    "LogLens itself": ("version", "config", "daemon", "feedback"),
+}  # fmt: skip
+_HIDDEN = {"help", "bench", "benchmark", "bench-suite", "bench-fetch", "bench-routineness"}
+
+
+def arrange(app: typer.Typer) -> None:
+    panel = {name: title for title, names in PANELS.items() for name in names}
+    for c in app.registered_commands:
+        name = c.name or (c.callback.__name__.replace("_", "-") if c.callback else "")
+        c.rich_help_panel, c.hidden = panel.get(name, "More"), name in _HIDDEN
+    for g in app.registered_groups:
+        g.rich_help_panel = panel.get(str(g.name), "More")
+
+
 class SettingsGroup(TyperGroup):
+    def list_commands(self, ctx: Any) -> list[str]:
+        order = [name for names in PANELS.values() for name in names]
+        return sorted(self.commands, key=lambda n: order.index(n) if n in order else len(order))
+
     def make_context(
         self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
     ) -> Any:

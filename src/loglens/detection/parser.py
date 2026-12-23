@@ -7,6 +7,7 @@ from collections.abc import Iterable, Iterator
 from functools import lru_cache
 
 from loglens.detection.cloud import map_cloud_json
+from loglens.detection.templates import shape
 from loglens.domain.models import LogEntry
 
 logger = logging.getLogger("loglens.parser")
@@ -46,7 +47,7 @@ PATTERNS: dict[str, re.Pattern[str]] = {
         r"(?P<level>[A-Z]+)\s+(?P<service>\S+?):\s+(?P<message>.+)"
     ),
     "HPC": re.compile(
-        r"^(?P<label>-|[A-Z0-9_]+)\s+(?P<epoch>\d{9,10})\s+"
+        r"^(?:(?P<label>-|[A-Z0-9_]+)\s+)?(?P<epoch>\d{9,10})\s+"
         r"(?P<date>\d{4}\.\d\d\.\d\d)\s+(?P<node>\S+)\s+(?P<message>.+)"
     ),
     "HEALTHAPP": re.compile(
@@ -58,7 +59,9 @@ PATTERNS: dict[str, re.Pattern[str]] = {
         r"(?P<service>\S+?\.exe(?:\s+\*\d+)?)\s+-\s+(?P<message>.+)"
     ),
     "SYSLOG": re.compile(
-        r"(?P<time>\w+\s+\d+\s+[\d:]+) (?P<host>\S+) (?P<service>\S+?):? (?P<message>.+)"
+        r"(?P<time>\w+\s+\d+\s+[\d:]+) (?P<host>\S+) "
+        # "Microsoft Word[14463]:" has a space in its name.
+        r"(?P<service>[^\s:\[\]]+(?: [^\s:\[\]]+){1,3}\[\d+\](?=:)|\S+?):? (?P<message>.+)"
     ),
     "KUBE": re.compile(
         r"^(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+"
@@ -153,9 +156,26 @@ _CRASH_RE = re.compile(
 
 
 def infer_level(text: str) -> str:
-    m = _PLAINTEXT_LEVEL_RE.search(text)
-    if m:
-        return _PLAINTEXT_LEVEL_MAP.get(m.group(1).lower(), "INFO")
+    return _level_by_words(shape(text))
+
+
+_PROSE = {"alert", "info", "notice", "debug", "trace"}
+
+
+@lru_cache(maxsize=65_536)
+def _level_by_words(text: str) -> str:
+    found = None
+    for m in _PLAINTEXT_LEVEL_RE.finditer(text):
+        word = m.group(1)
+        # "closed after an alert", "cannot get user info: error": a word, not the level.
+        if word.lower() in _PROSE and not word.isupper() and text[: m.start()].strip(" \t[(<\"'"):
+            before = text[m.start() - 1]
+            if before.isspace() and text[m.end() : m.end() + 1] not in (":", "]", ">", ")"):
+                continue
+        found = _PLAINTEXT_LEVEL_MAP.get(word.lower(), "INFO")
+        break
+    if found:
+        return found
     if _CRASH_RE.search(text):
         return "CRITICAL"
     return "INFO"
@@ -285,6 +305,36 @@ def _parse_kube(line: str) -> LogEntry | None:
     )
 
 
+# What follows date and node in the logs of Blue Gene/L, and in those of other clusters.
+_HPC_RAS = re.compile(
+    r"(\d{4}-\d\d-\d\d)-(\d\d)\.(\d\d)\.(\d\d(?:\.\d+)?)\s+\S+\s+(?:(?:RAS|NULL)\s+)?"
+    r"([A-Z_]+)\s+(FATAL|FAILURE|SEVERE|ERROR|WARNING|INFO)\s+(.+)"
+)
+_HPC_SYSLOG = re.compile(
+    r"[A-Z][a-z]{2}\s+\d{1,2}\s+(\d\d:\d\d:\d\d)\s+\S+\s+(\S+?)(?:\[\d+\])?:\s+(.+)"
+)
+
+
+def _parse_hpc(m: re.Match[str], line: str) -> LogEntry:
+    """The part of the system is the service, not the node: a cluster has thousands of those,
+    and what happens on many of them at once is one problem."""
+    text, node = m["message"].strip(), m["node"]
+    date, level, service = m["date"].replace(".", "-"), None, node
+    if ras := _HPC_RAS.match(text):
+        date = f"{ras[1]}T{ras[2]}:{ras[3]}:{ras[4]}"
+        level, service, text = _norm_level(ras[6]), ras[5].lower(), ras[7]
+    elif sys := _HPC_SYSLOG.match(text):
+        date, service, text = f"{date}T{sys[1]}", sys[2], sys[3]
+    return LogEntry(
+        timestamp=date,
+        level=level or infer_level(text),
+        service=service,
+        message=text,
+        raw=line,
+        metadata={"host": node, "alert_label": m["label"] or "-"},
+    )
+
+
 def _parse_logfmt(line: str) -> LogEntry:
     pairs: dict[str, str] = {}
     for k, v in _LOGFMT_PAIR.findall(line):
@@ -369,6 +419,12 @@ def clip_line(line: str) -> str:
     return f"{line[:MAX_LINE_CHARS]} …[+{len(line) - MAX_LINE_CHARS:,} chars]"
 
 
+# A line of no known form that begins with its time: seconds since 1970, or date and time.
+_FIRST_TIME = re.compile(
+    r"\W{0,2}(1\d{9}(?=\s)|\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?)"
+)
+
+
 def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | None:
     line = clip_line(line).strip()
     if not line:
@@ -450,6 +506,7 @@ def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | No
                     service=m.group("service").rstrip(":"),
                     message=msg,
                     raw=line,
+                    metadata={"host": m.group("host")},
                 )
         if fmt == "LOGLENS":
             m = PATTERNS["LOGLENS"].match(line)
@@ -497,15 +554,7 @@ def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | No
         if fmt == "HPC":
             m = PATTERNS["HPC"].match(line)
             if m:
-                msg = m.group("message").strip()
-                return LogEntry(
-                    timestamp=m.group("date"),
-                    level=infer_level(msg),
-                    service=m.group("node"),
-                    message=msg,
-                    raw=line,
-                    metadata={"alert_label": m.group("label")},
-                )
+                return _parse_hpc(m, line)
         if fmt == "HEALTHAPP":
             m = PATTERNS["HEALTHAPP"].match(line)
             if m:
@@ -536,6 +585,7 @@ def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | No
             entry = _parse_generic(line, layout)
             if entry is not None:
                 return entry
+        when = _FIRST_TIME.match(line)
         return LogEntry(
             timestamp="",
             level=infer_level(line),
@@ -543,6 +593,7 @@ def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | No
             message=line,
             raw=line,
             parsed=False,
+            metadata={"time": when[1]} if when else {},
         )
     except Exception as exc:
         # Never let one malformed line abort a whole file — degrade to an

@@ -80,3 +80,32 @@ It prints `OK` / `MISSING` per item and exits non-zero if anything is missing.
   to the next patch rather than trying to overwrite one.
 - **Abandon a release before `publish`:** delete the draft release and the tag
   (`git push origin :refs/tags/vX.Y.Z`) and revert the `chore(release)` commit.
+
+## Package managers
+
+After a release is out, one script publishes it to Homebrew, Scoop and winget, with your own GitHub login (`gh auth login`):
+
+```bash
+python scripts/publish_packages.py homebrew scoop winget 1.0.0 --dry-run    # look at the files in dist-packages/
+python scripts/publish_packages.py homebrew scoop winget 1.0.0
+```
+
+It makes the public repositories `LoglensAI/homebrew-tap` and `LoglensAI/scoop-bucket` if they are not there, writes the files with the checksums of
+the release, and opens a pull request at `microsoft/winget-pkgs`. Running it twice does no harm. Microsoft's people look at the first pull request
+for a few days, and their bot asks you once to accept an agreement.
+
+To let the release pipeline do Homebrew and Scoop by itself, add the secret `TAP_TOKEN`: a fine-grained token that may write the contents of these
+two repositories. winget needs the script for every version.
+
+**Check each one on a real computer before you name it in the documentation.** A command that fails costs more users than a missing one. Then add
+its row to `INSTALL.md` and `README.md`:
+
+| Platform | Row |
+|---|---|
+| macOS, Linux | `brew install loglensai/tap/loglens` |
+| Windows | `winget install LoglensAI.LogLens` |
+| Windows | `scoop bucket add loglens https://github.com/LoglensAI/scoop-bucket`, then `scoop install loglens` |
+
+APT works through Cloudsmith with the secret `CLOUDSMITH_API_KEY`; check it with
+`curl -1sLf 'https://dl.cloudsmith.io/public/loglensai/loglensai-363o/setup.deb.sh' | sudo -E bash && sudo apt install loglens`. DNF and YUM are not
+possible yet, because the pipeline builds no `.rpm`.

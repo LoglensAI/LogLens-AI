@@ -27,7 +27,9 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          pip install --require-hashes -r ci/requirements/dev.txt
+          pip install --no-deps --no-build-isolation -e .
 
       - name: Verify Windows command streaming and process cleanup
         run: pytest tests/test_sdk.py -k "windows_powershell_streams_and_stops or terminate_kills_process_tree" -q
@@ -40,6 +42,10 @@ jobs:
       - name: Verify the debugger, the vault, the metrics server and the review
         continue-on-error: true
         run: pytest tests/test_culprit.py tests/test_debug_cmd.py tests/test_sdk_live.py tests/test_vault_policy.py tests/test_collector.py tests/test_review.py tests/test_lsp.py tests/test_ship.py -q
+
+      - name: Verify the agent, the logs, the channels, training and the output
+        continue-on-error: true
+        run: pytest tests/test_logs.py tests/test_channels.py tests/test_models.py tests/test_report.py tests/test_info_findings.py -q
 
   install-ps1-lint:
     name: Lint install.ps1 (PSScriptAnalyzer)
@@ -95,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.11", "3.12"]
+        python: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -105,7 +111,9 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          pip install --require-hashes -r ci/requirements/dev.txt
+          pip install --no-deps --no-build-isolation -e .
 
       - name: Generate test fixture (so accuracy tests run, not skip)
         run: python tests/fixtures/generate_logs.py
@@ -141,7 +149,9 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          pip install --require-hashes -r ci/requirements/dev.txt
+          pip install --no-deps --no-build-isolation -e .
 
       - name: Fetch BGL sample
         run: bash scripts/fetch_benchmark.sh
@@ -149,9 +159,8 @@ jobs:
       - name: CLI smoke (help / version)
         run: python scripts/ci_accuracy_gate.py
 
-      # 0.530 since the parameter- and rate-detector fixes (was 0.426 after
-      # they regressed it from 0.501). The floor sits just below so a real
-      # drop fails the PR.
+      # 0.661 with version 1 (0.426 in 0.13.1). The floor sits just below so a real
+      # drop fails the pull request.
       - name: Unsupervised min-F1 gate (CLI)
         run: loglens benchmark benchmarks/BGL_2k.log --format bgl --min-f1 0.64
 
@@ -170,11 +179,12 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          pip install --require-hashes -r ci/requirements/dev.txt
+          pip install --no-deps --no-build-isolation -e .
 
       - name: "Version consistency (single source of truth)"
         run: |
-          pip install hatch
           python - <<'PY'
           import re, subprocess, sys, loglens
           src = subprocess.check_output(["hatch","version"], text=True).strip()
@@ -246,7 +256,9 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install -e .
+        run: |
+          pip install --require-hashes -r ci/requirements/dev.txt
+          pip install --no-deps --no-build-isolation -e .
 
       # Shows what it finds next to the lines; it does not block a merge.
       - name: Review

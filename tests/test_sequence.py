@@ -60,7 +60,7 @@ def test_truncated_session_flagged():
     scores, reasons, _note = sequence_anomaly_scores(entries, flag_at=0.70)
     assert all(scores[i] >= 0.70 for i in range(start, end))
     assert not any(scores[i] >= 0.70 for i in range(end, len(entries)))
-    assert "is missing" in reasons[start][0]
+    assert "always come together" in reasons[start][0]
 
 
 def test_session_cut_off_by_the_end_of_the_log_is_not_flagged():

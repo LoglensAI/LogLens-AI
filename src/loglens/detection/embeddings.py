@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Sequence
 
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
 
 from loglens.detection.synonyms import (
     STOPWORDS,
     SynonymLearner,
     normalize_message,
 )
+from loglens.detection.textvec import TfIdf
 from loglens.domain.models import LogEntry
 
 LEVEL_MAP = {
@@ -185,38 +184,6 @@ def combine_blocks(
     return _row_normalize(combined)
 
 
-def _char_vectorizer(max_features: int) -> TfidfVectorizer:
-    """Fallback for text with no word tokens: character 1-3-grams."""
-    return TfidfVectorizer(
-        analyzer="char_wb",
-        ngram_range=(1, 3),
-        max_features=max_features,
-        sublinear_tf=True,
-        min_df=1,
-    )
-
-
-def _fit_weighted(vectorizer: TfidfVectorizer, texts: list[str], counts: Sequence[int]) -> None:
-    """Fit as if text i had been given ``counts[i]`` times."""
-    analyze = vectorizer.build_analyzer()
-    seen_in: dict[str, int] = {}
-    total: dict[str, int] = {}
-    for text, times in zip(texts, counts, strict=True):
-        terms = Counter(analyze(text))
-        for term, n in terms.items():
-            seen_in[term] = seen_in.get(term, 0) + times
-            total[term] = total.get(term, 0) + times * n
-    n_texts = sum(counts)
-    min_df = vectorizer.min_df if n_texts >= 10 else 1
-    kept = [t for t, n in seen_in.items() if n >= min_df]
-    if not kept:
-        raise ValueError("empty vocabulary")
-    kept.sort(key=lambda t: (-total[t], t))
-    kept = sorted(kept[: vectorizer.max_features])
-    vectorizer.set_params(vocabulary={t: i for i, t in enumerate(kept)})
-    vectorizer.idf_ = np.array([np.log((1 + n_texts) / (1 + seen_in[t])) + 1 for t in kept])
-
-
 class EmbeddingEngine:
     def __init__(
         self, tfidf_features: int = 256, feature_weight: float = 0.4, use_synonym_cache: bool = True
@@ -224,15 +191,7 @@ class EmbeddingEngine:
         self.tfidf_features = tfidf_features
         self.feature_weight = feature_weight
         self.use_synonym_cache = use_synonym_cache
-        self.vectorizer = TfidfVectorizer(
-            max_features=tfidf_features,
-            ngram_range=(1, 2),
-            sublinear_tf=True,
-            min_df=2,
-            strip_accents="unicode",
-            token_pattern=r"(?u)\b[a-zA-Z0-9_]{2,}\b",
-            stop_words=sorted(STOPWORDS),
-        )
+        self.vectorizer: TfIdf | None = None
         self.fitted = False
         self._learner: SynonymLearner | None = None
 
@@ -246,20 +205,7 @@ class EmbeddingEngine:
         synonyms = self._learner.get_all_synonyms()
         normalized = [normalize_message(m, synonyms) for m in raw_messages]
 
-        min_df = 2 if len(normalized) >= 10 else 1
-        self.vectorizer.set_params(min_df=min_df)
-        try:
-            self.vectorizer.fit(normalized)
-        except ValueError:
-            # No message has a word of 2+ letters/digits ("---", "a", "", a
-            # file of one repeated symbol): sklearn raises "empty vocabulary".
-            # Fall back to character n-grams, then to no text block at all;
-            # the structural features still score the lines.
-            self.vectorizer = _char_vectorizer(self.tfidf_features)
-            try:
-                self.vectorizer.fit(normalized)
-            except ValueError:
-                self.vectorizer = None
+        self.vectorizer = self._vectorizer(normalized, None)
         self.fitted = True
         return self
 
@@ -277,16 +223,23 @@ class EmbeddingEngine:
             self._learner.fit(messages, counts)
         synonyms = self._learner.get_all_synonyms()
         normalized = [normalize_message(m, synonyms) for m in messages]
-        try:
-            _fit_weighted(self.vectorizer, normalized, counts)
-        except ValueError:
-            self.vectorizer = _char_vectorizer(self.tfidf_features)
-            try:
-                _fit_weighted(self.vectorizer, normalized, counts)
-            except ValueError:
-                self.vectorizer = None
+        self.vectorizer = self._vectorizer(normalized, counts)
         self.fitted = True
         return self
+
+    def _vectorizer(self, texts: list[str], counts: Sequence[int] | None) -> TfIdf | None:
+        # Messages without a word of 2+ letters or digits ("---", a file of one repeated
+        # symbol) are compared by their characters, and when there are none either, the
+        # structural features alone score the lines.
+        for choice in (
+            TfIdf(self.tfidf_features, min_df=2, stop_words=STOPWORDS),
+            TfIdf(self.tfidf_features, chars=True),
+        ):
+            try:
+                return choice.fit(texts, counts)
+            except ValueError:
+                continue
+        return None
 
     def _get_normalized(self, entries: list[LogEntry]) -> list[str]:
         synonyms = self._learner.get_all_synonyms() if self._learner else None
@@ -297,7 +250,7 @@ class EmbeddingEngine:
         if self.vectorizer is None:
             tfidf = np.zeros((len(entries), 1), dtype=np.float32)
         else:
-            tfidf = self.vectorizer.transform(normalized).toarray().astype(np.float32)
+            tfidf = self.vectorizer.transform(normalized)
         feats = np.array([features_cached(e) for e in entries], dtype=np.float32)
         return combine_blocks(tfidf, feats, self.feature_weight)
 

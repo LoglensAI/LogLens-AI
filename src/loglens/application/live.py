@@ -2,18 +2,40 @@ from __future__ import annotations
 
 import logging
 import time
-from collections import deque
+from collections import OrderedDict, deque
+from dataclasses import dataclass
 
 from loglens.application.reporting import ask_about_anomalies, html_for_anomalies, rca_for_anomalies
 from loglens.detection.detector import HARD_FLAG_SEVERITY, get_severity
 from loglens.detection.parser import StreamParser
 from loglens.detection.run import RunConfig, run
+from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
 
 logger = logging.getLogger("loglens.application.live")
 
+MAX_KNOWN = 20_000  # kinds of lines that are remembered
+
+
+@dataclass(slots=True)
+class _Kind:
+    """What is known about one kind of line (its text without numbers and names)."""
+
+    count: int = 0
+    in_window: int = 0
+    usual: float = 0.0  # lines per window, on average
+    told: float | None = None  # when it was last reported
+    since: int = 0  # how often it came after that
+
 
 class LiveDetector:
+    """Finds what is unusual in a stream, and says it once.
+
+    A problem that repeats is reported when it begins. While it goes on, it is counted, and
+    reported again every ``remind`` seconds with that number. Ten thousand lines of one error
+    are one alert, not ten thousand.
+    """
+
     def __init__(
         self,
         window: int = 500,
@@ -27,6 +49,7 @@ class LiveDetector:
         fmt: str | None = None,
         suppress_info: bool = True,
         config: RunConfig | None = None,
+        remind: float = 300.0,
     ):
         self.window = window
         self.rescore_every = max(1, rescore_every)
@@ -34,8 +57,12 @@ class LiveDetector:
         self.min_window = min_window
         self.suppress_info = suppress_info
         self.config = config or RunConfig(mode=mode, sensitivity=sensitivity, threshold=threshold)
+        self.remind = remind
         self._parser = StreamParser(fmt=fmt)
-        self._win: deque[tuple[int, LogEntry]] = deque()
+        self._kinds: OrderedDict[str, _Kind] = OrderedDict()
+        self._news = False  # something came that the last look at the window did not know
+        self.repeats = 0  # lines that were only counted
+        self._win: deque[tuple[int, LogEntry, str]] = deque()
         self._reported: set[int] = set()
         self._seq = 0
         self._since = 0
@@ -56,10 +83,27 @@ class LiveDetector:
     def feed_entry(self, entry: LogEntry) -> list[Anomaly]:
         seq = self._seq
         self._seq += 1
-        self._win.append((seq, entry))
+        key = template_key(entry.message)
+        kind = self._kinds.get(key)
+        if kind is None:
+            kind = self._kinds[key] = _Kind()
+            self._news = True
+            if len(self._kinds) > MAX_KNOWN:
+                self._kinds.popitem(last=False)
+        else:
+            self._kinds.move_to_end(key)
+        kind.count += 1
+        kind.in_window += 1
+        if kind.in_window == max(10, int(4 * kind.usual)):
+            self._news = True  # many more than usual
+        self._win.append((seq, entry, key))
         while len(self._win) > self.window:
-            old_seq, _ = self._win.popleft()
+            old_seq, _, old_key = self._win.popleft()
             self._reported.discard(old_seq)
+            old = self._kinds.get(old_key)
+            if old is not None:
+                old.in_window -= 1
+                old.usual += 0.02 * (old.in_window - old.usual)
 
         self._total += 1
         lvl = entry.level.upper()
@@ -70,9 +114,7 @@ class LiveDetector:
         sev = get_severity(entry.level)
         if sev <= 2:
             score = 1.0 if sev <= HARD_FLAG_SEVERITY else 0.95
-            a = _to_anomaly(entry, score, [f"{lvl} severity — surfaced immediately"], seq)
-            self._mark(seq, a)
-            out.append(a)
+            self._tell(out, entry, score, [f"level {lvl}"], seq, key)
 
         self._since += 1
         if self._due():
@@ -106,18 +148,22 @@ class LiveDetector:
     def _due(self) -> bool:
         if len(self._win) < self.min_window:
             return False
-        return (
+        if self._since >= self.window // 2:  # every line is looked at together with others
+            return True
+        return self._news and (
             self._since >= self.rescore_every
             or (time.monotonic() - self._last) >= self.rescore_seconds
         )
 
     def _rescore(self, force: bool = False) -> list[Anomaly]:
         self._since = 0
+        self._news = False
         self._last = time.monotonic()
         if not self._win or (not force and len(self._win) < self.min_window):
             return []
-        seqs = [s for s, _ in self._win]
-        entries = [e for _, e in self._win]
+        seqs = [s for s, _, _ in self._win]
+        entries = [e for _, e, _ in self._win]
+        keys = [k for _, _, k in self._win]
         try:
             det = run(entries, self.config)
         except Exception as exc:
@@ -131,9 +177,7 @@ class LiveDetector:
             if self.suppress_info and self._benign_info(entries[i]):
                 self._reported.add(seqs[i])
                 continue
-            a = _to_anomaly(entries[i], det.scores[i], det.reasons[i], seqs[i])
-            self._mark(seqs[i], a)
-            new.append(a)
+            self._tell(new, entries[i], det.scores[i], det.reasons[i], seqs[i], keys[i])
         new.sort(key=lambda a: -a.score)
         return new
 
@@ -159,8 +203,23 @@ class LiveDetector:
         low = e.message.lower()
         return not any(w in low for w in self._FAILURE_WORDS)
 
-    def _mark(self, seq: int, a: Anomaly) -> None:
+    def _tell(
+        self, out: list[Anomaly], entry: LogEntry, score: float, reasons: list[str], seq: int, key: str
+    ) -> None:  # fmt: skip
         self._reported.add(seq)
+        kind, now = self._kinds.setdefault(key, _Kind()), time.monotonic()
+        if kind.told is not None and now - kind.told < self.remind:
+            kind.since += 1
+            self.repeats += 1
+            return
+        if kind.since:
+            reasons = [f"{kind.since:,} more times since the last alert", *reasons]
+        kind.told, kind.since = now, 0
+        a = _to_anomaly(entry, score, reasons, seq)
+        self._mark(a)
+        out.append(a)
+
+    def _mark(self, a: Anomaly) -> None:
         self._hits += 1
         if len(self.anomalies) < self.max_kept:
             self.anomalies.append(a)
@@ -187,6 +246,7 @@ class LiveDetector:
             "anomalies": self._hits,
             "incident": self.incident(),
             "by_level": dict(self._hit_levels),
+            "repeats": self.repeats,
             "rescore_errors": self._rescore_errors,
             "window": len(self._win),
         }

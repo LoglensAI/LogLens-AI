@@ -84,7 +84,7 @@ function guessTests() {
 
 function debugFileCommand(file, language) {
   const name = path.basename(file);
-  if (language === "python") return /^test_|_test\.py$/.test(name) ? ["python", "-m", "pytest", "-q", file] : ["python", file];
+  if (language === "python") return /^(?:test_.*|.*_test\.py)$/.test(name) ? ["python", "-m", "pytest", "-q", file] : ["python", file];
   return ["node", file];
 }
 

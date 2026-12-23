@@ -7,6 +7,9 @@
 * HDFS: 104,815 lines of 7,940 blocks, labelled per block. In 138 of the 313 bad blocks
   the lines are the same as in a good block, so nothing can reach a recall over 0.56.
 
+"Trained" is a model that learned from the first 70% of the lines and was tested on the last
+30%, as `loglens train` does it.
+
 Exits 1 when a result falls below its floor.
 """
 
@@ -21,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from loglens.detection.benchmark import load_labeled, score_prf1
+from loglens.detection.benchmark import Metrics, load_labeled, score_prf1, train_supervised
 from loglens.detection.parser import detect_format, parse_line
 from loglens.detection.run import run
 
@@ -31,7 +34,10 @@ FILES = {
     "HDFS_100k.csv": "logpai/loglizer/master/data/HDFS/HDFS_100k.log_structured.csv",
     "anomaly_label.csv": "logpai/loglizer/master/data/HDFS/anomaly_label.csv",
 }
-FLOORS = {"BGL first half": 0.90, "BGL second half": 0.75, "HDFS blocks": 0.62}
+FLOORS = {
+    "BGL first half": 0.90, "BGL second half": 0.75, "HDFS blocks": 0.62,
+    "BGL, trained": 0.98, "HDFS, trained": 0.58,
+}  # fmt: skip
 
 
 def fetch(folder: Path) -> None:
@@ -51,7 +57,14 @@ def bgl(folder: Path) -> dict:
         file.write_text("\n".join(part) + "\n")
         entries, labels = load_labeled(str(file), "bgl")
         out[name] = score_prf1(labels, run(entries).flagged)
+    out["BGL, trained"] = trained(*load_labeled(str(folder / "bgl2_100k"), "bgl"))
     return out
+
+
+def trained(entries: list, labels: np.ndarray) -> Metrics:
+    """Learns from the first 70% and is tested on the last 30%."""
+    _model, metrics = train_supervised(entries, labels)
+    return metrics
 
 
 def hdfs(folder: Path) -> dict:
@@ -66,10 +79,14 @@ def hdfs(folder: Path) -> dict:
             head = " ".join(r[k] for k in ("Date", "Time", "Pid", "Level", "Component"))
             lines.append(f"{head}: {r['Content']}")
     fmt = detect_format(lines[0])
-    result = run([e for line in lines if (e := parse_line(line, fmt)) is not None])
+    entries = [e for line in lines if (e := parse_line(line, fmt)) is not None]
+    result = run(entries)
     flagged = {b for b, f in zip(blocks, np.asarray(result.flagged), strict=True) if f}
     names = list(dict.fromkeys(blocks))
-    return {"HDFS blocks": score_prf1([b in bad for b in names], [b in flagged for b in names])}
+    return {
+        "HDFS blocks": score_prf1([b in bad for b in names], [b in flagged for b in names]),
+        "HDFS, trained": trained(entries, np.array([b in bad for b in blocks], dtype=int)),
+    }
 
 
 def main() -> int:

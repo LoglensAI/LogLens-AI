@@ -1,0 +1,202 @@
+"""From unusual lines to problems a person can go through: few, each one once.
+
+The detector works line by line. Three things make many lines one problem: the same message, a
+message that differs only in a name (another user, another host), and the lines of one request
+or job that went another way than the others.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from loglens.detection.grouping import AnomalyGroup, program
+from loglens.detection.sequence import extract_session_key
+from loglens.detection.templates import template_key
+from loglens.detection.timeutil import time_of
+from loglens.domain.models import LogEntry
+from loglens.domain.severity import get_severity
+
+SESSION = "STEPS"  # shown in the place of the level
+_SESSION = re.compile(r"^anomalous session (\S+): (.*)$", re.DOTALL)
+_REPEATED = re.compile(r"(<\w+>)(?:[ ,]+\1)+")
+_KEEP = 5_000
+
+
+@dataclass
+class Problem:
+    level: str
+    text: str
+    count: int = 1
+    service: str = ""
+    first: datetime | None = None
+    last: datetime | None = None
+    reasons: list[str] = field(default_factory=list)
+    score: float = 0.0
+    template: str = ""
+    variants: int = 1  # the same message with other names in it
+    sessions: int = 0  # requests or jobs that went this other way
+    new: bool = False  # not in the runs before
+    hosts: frozenset[str] = frozenset()  # machines, if the lines name them
+
+    @property
+    def usual(self) -> bool:
+        """Comes all the time in this log, and not more often than it does."""
+        said = [r for r in self.reasons if r.startswith(("chronic pattern", "routine by own", "rate burst"))]  # fmt: skip
+        return bool(said) and not any(r.startswith("rate") for r in said)
+
+    @property
+    def key(self) -> str:
+        text = self.template or template_key(self.text)
+        return hashlib.sha256(f"{self.level}|{self.service}|{text}".encode()).hexdigest()[:12]
+
+
+def _join(into: Problem, p: Problem) -> None:
+    if p.score > into.score:
+        into.score, into.reasons = p.score, p.reasons or into.reasons
+    elif not into.reasons:
+        into.reasons = p.reasons
+    into.count += p.count
+    into.variants += p.variants
+    into.hosts |= p.hosts
+    into.first = min((t for t in (into.first, p.first) if t is not None), default=None)
+    into.last = max((t for t in (into.last, p.last) if t is not None), default=None)
+
+
+def same_text(problems: Iterable[Problem]) -> list[Problem]:
+    """Join problems with the same message."""
+    out: dict[tuple[str, str, str], Problem] = {}
+    for p in problems:
+        key = (p.level.upper(), p.service, template_key(p.text))
+        if key in out:
+            _join(out[key], p)
+            out[key].variants = 1
+        else:
+            out[key] = p
+    return list(out.values())
+
+
+def merge(problems: Iterable[Problem]) -> list[Problem]:
+    """Join messages that differ in one word (in two, if they are long)."""
+    near: dict[tuple, list[tuple[list[str], Problem]]] = defaultdict(list)
+    out = []
+    for p in sorted(problems, key=lambda p: -p.count):
+        words = _REPEATED.sub(r"\1", p.template or template_key(p.text)).split()
+        if p.sessions or len(words) < 5:
+            out.append(p)
+            continue
+        allowed = 1 if len(words) < 10 else 2
+        alike = near[(p.level, p.service, len(words))]
+        for other, into in alike:
+            if sum(a != b for a, b in zip(words, other, strict=True)) <= allowed:
+                _join(into, p)
+                break
+        else:
+            alike.append((words, p))
+            out.append(p)
+    return out
+
+
+def _times(entries: Iterable[LogEntry]) -> tuple[datetime | None, datetime | None]:
+    found = [t for t in (time_of(e) for e in entries) if t is not None]
+    return (min(found), max(found)) if found else (None, None)
+
+
+def _by_session(anomalies: Sequence[LogEntry]) -> tuple[list[Problem], set[int]]:
+    """One problem for all sessions that differ in the same way, and the places of their lines.
+    A line that is a problem by itself is not among them."""
+    why: dict[str, str] = {}
+    for a in anomalies:
+        for reason in a.anomaly_reasons or ():
+            if m := _SESSION.match(reason):
+                why[m[1]] = m[2]
+    if not why:
+        return [], set()
+    lines: dict[str, list[int]] = defaultdict(list)
+    for i, a in enumerate(anomalies):
+        parts = (a.metadata or {}).get("scores") or {}
+        alone = max((float(parts.get(k, 0.0)) for k in "NBPC"), default=1.0)
+        if get_severity(a.level) > 3 and alone < 0.7:
+            key = extract_session_key(a.message or a.raw or "")
+            if key in why:
+                lines[why[key]].append(i)
+    out, used = [], set()
+    for reason, places in lines.items():
+        used.update(places)
+        members = [anomalies[i] for i in places]
+        first, last = _times(members)
+        keys = list(dict.fromkeys(extract_session_key(a.message or a.raw or "") for a in members))
+        out.append(Problem(
+            SESSION, reason, len(places), first=first, last=last, sessions=len(keys),
+            reasons=[f"such as {keys[0]}"], template=re.sub(r"[\d.]+%", "%", reason),
+            score=max(a.anomaly_score for a in members),
+        ))  # fmt: skip
+    return out, used
+
+
+def problems_of(anomalies: Sequence[LogEntry], groups: Sequence[AnomalyGroup]) -> list[Problem]:
+    """``groups`` hold the places of their lines in ``anomalies``."""
+    out, used = _by_session(anomalies)
+    for g in groups:
+        places = [i for i in g.indices if i not in used]
+        if not places:
+            continue
+        first, last = _times(anomalies[i] for i in places)
+        reasons = [r for r in g.reasons or () if not _SESSION.match(r)]
+        out.append(Problem(
+            g.level, anomalies[places[0]].message, len(places), program(g.service), first, last,
+            reasons, g.max_score, g.template,
+            hosts=frozenset(h for i in places if (h := (anomalies[i].metadata or {}).get("host"))),
+        ))  # fmt: skip
+    return merge(out)
+
+
+def left_out(entries: Iterable[LogEntry], anomalies: Iterable[LogEntry]) -> list[Problem]:
+    """Errors that are not reported because they come all the time. A person should know that
+    they are there."""
+    told = {id(a) for a in anomalies}
+    kinds: dict[tuple[str, str, str], Problem] = {}
+    for e in entries:
+        if id(e) in told or get_severity(e.level) > 3:
+            continue
+        if any(r.startswith("state printed") for r in e.anomaly_reasons or ()):
+            continue
+        service = program(e.service)
+        key = (e.level, service, template_key(e.message))
+        if key in kinds:
+            kinds[key].count += 1
+        else:
+            kinds[key] = Problem(e.level, e.message, 1, service)
+    return sorted(kinds.values(), key=lambda p: -p.count)
+
+
+def remember(problems: Sequence[Problem], known: dict | None, now: float) -> dict[str, int]:
+    """Marks what earlier runs did not have. ``known`` is None for the first run. Returns what
+    to keep for the next one."""
+    if known is not None:
+        for p in problems:
+            p.new = p.key not in known
+    kept = {**(known or {}), **{p.key: int(now) for p in problems}}
+    return dict(sorted(kept.items(), key=lambda kv: -kv[1])[:_KEEP])
+
+
+def in_order(problems: Sequence[Problem], by: str = "severity") -> list[Problem]:
+    def stamp(t: datetime | None, missing: float) -> float:
+        return t.timestamp() if t is not None else missing
+
+    def severity(p: Problem) -> tuple:
+        # Within a level new ones come first, and last what is there all the time; a session that went another way ranks as a warning.
+        level = 4 if p.level == SESSION else max(2, get_severity(p.level))
+        return (level, not p.new, p.usual, -round(p.score, 1), -p.count, p.service, p.text)
+
+    keys = {
+        "severity": severity,
+        "recent": lambda p: -stamp(p.last, 0.0),
+        "time": lambda p: stamp(p.first, float("inf")),
+        "service": lambda p: (p.service, *severity(p)),
+    }
+    return sorted(problems, key=keys[by])  # type: ignore[arg-type]

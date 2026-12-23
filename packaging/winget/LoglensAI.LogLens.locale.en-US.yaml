@@ -1,19 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 PackageIdentifier: LoglensAI.LogLens
 PackageVersion: 0.13.0
 PackageLocale: en-US
 Publisher: LogLens AI
 PublisherUrl: https://github.com/LoglensAI
+PublisherSupportUrl: https://github.com/LoglensAI/LogLens-AI/issues
 Author: Paras Rajput
 PackageName: LogLens AI
 PackageUrl: https://github.com/LoglensAI/LogLens-AI
-License: MIT
+License: PolyForm Shield License 1.0.0
 LicenseUrl: https://github.com/LoglensAI/LogLens-AI/blob/main/LICENSE
-ShortDescription: Local, privacy-first log anomaly detection with neural mode built in.
+Copyright: Copyright (c) 2025-2026 Paras Rajput
+ShortDescription: Local AI log analyzer. Finds what is wrong in your logs and explains it.
 Description: |-
-  LogLens AI analyzes log files for anomalies entirely on your machine - no data
-  leaves the host. It ships a self-contained runtime (no Python required) and a
-  resident warm daemon so repeat runs are near-instant. Fast (TF-IDF), turbo
-  (parallel scan) and deep (neural) modes are all included.
+  LogLens AI finds what is wrong in your logs and explains it in plain words. It lists each
+  problem once, the worst first, watches programs and containers, and sends alerts. Everything
+  runs on your computer: no account, no cloud, no telemetry. Needs no Python.
 Tags:
   - logs
   - log-analysis
@@ -21,5 +23,7 @@ Tags:
   - devops
   - observability
   - cli
+  - log-analyzer
+  - monitoring
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.10.0

@@ -1,4 +1,6 @@
-# Developing LogLens AI in a container
+[LogLens AI](../README.md) / [Documentation](README.md)
+
+# Development in a container
 
 You no longer need a local `venv`. The dev container installs everything and
 bind-mounts the repo, so your edits are live inside the container with no

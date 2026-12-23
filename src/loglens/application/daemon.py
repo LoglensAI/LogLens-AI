@@ -14,7 +14,7 @@ from typing import Any
 
 import platformdirs
 
-from loglens import __version__, _vault
+from loglens import __version__, _me, _vault
 
 _STATE_NAME = "daemon.json"
 _SOCK_NAME = "daemon.sock"
@@ -349,10 +349,7 @@ def ensure_running(spawn: bool = True, wait: float = 3.0) -> bool:
 
 
 def _spawn_detached() -> None:
-    if getattr(sys, "frozen", False):
-        cmd = [sys.executable, "daemon", "start", "--foreground"]
-    else:
-        cmd = [sys.executable, "-m", "loglens.interface.cli", "daemon", "start", "--foreground"]
+    cmd = _me.command("daemon", "start", "--foreground")
 
     log_path = os.path.join(_runtime_dir(), "daemon.log")
     try:

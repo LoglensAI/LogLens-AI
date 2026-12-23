@@ -1,0 +1,58 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../images/logo-dark.svg">
+    <img src="../images/logo.svg" alt="LogLens AI" width="280">
+  </picture>
+</p>
+
+# Documentation
+
+New here? Install LogLens, run `loglens demo`, then `loglens analyze` on a log of your own. `loglens --help` lists all commands, and
+`loglens COMMAND --help` explains each one.
+
+## Get started
+
+| Page | What you find there |
+|---|---|
+| [Installation](../INSTALL.md) | Every platform, settings, troubleshooting |
+| [Command reference](DOCUMENTATION.md) | `analyze`, `watch`, `ask`, `benchmark` and the way to all others |
+| [Docker](DOCKER.md) | The image and how to use it |
+
+## Monitor
+
+| Page | What you find there |
+|---|---|
+| [Agent, containers and alerts](AGENT.md) | Background monitoring of files, Docker, Kubernetes and the journal; alert channels; search |
+| [SDK](SDK.md) | One line in a Python application; JavaScript; logging without delay |
+| [Grafana, metrics and logs](METRICS.md) | Dashboards, PromQL, LogQL, OpenTelemetry, Prometheus |
+| [Training on your own logs](TRAINING.md) | Your own model: train, test, version, roll back |
+
+## Develop
+
+| Page | What you find there |
+|---|---|
+| [Debugging](DEBUGGING.md) | The line that caused an error |
+| [Find what broke it](BLAME.md) | The change that broke a command, with proof |
+| [Code review](REVIEW.md) | Mistakes and security holes in a change |
+| [AI-written code](AI_CODE.md) | What do the tests really check? Going back to a working state; assistants |
+| [VS Code and other editors](EDITOR.md) | Causes of errors at the line itself |
+| [Project standards](PROJECT.md) | `.loglens.toml`, checks, the same tools for everyone |
+
+## Operate
+
+| Page | What you find there |
+|---|---|
+| [LogLens for companies](ENTERPRISE.md) | Rules, keys, the server, limits |
+| [Security model](SECURITY_MODEL.md) | What is protected, how, and what is not |
+| [Automation](AUTOMATION.md) | Jobs, many machines, approved fixes, clusters |
+| [Machine health](MACHINE.md) | Why did this computer crash? |
+
+## About the project
+
+| Page | What you find there |
+|---|---|
+| [Benchmarks](BENCHMARK.md) | Accuracy, speed, comparison, and how far to trust them |
+| [Architecture](SYSTEM_DESIGN.md) | How it is built and why |
+| [Roadmap and known limits](BACKLOG.md) | What is not there yet |
+| [Licensing](LICENSING.md) | What you may do, in plain words |
+| [Contributing](../CONTRIBUTING.md) · [Development](DEVELOPMENT.md) · [Releasing](../RELEASING.md) | For everyone who works on LogLens |

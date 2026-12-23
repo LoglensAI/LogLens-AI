@@ -1,7 +1,9 @@
-# Metrics, errors and logs for Grafana
+[LogLens AI](../README.md) / [Documentation](README.md)
 
-`loglens serve` takes the place of a small Prometheus server, a log agent and an error tracker. One program, one file, no
-other database.
+# Grafana, metrics and logs
+
+`loglens serve` takes the place of a small Prometheus server, a log store with its agent, and an error tracker. One program, one folder,
+no other database.
 
 ```bash
 loglens grafana            # writes a folder with LogLens, Grafana, the data source and a dashboard
@@ -14,17 +16,32 @@ You have a Grafana already: `GRAFANA_TOKEN=... loglens grafana --push https://gr
 By hand: add a data source of the type **Prometheus** with the address `http://loglens:9464` and the header
 `Authorization: Bearer <token>`.
 
-## What goes in
+## Sources
 
 | From | How |
 |---|---|
 | Python | `loglens.init("shop", app=app)` with `LOGLENS_URL` and `LOGLENS_TOKEN` ([SDK.md](SDK.md)) |
 | Any language with OpenTelemetry | `OTEL_EXPORTER_OTLP_ENDPOINT=http://loglens:9464`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` (or JSON), `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<token>` |
 | Programs with a `/metrics` page | `loglens serve --scrape http://node:9100/metrics` |
-| Log files | `loglens serve --log shop=/var/log/shop.log` |
+| Prometheus itself | `remote_write: [{url: "http://loglens:9464/api/v1/write", authorization: {credentials: <token>}}]` |
+| Log files, containers, pods, the journal | `--log shop=/var/log/shop.log`, `--docker`, `--kubernetes`, `--journal` ([AGENT.md](AGENT.md)) |
+| Promtail, Alloy, Fluent Bit, Vector, Filebeat | [AGENT.md](AGENT.md#sources) |
 | JavaScript | [SDK.md](SDK.md#javascript) |
 
-## What Prometheus does not have
+## Logs in Grafana
+
+`loglens grafana` also sets up the data source for logs. By hand: a data source of the type **Loki** with the same address and header.
+Explore, the log panel and alerts work with it:
+
+```
+{app="shop", level="error"} |= "timeout" != "retry"
+sum by (level) (count_over_time({app="shop"}[5m]))
+```
+
+LogLens knows this part of LogQL: selection by `app` and `level`, `|=`, `!=`, `|~`, `!~`, and counting over time. Not there: parsers such as `| json`,
+labels of your own, and calculations with their values.
+
+## What it adds to Prometheus
 
 * **Logs and errors become metrics by themselves.** `loglens_errors_total{error,where}` counts each mistake with the line
   that caused it, `loglens_anomalies_total` counts unusual log lines. In Prometheus you would write an exporter.
@@ -38,7 +55,7 @@ By hand: add a data source of the type **Prometheus** with the address `http://l
 
 Queries, ranges, all aggregations, `rate`, `histogram_quantile`, `label_replace`, joins, subqueries, `offset` and `@`
 work. In our tests 556 queries gave the same answers as Prometheus 3.1.0. Not there: native histograms, recording rules and
-alert rules (make alerts in Grafana), remote read and remote write.
+alert rules (make alerts in Grafana), and remote read.
 
 ## When to stay with Prometheus
 
@@ -52,6 +69,6 @@ Traces are used for request metrics and errors; single traces are not stored.
 
 ## Access and storage
 
-On `127.0.0.1` no token is needed. On any other address `serve` refuses to start without `LOGLENS_TOKEN` (16 characters
-or more). A second one, `LOGLENS_SEND_TOKEN`, may only send: for programs, web pages and other people's computers. Metrics are kept for 15 days (`--keep-days`) in `metrics.db`. Errors are encrypted; the metrics file is **not**, so
-don't put personal data into labels. How to run it in production: [ENTERPRISE.md](ENTERPRISE.md).
+On `127.0.0.1` no token is needed; then only programs and pages of this computer are answered. On any other address `serve` refuses to start without `LOGLENS_TOKEN` (16 characters
+or more). A second one, `LOGLENS_SEND_TOKEN`, may only send: for programs, web pages and other people's computers. Logs and metrics are kept for
+15 days (`--keep-days`), logs up to 10 GB (`--max-gb`). Logs and errors are encrypted; the metrics file is **not**, so don't put personal data into labels. How to run it in production: [ENTERPRISE.md](ENTERPRISE.md).

@@ -79,7 +79,7 @@ def test_assess_incident_burst_ratio():
     items = [{"level": "ERROR", "count": 40, "score": 0.7}]
     incident, score, reasons = _assess_incident(items, lines_parsed=100)
     assert incident is True
-    assert any("severe" in r for r in reasons)
+    assert "40% of all lines are errors" in reasons
 
 
 def test_help_lists_commands():
@@ -520,16 +520,15 @@ def test_warn_model_found_nothing(capsys: CaptureFixture[str]):
 
     import loglens.interface.cli as cli
 
-    def _emit(model, used_default, count):
+    def _emit(model, count):
         buf = io.StringIO()
         saved = cli.console
         cli.console = Console(file=buf, force_terminal=False)
         try:
-            cli._warn_model_found_nothing(model, used_default, count)
+            cli._warn_model_found_nothing(model, count)
         finally:
             cli.console = saved
         return buf.getvalue()
 
-    assert "flagged 0 anomalies" in _emit("my_model.pkl", False, 0)  # explicit + none → warn
-    assert _emit("/x/default_model.npz", True, 0) == ""  # bundled default → silent
-    assert _emit("", False, 0) == ""  # no model → silent
+    assert "found nothing" in _emit("shop", 0)
+    assert _emit("shop", 3) == "" and _emit("", 0) == ""

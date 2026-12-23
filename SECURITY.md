@@ -32,8 +32,8 @@ way out of a sealed run is a security vulnerability; please report it as describ
 Detection never leaves your machine. Data leaves it only when you set that up:
 
 - **`--rca` and `ask`** send a shortened digest of unusual log lines to the language model you configure.
-- **Alerts** go to the Slack, Teams or email address you configure.
-- **`LOGLENS_URL`** sends errors and metrics of your programs to your own LogLens server.
+- **Alerts** go to the channels you configure.
+- **`LOGLENS_URL`** and `--to` send log lines, errors and metrics to your own LogLens server.
 
 Known kinds of secrets are masked first. An administrator can forbid each of these in a rule file. What LogLens stores is
 encrypted. All of it, with its limits: [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) and

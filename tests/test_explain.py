@@ -37,7 +37,7 @@ def test_explain_terminal_runs(tmp_path):
     result = runner.invoke(app, ["explain", "--source", log, "--no-learn"])
     assert result.exit_code == 0
     out = result.output
-    assert "When" in out and "Freq" in out
+    assert "When" in out and "Line" in out
     # the failure site should be surfaced from the traceback
     assert "orders.py" in out
 
@@ -123,9 +123,9 @@ def test_explain_plain_hides_trace(tmp_path):
     log = _write_trace_log(tmp_path)
     full = runner.invoke(app, ["explain", "--source", log, "--no-learn"]).output
     plain = runner.invoke(app, ["explain", "--source", log, "--no-learn", "--plain"]).output
-    assert "Trace" in full  # technical line present by default
-    assert "Trace" not in plain  # hidden in --plain
-    assert "What" in plain and "Impact" in plain  # human lines kept
+    assert "Path" in full  # technical line present by default
+    assert "Path" not in plain  # hidden in --plain
+    assert "When" in plain and "Line" in plain  # human lines kept
 
 
 def test_explain_impact_filter(tmp_path):

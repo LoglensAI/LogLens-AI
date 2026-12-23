@@ -1,18 +1,20 @@
-# What LogLens protects, and what it does not
+[LogLens AI](../README.md) / [Documentation](README.md)
 
-How to set it up in a company: [ENTERPRISE.md](ENTERPRISE.md).
+# Security model
+
+What LogLens protects, how, and where the limits are. How to set it up in a company: [ENTERPRISE.md](ENTERPRISE.md).
 
 ## Data on disk
 
-Models, training rows, baselines, results, synonyms, errors and the review index are encrypted with AES-256-GCM. The kind of the
+Log lines, trained models, baselines, results, synonyms, errors and the review index are encrypted with AES-256-GCM. The kind of the
 file is part of the encryption: a changed file, or one put in the place of another, is refused. Files are readable by
 you alone. The key comes from `LOGLENS_KEY`, `LOGLENS_KEY_FILE` or `LOGLENS_KEY_COMMAND`; without them LogLens makes one in
 `~/.loglens/key`, which protects copies of the data but not against somebody who can read all of your files.
 
-Models are plain numbers. Old models in Python's pickle format can run code when they are opened, so they are refused.
-`LOGLENS_ALLOW_PICKLE=1` allows them where no rule file exists.
+Models are plain numbers and hold no code. Models of versions before 1.0 (Python's pickle format) could run code when they are opened, so they
+are refused.
 
-Not encrypted: `metrics.db`, the memory of `run`, `undo` and `rewind`, and the audit log.
+Not encrypted: `metrics.db`, the memory of `run`, `undo` and `rewind`, and the audit log. Names of programs are visible as names of folders.
 
 ## Secrets in logs
 
@@ -22,21 +24,21 @@ form can get through. Your own log file is never changed.
 
 ## Network
 
-LogLens contacts only what you set up: a language model, Slack, Teams or email, a LogLens server or Grafana. Only http and https are allowed, and a token is not passed on when a server redirects to
-another one. A rule file can limit the addresses. A project's `.env` can't change the key, the rules, the search path or how
+LogLens contacts only what you set up: a language model, a channel for alerts, a LogLens server or Grafana. Only http and https are allowed, and
+a token is not passed on when a server redirects to another one. A rule file can limit the addresses. A project's `.env` can't change the key, the rules, the search path or how
 Python starts.
 
 ## `loglens serve`
 
 A token on every address except this computer, compared in constant time; a second one that may only send; limits for the size
-of requests, also after unpacking; no answer to web pages that you did not allow. It never loads code from what it
-receives. One token for all programs means that a program can send errors in the name of another.
+of requests, also after unpacking; an own engine for regular expressions whose time grows only
+with the length of the text, so that nobody can keep it busy with one (like RE2, it has no look-ahead, look-behind and `\1`); no answer to web pages that you did
+not allow, and without a token only to programs of this computer. It never loads code from what it receives. One token for all programs means that a program can send errors in the name of another.
 
 ## `loglens debug`
 
 It loads a small file into the Python program it starts and reads values of variables when an error happens. They are masked,
 cut, and stored encrypted. The program runs with your rights, as without LogLens; use `--sealed` for code you don't trust.
-
 
 ## `loglens seal <command>`
 
@@ -81,3 +83,21 @@ exits 1. Somebody who can write the file could rebuild all of it, or cut off its
 
 * set `LOGLENS_AUDIT_KEY` where the commands run, so that entries are signed, or
 * note the last hash somewhere else and check it with `loglens audit --expect HASH`.
+
+## How the project is checked
+
+| | |
+|---|---|
+| Damaged and random input for everything that comes from outside | `python fuzz/fuzz_input.py lines --plain 20000`, and with atheris; a short run is part of the tests |
+| Known holes in packages | `pip-audit`, every week and for every change |
+| Holes in our code | CodeQL and Bandit for every change |
+| Packages that somebody replaced | every package that our pipelines and images install is pinned with its hash |
+| Pipelines | actions pinned by commit, each job with the few rights it needs |
+| Releases | built in public, with a list of all parts and a proof of where they were built |
+| The project as a whole | [OpenSSF Scorecard](https://github.com/ossf/scorecard), every week |
+
+Run on our files, Scorecard gives 9.8 of 10. The License check gives 9, because it only knows licenses of the Open Source Initiative, and the check for
+pinned packages 8. The public number also counts the settings of the GitHub project, such as protected branches and reviews, which the code can't
+set.
+
+No check proves that there are no holes, and nobody from outside has audited LogLens yet. If you find something: [SECURITY.md](../SECURITY.md).

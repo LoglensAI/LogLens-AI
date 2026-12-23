@@ -55,6 +55,15 @@ _M: dict[str, dict[int, tuple[str, str, bool]]] = {
              8: ("endTimeUnixNano", "f", False), 9: ("attributes", "KeyValue", True), 11: ("events", "Event", True), 15: ("status", "Status", False)},
     "Event": {1: ("timeUnixNano", "f", False), 2: ("name", "s", False), 3: ("attributes", "KeyValue", True)},
     "Status": {2: ("message", "s", False), 3: ("code", "v", False)},
+    # Not OTLP: what Promtail and Alloy send to Loki, and Prometheus to another server.
+    "loki": {1: ("streams", "LokiStream", True)},
+    "LokiStream": {1: ("labels", "s", False), 2: ("entries", "LokiEntry", True)},
+    "LokiEntry": {1: ("timestamp", "Seconds", False), 2: ("line", "s", False)},
+    "Seconds": {1: ("seconds", "v", False), 2: ("nanos", "v", False)},
+    "remote_write": {1: ("timeseries", "Series", True)},
+    "Series": {1: ("labels", "Label", True), 2: ("samples", "Sample", True)},
+    "Label": {1: ("name", "s", False), 2: ("value", "s", False)},
+    "Sample": {1: ("value", "d", False), 2: ("timestamp", "v", False)},
 }  # fmt: skip
 
 
@@ -83,6 +92,8 @@ def _message(data: bytes, kind: str, depth: int = 0) -> dict[str, Any]:
         number, wire = tag >> 3, tag & 7
         name, type_, many = fields.get(number, ("", "", False))
         value: Any
+        if (wire == 0 and name and type_ != "v") or (wire == 1 and name and type_ not in _FIXED):
+            raise OtlpError("unexpected data")
         if wire == 0:
             value, at = _varint(data, at)
             if value >= 1 << 63:
@@ -128,7 +139,7 @@ def _message(data: bytes, kind: str, depth: int = 0) -> dict[str, Any]:
 
 
 def decode(body: bytes, kind: str, content_type: str) -> dict[str, Any]:
-    """``kind`` is metrics, logs or traces."""
+    """``kind`` is metrics, logs, traces, loki or remote_write."""
     if "json" in content_type:
         try:
             data = json.loads(body)
@@ -209,7 +220,7 @@ def _float(value: Any) -> float:
 
 def _when(point: dict[str, Any], now: float) -> float:
     at = _float(point.get("timeUnixNano") or 0) / 1e9
-    return at if at > 0 else now
+    return at if 0 < at < 1e11 else now
 
 
 class MetricsReader:
@@ -308,7 +319,8 @@ def log_records(data: dict[str, Any], now: float) -> Iterator[dict[str, Any]]:
         identity = _identity(group.get("resource"))
         for scope in _list(group.get("scopeLogs")):
             for record in _list(scope.get("logRecords")):
-                number = int(_float(record.get("severityNumber") or 0) or 0)
+                number = _float(record.get("severityNumber") or 0)
+                number = int(number) if 0 <= number <= 24 else 0
                 body = _plain(record.get("body"))
                 yield {
                     "app": identity["job"],

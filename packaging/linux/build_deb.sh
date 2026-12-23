@@ -17,6 +17,9 @@ PKG="${STAGE}/pkg"
 install -d "${PKG}/opt/loglens" "${PKG}/usr/bin" "${PKG}/usr/lib/systemd/user" "${PKG}/DEBIAN"
 cp -a "${SRC}/." "${PKG}/opt/loglens/"
 ln -s /opt/loglens/loglens "${PKG}/usr/bin/loglens"
+install -d "${PKG}/usr/share/doc/loglens"
+cat "${ROOT}/NOTICE" "${ROOT}/LICENSE" "${ROOT}/LICENSES/MIT.txt" > "${PKG}/usr/share/doc/loglens/copyright"
+chmod 0644 "${PKG}/usr/share/doc/loglens/copyright"
 install -m 0644 "${ROOT}/packaging/linux/systemd/loglens.service" \
     "${PKG}/usr/lib/systemd/user/loglens.service"
 
@@ -31,11 +34,11 @@ Architecture: ${ARCH}
 Maintainer: Paras Rajput <pr8101999@gmail.com>
 Installed-Size: ${INSTALLED_KB}
 Homepage: https://github.com/LoglensAI/LogLens-AI
-Description: LogLens AI - local, privacy-first log anomaly detection
- LogLens analyzes log files for anomalies entirely on your machine - no data
- leaves the host. Ships a self-contained runtime (no system Python needed) and
- a resident warm daemon so each run is near-instant. Includes neural (deep)
- mode built in.
+Description: local AI log analyzer
+ LogLens AI finds what is wrong in your logs and explains it in plain words. It
+ lists each problem once, the worst first, watches programs and containers, and
+ sends alerts. Everything runs on this computer: no account, no cloud, no
+ telemetry. Needs no Python.
 EOF
 
 # Enable the warm daemon per-user on first login (best-effort; never fails install).
@@ -45,7 +48,7 @@ set -e
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --global enable loglens.service >/dev/null 2>&1 || true
 fi
-echo "LogLens installed. Try:  loglens analyze --source /path/to/your.log"
+echo "LogLens installed. Try:  loglens demo"
 exit 0
 EOF
 chmod 0755 "${PKG}/DEBIAN/postinst"

@@ -114,7 +114,7 @@ def _show(result) -> None:
         return
     against = "the last commit" if result.base == "HEAD" else result.base[:8]
     ui.out.print(
-        f"{len(result.files)} files, [green]+{added}[/green] [red]−{removed}[/red], since {against}  [dim]{result.seconds:.1f}s[/dim]"
+        f"{len(result.files)} file{'' if len(result.files) == 1 else 's'}, [green]+{added}[/green] [red]−{removed}[/red], since {against}  [dim]{result.seconds:.1f}s[/dim]"
     )
     if result.assistants:
         who = ", ".join(f"{k} in {v}" for k, v in result.assistants.items())

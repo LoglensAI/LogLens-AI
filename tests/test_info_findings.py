@@ -1,44 +1,17 @@
+"""Without a trained model: the crash is reported, and INFO lines with a finding are kept."""
+
 from __future__ import annotations
 
 import json
+import pathlib
 
-import numpy as np
+import pytest
 from typer.testing import CliRunner
 
-from loglens.application.api import (
-    DEFAULT_HEAD_PROTECT_SCORE,
-    default_head_protected,
-)
 from loglens.domain.models import LogEntry
 from loglens.interface import cli
 
-
-def _e(level: str) -> LogEntry:
-    return LogEntry(timestamp="2026-01-01 10:00:00", level=level, service="api", message="m")
-
-
-def test_protects_confident_errors_when_errors_are_rare():
-    entries = [_e("INFO")] * 95 + [_e("ERROR")] * 4 + [_e("CRITICAL")]
-    scores = np.array([0.1] * 95 + [0.95, 0.95, 0.5, 0.95, 0.97])
-    mask = default_head_protected(entries, scores)
-    assert mask.tolist() == [False] * 95 + [True, True, False, True, True]
-
-
-def test_no_protection_when_errors_are_common():
-    # BGL-like: a fifth of the log is ERROR+, so the model's veto stands.
-    entries = [_e("INFO")] * 80 + [_e("ERROR")] * 20
-    scores = np.full(100, 0.99)
-    assert not default_head_protected(entries, scores).any()
-
-
-def test_info_lines_are_never_protected():
-    entries = [_e("INFO")] * 10
-    scores = np.full(10, DEFAULT_HEAD_PROTECT_SCORE + 0.05)
-    assert not default_head_protected(entries, scores).any()
-
-
-def test_empty_input():
-    assert default_head_protected([], []).shape == (0,)
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _app_log(tmp_path):
@@ -59,36 +32,6 @@ def test_default_model_path_reports_the_crash(tmp_path, monkeypatch):
     data = json.loads(r.output[r.output.index("{") :])
     templates = [a["template"] for a in data["anomalies"]]
     assert any("connection pool exhausted" in t for t in templates), templates
-
-
-# --- bundled model only in its domain; INFO filter keeps detector findings ---- #
-import pathlib  # noqa: E402
-
-import pytest  # noqa: E402
-
-from loglens.application.api import (  # noqa: E402
-    AnalysisResult,
-    apply_supervised_head,
-    default_head_applies,
-)
-
-_ROOT = pathlib.Path(__file__).resolve().parents[1]
-
-
-def test_default_head_applies_only_to_hpc():
-    assert default_head_applies("HPC")
-    assert default_head_applies("hpc")
-    for fmt in ("GENERIC", "JSON", "SYSLOG", "PLAINTEXT", "", None):
-        assert not default_head_applies(fmt)
-
-
-def test_apply_default_head_leaves_other_formats_alone(tmp_path):
-    # The bundled model must not even be loaded off-domain: a bogus path proves it.
-    res = AnalysisResult(
-        anomalies=["sentinel"], entries=[_e("INFO")], detection=None, format="GENERIC"
-    )
-    out = apply_supervised_head(res, str(tmp_path / "missing.pkl"), is_default=True)
-    assert out is res
 
 
 def _info(msg: str, **scores: float) -> LogEntry:

@@ -1,0 +1,51 @@
+# LogLens on every node: it follows the logs of all pods and sends them to the LogLens server
+# (loglens.yaml, apply that first). Nothing in your deployments changes.
+#
+#   kubectl -n loglens create secret generic loglens-send --from-literal=token=$(openssl rand -hex 24)
+#   kubectl -n loglens apply -f agent.yaml
+#
+# Give the server the same value as LOGLENS_SEND_TOKEN. This token can only send, not read.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: loglens-agent
+  labels: {app: loglens-agent}
+spec:
+  selector:
+    matchLabels: {app: loglens-agent}
+  template:
+    metadata:
+      labels: {app: loglens-agent}
+    spec:
+      automountServiceAccountToken: false     # it reads files and never asks Kubernetes
+      tolerations:
+        - {operator: Exists, effect: NoSchedule}
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: loglens-agent
+          image: loglensai/loglens:latest     # write a version here, better its digest
+          args: ["serve", "--kubernetes", "--to", "http://loglens.loglens:9464"]
+          env:
+            - name: LOGLENS_SEND_TOKEN
+              valueFrom: {secretKeyRef: {name: loglens-send, key: token}}
+            - {name: LOGLENS_STATE_DIR, value: /var/lib/loglens}
+          securityContext:
+            runAsUser: 0                      # the log files belong to root; it may only read
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 20m, memory: 80Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: logs, mountPath: /var/log, readOnly: true}
+            - {name: place, mountPath: /var/lib/loglens}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: logs
+          hostPath: {path: /var/log}
+        - name: place                         # how far each file was read, kept over restarts
+          hostPath: {path: /var/lib/loglens, type: DirectoryOrCreate}
+        - name: tmp
+          emptyDir: {}

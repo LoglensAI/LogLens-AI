@@ -33,9 +33,39 @@ _PAIRS = re.compile(
 )
 
 
+# "data tlb error......0": the register for this error, and there was none.
+_ZERO = re.compile(r"(?:\.{3,}|[:=])\s*(?:0[xX])?0+\s*$")
+
+
 def looks_like_state(message: str) -> bool:
     message = message[-400:]
     return bool(_NAMED.search(message) or _PAIRS.search(message))
+
+
+def tells_a_failure(message: str) -> bool:
+    failed = has_failure(message) or has_catastrophe(message)
+    return failed and not _ZERO.search(message[-40:])
+
+
+def state_templates(rows: Sequence[tuple[str, str, str]], *, min_block: int = 6) -> set[int]:
+    """The same for a scan that only knows kinds of lines: which of these (service, level,
+    message) are state printed along with a crash?"""
+    kinds: dict[tuple[str, int], list[int]] = {}
+    headline: set[tuple[str, int]] = set()
+    for i, (service, level, message) in enumerate(rows):
+        key = (service, get_severity(level))
+        if not 1 <= key[1] <= 3:
+            continue
+        if tells_a_failure(message):
+            headline.add(key)
+        elif looks_like_state(message) or message.rstrip().endswith(":"):
+            kinds.setdefault(key, []).append(i)
+    return {
+        i
+        for key, found in kinds.items()
+        if len(found) >= min_block
+        for i in (found if key in headline else found[1:])
+    }
 
 
 def collapse_dumps(
@@ -74,7 +104,7 @@ def collapse_dumps(
         state, quiet, headline = 0, [], False
         for i in block:
             message = entries[i].message or ""
-            if has_failure(message) or has_catastrophe(message):
+            if tells_a_failure(message):
                 headline = True
                 continue
             is_state = looks_like_state(message)

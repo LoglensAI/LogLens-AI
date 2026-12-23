@@ -1,0 +1,3 @@
+pip-audit
+bandit
+atheris; sys_platform == "linux"

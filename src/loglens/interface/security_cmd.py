@@ -27,13 +27,13 @@ def status(as_json: bool = typer.Option(False, "--json", help="Print as JSON."))
 
     Exits 1 when something is not encrypted or can't be read with the key.
     """
-    from loglens.application.stored_data import stored
+    from loglens.application.stored_data import check, stored
 
     items, bad = list(stored()), []
     for item in items:
         try:
             if item.encrypted:
-                _vault.decrypt(item.path.read_bytes(), item.name)
+                check(item)
             else:
                 bad.append(f"{item.path} is not encrypted; `loglens vault rotate` does it")
         except (OSError, _vault.VaultError) as exc:
@@ -74,7 +74,10 @@ def rotate() -> None:
     """
     from loglens.application import audit
     from loglens.application.stored_data import encrypt_again
+    from loglens.interface.agent_cmd import running
 
+    if running():
+        ui.stop("The agent writes logs right now. First: loglens agent stop")
     own = _vault.key_source() == str(_vault._own_key_file())
     if own:
         _vault.rotate_own_key()

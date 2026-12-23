@@ -17,6 +17,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from loglens.domain.pattern import compile_text, durations, quoted_end
+
 Labels = dict[str, str]
 Select = Callable[
     [list[tuple[str, str, str]], float, float], list[tuple[Labels, list[float], list[float]]]
@@ -34,16 +36,9 @@ class PromQLError(ValueError):
 # Parsing
 # --------------------------------------------------------------------------- #
 
-_TOKEN = re.compile(
-    r"""\s*(?:\#[^\n]*\n?\s*)*(?:
-    (?P<duration>(?:\d+(?:ms|[smhdwy]))+)(?![\w.])
-  | (?P<number>0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?![\w:])
-  | (?P<name>:?[a-zA-Z_][a-zA-Z0-9_:]*)
-  | (?P<string>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)
-  | (?P<op>=~|!~|==|!=|>=|<=|[-+*/%^()\[\]{},:=<>@])
-    )""",
-    re.VERBOSE | re.DOTALL,
-)
+_SIGNS = ("=~", "!~", "==", "!=", ">=", "<=")
+_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
+_DIGITS = frozenset("0123456789")
 _UNITS = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "y": 31536000}
 _AGGREGATIONS = {"sum", "avg", "min", "max", "count", "stddev", "stdvar", "group", "topk", "bottomk",
                  "quantile", "count_values"}  # fmt: skip
@@ -109,7 +104,59 @@ class Negative:
 
 
 def duration(text: str) -> float:
-    return sum(float(n) * _UNITS[u] for n, u in re.findall(r"(\d+)(ms|[smhdwy])", text))
+    return durations(text, _UNITS) or 0.0
+
+
+def _number(text: str, at: int) -> tuple[str, int]:
+    """What begins with a digit: (duration or number, where it ends)."""
+    start = at
+    while at < len(text) and (text[at] in _LETTERS or text[at] in _DIGITS or text[at] == "."):
+        at += 1
+    word = text[start:at]
+    if "." not in word and durations(word, _UNITS) is not None:
+        return "duration", at
+    small = word.lower()
+    if small.startswith("0x"):
+        good = len(small) > 2 and all(c in "0123456789abcdef" for c in small[2:])
+        return "number" if good else "", at
+    if small.endswith("e") and text[at : at + 1] in ("+", "-"):  # 1e+5
+        at += 1
+        while at < len(text) and text[at] in _DIGITS:
+            at += 1
+        small = text[start:at]
+    try:
+        float(small)
+    except ValueError:
+        return "", at
+    return "number" if "_" not in small and text[at : at + 1] != ":" else "", at
+
+
+def _tokens(text: str) -> list[tuple[str, str]]:
+    """Letter by letter, so that no query takes longer than it is long."""
+    out: list[tuple[str, str]] = []
+    at, size = 0, len(text)
+    while at < size:
+        c, start, kind = text[at], at, ""
+        if c.isspace():
+            at += 1
+            continue
+        if c == "#":  # up to the end of the line
+            at = text.find("\n", at) % (size + 1)
+            continue
+        if c in "\"'`":
+            kind, at = "string", quoted_end(text, at)
+        elif c in _DIGITS or (c == "." and text[at + 1 : at + 2] in _DIGITS):
+            kind, at = _number(text, at)
+        elif c in _LETTERS or (c == ":" and text[at + 1 : at + 2] in _LETTERS):
+            kind, at = "name", at + 1
+            while at < size and (text[at] in _LETTERS or text[at] in _DIGITS or text[at] == ":"):
+                at += 1
+        elif text[at : at + 2] in _SIGNS or c in "-+*/%^()[]{},:=<>@":
+            kind, at = "op", at + (2 if text[at : at + 2] in _SIGNS else 1)
+        if not kind or at < 0:
+            raise PromQLError(f"can't read the query at {text[start : start + 20]!r}")
+        out.append((kind, text[start:at]))
+    return out
 
 
 def _unquote(text: str) -> str:
@@ -123,17 +170,7 @@ class _Parser:
     def __init__(self, text: str):
         if len(text) > 20_000:
             raise PromQLError("the query is too long")
-        self.tokens: list[tuple[str, str]] = []
-        at = 0
-        text = text.rstrip()
-        while at < len(text):
-            m = _TOKEN.match(text, at)
-            if not m or m.end() == at:
-                raise PromQLError(f"can't read the query at {text[at : at + 20]!r}")
-            if m.lastgroup is None:
-                break
-            self.tokens.append((m.lastgroup, m[m.lastgroup]))
-            at = m.end()
+        self.tokens = _tokens(text)
         self.at = 0
         self.depth = 0
 
@@ -287,14 +324,14 @@ class _Parser:
                 value = _unquote(value)
                 if op in ("=~", "!~"):
                     try:
-                        re.compile(value)
-                    except re.error as exc:
-                        raise PromQLError(f"wrong pattern {value!r}: {exc}") from None
+                        compile_text(value)
+                    except ValueError as exc:
+                        raise PromQLError(f"wrong pattern: {exc}") from None
                 out.append((label, op, value))
             if not self.take(",") and self.peek()[1] != "}":
                 raise PromQLError("expected ',' or '}'")
         if all(
-            re.fullmatch(v, "") if op == "=~" else op == "=" and v == "" or op[0] == "!"
+            compile_text(v).fullmatch("") if op == "=~" else op == "=" and v == "" or op[0] == "!"
             for _l, op, v in out
         ):
             raise PromQLError("a query must name a metric, or have a filter that is not empty")
@@ -305,7 +342,7 @@ class _Parser:
         if kind == "duration":
             return duration(text)
         if kind == "number":
-            return float(text)
+            return float(int(text, 16)) if text[:2].lower() == "0x" else float(text)
         raise PromQLError(f"expected a duration such as 5m, found {text or 'the end'!r}")
 
     def postfix(self, node: Any) -> Any:
@@ -586,12 +623,16 @@ class Engine:
 
     def _label_replace(self, args: list[Any], when: float) -> Vector:
         into, replacement, source, pattern = [a.value for a in args[1:]]
-        regex = re.compile(pattern)
+        try:
+            regex = compile_text(pattern)
+        except ValueError as exc:
+            raise PromQLError(f"wrong pattern: {exc}") from None
         out: Vector = []
         for labels, v in self._vector(args[0], when):
-            m = regex.fullmatch(labels.get(source, ""))
-            if m:
-                text = _REFERENCE.sub(functools.partial(_filled, m), replacement)
+            parts = regex.groups(labels.get(source, ""))
+            if parts is not None:
+                parts_by_name = {k: parts[i] for k, i in regex.names.items()}
+                text = _REFERENCE.sub(functools.partial(_filled, parts, parts_by_name), replacement)
                 labels = {k: x for k, x in {**labels, into: text}.items() if x}
             out.append((labels, v))
         return out
@@ -720,15 +761,11 @@ class Engine:
 _REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 
 
-def _filled(m: re.Match, reference: re.Match) -> str:
-    return _group(m, reference[1] or reference[2])
-
-
-def _group(m: re.Match, name: str) -> str:
-    try:
-        return m[int(name) if name.isdigit() else name] or ""
-    except IndexError:
-        return ""
+def _filled(parts: list[str | None], names: dict[str, str | None], reference: re.Match) -> str:
+    name = reference[1] or reference[2]
+    if name.isdigit():
+        return (parts[int(name)] if len(name) < 4 and int(name) < len(parts) else "") or ""
+    return names.get(name) or ""
 
 
 def _number_text(v: float) -> str:

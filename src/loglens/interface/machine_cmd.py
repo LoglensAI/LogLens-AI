@@ -374,6 +374,9 @@ def verdict(
     from loglens.detection.verdict import DEMOS, judge
     from loglens.infrastructure.machine_health import collect
 
+    if demo and as_json:
+        print(json.dumps({name: judge(facts)[:2] for name, facts in DEMOS.items()}))
+        return
     if demo:
         for name, facts in DEMOS.items():
             _show_verdict(facts, name)
