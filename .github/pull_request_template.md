@@ -17,3 +17,5 @@ Fixes #
 ## Notes
 
 <!-- Anything reviewers should know: trade-offs, follow-ups, breaking changes. -->
+
+- [ ] I agree to the [contributor agreement](../blob/main/CLA.md).

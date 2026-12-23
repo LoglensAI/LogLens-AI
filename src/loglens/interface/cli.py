@@ -1,12 +1,16 @@
 import asyncio
+import errno
 import functools
+import io
 import json
 import os
 import re
 import signal
 import sys
 import time
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
+from urllib.error import URLError
 
 import typer
 from rich.console import Console
@@ -18,22 +22,23 @@ from rich.table import Table
 from loglens import __version__
 from loglens._policy import PolicyError
 from loglens._vault import VaultError
+from loglens.application.problems import Problem, left_out, problems_of, remember, same_text
 from loglens.application.stored_data import keep_policy
 from loglens.detection.filetype import InvalidSourceError
+from loglens.detection.grouping import program
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import LogEntry
 from loglens.domain.severity import (
-    CATEGORY_ORDER,
-    RICH_STYLE_DEFAULT,
-    RICH_STYLES,
     get_severity,
 )
 from loglens.interface import (
+    agent_cmd,
     debug_cmd,
     dev_cmd,
     fleet_cmd,
     machine_cmd,
     mcp_cmd,
+    models_cmd,
     ops_cmd,
     project_cmd,
     review_cmd,
@@ -43,7 +48,10 @@ from loglens.interface import (
     ship_cmd,
     signals_cmd,
 )
-from loglens.interface.settings_group import SettingsGroup
+from loglens.interface.report import alert as show_alert
+from loglens.interface.report import explain as show_incident
+from loglens.interface.report import show as show_report
+from loglens.interface.settings_group import SettingsGroup, arrange
 
 
 def _reset_sigpipe() -> None:
@@ -71,6 +79,7 @@ _CLEAN_ERRORS: tuple[type[BaseException], ...] = (
 def _print_clean_error(msg: str) -> None:
     """Print a user-facing error as a clean one-liner (no traceback)."""
     first, _, rest = msg.partition("\n")
+    first = _esc(first)
     if console.quiet:  # JSON mode mutes the console; errors must still show
         sys.stderr.write(f"[LogLens] {msg}\n")
         return
@@ -138,9 +147,9 @@ app = typer.Typer(
     name="loglens",
     cls=SettingsGroup,
     help=(
-        "LogLens AI — intelligent, local log analysis and anomaly detection.\n\n"
-        "Run [bold]loglens COMMAND --help[/bold] to see a command's flags and examples "
-        "(e.g. [cyan]loglens analyze --help[/cyan])."
+        "Finds what is wrong in your logs and your code. Everything stays on this computer.\n\n"
+        "Start with [cyan]loglens analyze app.log[/cyan] or [cyan]loglens demo[/cyan]. "
+        "[cyan]loglens COMMAND --help[/cyan] shows the options."
     ),
     add_completion=False,
     no_args_is_help=True,
@@ -153,6 +162,19 @@ app = typer.Typer(
 )
 
 console = Console()
+_details = False
+
+
+def _show_details(on: bool) -> None:
+    global _details
+    _details = on
+
+
+def _detail(*what: object, **how: Any) -> None:
+    """How LogLens got there: shown with --verbose only."""
+    if _details:
+        console.print(*what, **how)
+
 
 INFO_KEYWORDS = {"error", "fail", "timeout", "refused", "crash", "panic", "oom", "kill"}
 
@@ -234,16 +256,13 @@ def _assess_incident(
     reasons: list[str] = []
     if crit:
         incident = True
-        reasons.append(
-            f"{len(crit)} critical/fatal anomaly famil{'y' if len(crit) == 1 else 'ies'}"
-        )
+        reasons.append(f"{len(crit)} fatal problem{'' if len(crit) == 1 else 's'}")
         score = max(score, min(1.0, 0.6 + 0.04 * len(crit)))
     if ratio >= _INCIDENT_SEVERE_RATIO:
         incident = True
-        reasons.append(f"{ratio * 100:.0f}% of parsed lines are severe (burst)")
+        reasons.append(f"{ratio * 100:.0f}% of all lines are errors")
         score = max(score, min(1.0, 0.3 + ratio))
     if len(crit) >= _INCIDENT_BURST_FAMILIES:
-        reasons.append(f"burst of {len(crit)} critical families")
         score = max(score, 0.85)
     if incident:
         score = max(score, max_score)
@@ -636,7 +655,7 @@ def _apply_fail_on(fail_on: str, items: list[dict[str, Any]]) -> None:
     threshold = _FAIL_ON_RANK.get(key)
     if threshold is None:
         console.print(
-            f"[yellow][LogLens][/yellow] Unknown --fail-on '{fail_on}' "
+            f"[yellow]Note:[/yellow] Unknown --fail-on '{fail_on}' "
             f"(use: {', '.join(sorted(_FAIL_ON_RANK))}). Not gating."
         )
         return
@@ -689,7 +708,7 @@ def _do_rca(rca_input, scores, reasons, source, provider, llm_model, api_key, rc
     try:
         cfg = LLMConfig.from_env(provider=provider, model=llm_model, api_key=api_key)
         console.print(
-            f"\n[bold cyan][LogLens][/bold cyan] 🤖 Running AI root-cause analysis via "
+            f"\n🤖 Running AI root-cause analysis via "
             f"[bold]{cfg.provider}[/bold] ([dim]{cfg.model}[/dim])..."
         )
         result = run_rca(rca_input, cfg, scores=scores, reasons=reasons, source_name=source)
@@ -709,9 +728,7 @@ def _do_rca(rca_input, scores, reasons, source, provider, llm_model, api_key, rc
         )
         if rca_out:
             save_report(result, rca_out, source_name=source)
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] RCA report saved: [green]{rca_out}[/green]"
-            )
+            console.print(f"RCA report saved: [green]{rca_out}[/green]")
         return result
     except LLMError as e:
         console.print(f"[bold red][LogLens][/bold red] RCA failed: {e}")
@@ -745,7 +762,7 @@ def _write_html(html_out, source, total_lines, anomalies, rca_result=None, score
     )
     with open(html_out, "w", encoding="utf-8") as f:
         f.write(html_doc)
-    console.print(f"[bold cyan][LogLens][/bold cyan] HTML report saved: [green]{html_out}[/green]")
+    console.print(f"HTML report saved: [green]{html_out}[/green]")
 
 
 def _build_info() -> dict[str, str]:
@@ -778,7 +795,7 @@ def version(
         False, "--json", help="Machine-readable version info (version, commit, build date, python)."
     ),
 ):
-    """Print the installed LogLens version (with --json for build provenance)."""
+    """The version, with --json where it was built from."""
     info = _build_info()
     if as_json:
         print(json.dumps(info))
@@ -800,7 +817,7 @@ def demo(
         "", "--html", help="Also save the offline HTML report, e.g. --html demo.html"
     ),
 ):
-    """See LogLens on a bundled example incident: no log file or setup needed."""
+    """See it on an example, without a log of your own."""
     from importlib.resources import as_file, files
 
     console.print(
@@ -834,7 +851,7 @@ def demo(
 
 @app.command()
 def feedback():
-    """Report a bug, share feedback or a testimonial (prints details to paste)."""
+    """Report a bug or tell us something (prints the details to paste)."""
     import platform
     from urllib.parse import urlencode
 
@@ -877,31 +894,6 @@ def _is_local_file(source: str) -> bool:
     return os.path.isfile(source)
 
 
-def _resolve_model_path(
-    model: str, no_model: bool, source: str, profile: str, state_dir: str
-) -> tuple[str, bool]:
-    if no_model:
-        return "", False
-    sel = (model or "").strip()
-    if sel.lower() == "auto":
-        from loglens.application import autotrain as _at
-        from loglens.application import baseline_store as _bs
-
-        amp = _at.auto_model_path(_bs.baseline_key(source, profile), state_dir or None)
-        return (amp, False) if os.path.isfile(amp) else ("", False)
-    if sel:
-        return sel, False
-    try:
-        from importlib.resources import files
-
-        cand = files("loglens") / "assets" / "default_model.npz"
-        if cand.is_file():
-            return str(cand), True
-    except Exception:  # noqa: BLE001 — missing bundled model → just stay unsupervised
-        pass
-    return "", False
-
-
 def _apply_cap_flags(max_cluster_groups: str, max_synonym_vocab: str) -> None:
     """Apply --max-cluster-groups / --max-synonym-vocab for this run.
 
@@ -923,19 +915,16 @@ def _apply_cap_flags(max_cluster_groups: str, max_synonym_vocab: str) -> None:
         os.environ[env] = str(value)
 
 
-def _warn_model_found_nothing(model: str, used_default: bool, family_count: int) -> None:
-    """Hint when an explicit (non-default) supervised model flags zero anomalies.
-
-    A model trained on one log shape often predicts all-normal on a different one,
-    which looks like "nothing is wrong" rather than a model/format mismatch.
-    """
-    if model and not used_default and family_count == 0:
+def _warn_model_found_nothing(model: str, problems: int) -> None:
+    if model and not problems:
         console.print(
-            "[yellow][LogLens][/yellow] The supervised model flagged 0 anomalies. "
-            "If you expected some, it may have been trained on a different log "
-            "format — try [bold]--no-model[/bold] for unsupervised detection, or "
-            "retrain a model on logs like these."
+            "The model found nothing. If you expected something, it may have learned from other "
+            "logs: compare without [cyan]--model[/cyan], or train it on logs like these."
         )
+
+
+def _from_epoch(seconds: float | None) -> datetime | None:
+    return None if seconds is None else datetime.fromtimestamp(seconds, timezone.utc)
 
 
 def _run_parallel(
@@ -948,7 +937,7 @@ def _run_parallel(
     as_json: bool,
     started: float,
     model: str = "",
-    used_default: bool = False,
+    sort_by: str = "severity",
 ) -> None:
     import time as _time
 
@@ -970,39 +959,10 @@ def _run_parallel(
     pw = workers if workers else worker_budget(headroom=headroom)
     pw = mem_capped_workers(pw, size_bytes)
 
-    # Validate the model once in the parent so a bad path fails cleanly here,
-    # instead of every worker faulting with a misleading out-of-memory message.
-    if model:
-        from loglens.detection.benchmark import SupervisedHead
-
-        try:
-            SupervisedHead.load(model)
-        except Exception as exc:  # noqa: BLE001 — surface any load failure cleanly
-            if not used_default:
-                console.print(
-                    f"[bold red][LogLens][/bold red] could not load model '{model}': {_esc(exc)}"
-                )
-                raise typer.Exit(code=1) from exc
-            # Never let the optional bundled model stop an analysis.
-            model, used_default = "", False
-            console.print(
-                "[yellow][LogLens][/yellow] The bundled model could not be loaded; "
-                "continuing with unsupervised detection."
-            )
-
-    console.print(
-        f"\n[bold cyan][LogLens][/bold cyan] Source: [yellow]{source}[/yellow]", highlight=False
-    )
-    sup = ""
-    if model:
-        sup = " [green]+ supervised head[/green] " + (
-            "[dim](bundled default; BGL/HPC-format slices only)[/dim]"
-            if used_default
-            else "[dim](your model)[/dim]"
-        )
-    console.print(
-        f"[bold cyan][LogLens][/bold cyan] Mode: [bold magenta]⧉ Parallel "
-        f"({mode}, {pw} workers)[/bold magenta]{sup} [dim]— full detector per byte-range slice; "
+    _detail(f"\nSource: [yellow]{source}[/yellow]", highlight=False)
+    _detail(
+        f"Mode: [bold magenta]⧉ Parallel "
+        f"({mode}, {pw} workers)[/bold magenta] [dim]— full detector per byte-range slice; "
         f"results are per-slice approximate (like --turbo), not a whole-file run[/dim]"
     )
 
@@ -1023,7 +983,6 @@ def _run_parallel(
             workers=nw,
             limit=limit,
             model=model,
-            model_is_default=used_default,
             on_progress=progress,
             on_event=None,
         )
@@ -1054,6 +1013,7 @@ def _run_parallel(
             TextColumn("eta"),
             TimeRemainingColumn(),
             console=console,
+            transient=True,
         )
         with bar:
             task = bar.add_task("slices", total=nw)
@@ -1066,7 +1026,7 @@ def _run_parallel(
             break
         nw = max(1, nw // 2)
         console.print(
-            f"[yellow][LogLens][/yellow] all slices faulted (workers likely out of memory) — "
+            f"[yellow]Note:[/yellow] all slices faulted (workers likely out of memory) — "
             f"retrying with [bold]{nw}[/bold] worker(s)…"
         )
 
@@ -1088,64 +1048,47 @@ def _run_parallel(
         )
         raise typer.Exit(code=1)
 
-    console.print(
-        f"[bold cyan][LogLens][/bold cyan] Slices: [bold]{result['slices']}[/bold] "
+    _detail(
+        f"Slices: [bold]{result['slices']}[/bold] "
         f"· Lines: [bold]{result['lines_parsed']:,}[/bold] parsed"
-        + (
-            f" · [red]{result['faulted_slices']} slice fault(s)[/red]"
-            if result["faulted_slices"]
-            else ""
-        )
     )
-    inc = " [bold red]⚠ INCIDENT[/bold red]" if result["incident"] else ""
-    console.print(
-        f"[bold cyan][LogLens][/bold cyan] "
-        f"[bold]{result['family_count']:,}[/bold] anomaly families "
-        f"· [bold]{result['anomaly_lines']:,}[/bold] flagged lines{inc}",
-        highlight=False,
-    )
-    _warn_model_found_nothing(model, used_default, result["family_count"])
-    fams = result["families"][: result.get("display_limit", limit)]
-    if fams:
-        table = Table(
-            title=f"TOP ANOMALY FAMILIES ({result['family_count']:,} total)",
-            title_style="bold",
-            header_style="bold cyan",
+    if result["faulted_slices"]:
+        console.print(
+            f"[bold red]{result['faulted_slices']} of {result['slices']} parts of the file could "
+            f"not be read[/bold red], so problems may be missing: {_esc(result['fault_reason'])}"
         )
-        table.add_column("Level")
-        table.add_column("Count", justify="right")
-        table.add_column("Score", justify="right")
-        table.add_column("Service(s)")
-        table.add_column("Template")
-        for f in fams:
-            svc = ", ".join(f.get("services", [])) or "-"
-            table.add_row(
-                _esc(f.get("level", "")),
-                f"{f.get('count', 0):,}",
-                f"{float(f.get('score', 0.0)):.2f}",
-                _esc(svc[:24]),
-                _esc(str(f.get("sample", ""))[:80]),
+    _warn_model_found_nothing(model, result["family_count"])
+    incident, _score, why = _assess_incident(result["families"], result["lines_parsed"])
+    show_report(
+        console,
+        [
+            Problem(
+                str(f.get("level", "")), str(f.get("sample", "")), int(f.get("count", 1)),
+                ", ".join(f.get("services", []))[:24], score=float(f.get("score", 0.0)),
+                reasons=list(f.get("reasons", [])),
+                first=_from_epoch(f.get("first_epoch")), last=_from_epoch(f.get("last_epoch")),
             )
-        console.print(table)
-    console.print(
-        "[dim](per-slice approximate — --no-auto-scale for the exact whole-file verdict)[/dim]"
-    )
+            for f in result["families"]
+        ],
+        order=sort_by,
+        lines=result["lines_parsed"], limit=result.get("display_limit", limit),
+        note=f"Incident: {'; '.join(why)}" if incident else "",
+    )  # fmt: skip
+    _detail("Every part was judged on its own; --no-auto-scale judges the file as a whole.")
 
     try:
         from loglens.application.results_store import default_results_path, save_results
 
         out = default_results_path(source)
         save_results(out, result)
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] results saved → explore them with "
-            f"[bold]loglens explore {out}[/bold]",
+        _detail(
+            f"results saved → explore them with [bold]loglens explore {out}[/bold]",
             highlight=False,
         )
     except OSError as exc:
-        console.print(f"[dim][LogLens] could not save results: {exc}[/dim]")
-    console.print(
-        f"[bold cyan][LogLens][/bold cyan] ✓ completed in "
-        f"[bold]{_time.perf_counter() - started:.2f}s[/bold]",
+        _detail(f"[dim]could not save results: {exc}[/dim]")
+    _detail(
+        f"✓ completed in [bold]{_time.perf_counter() - started:.2f}s[/bold]",
         highlight=False,
     )
 
@@ -1160,20 +1103,23 @@ def analyze(
         "--source",
         help="Alternative log source path, URL, or '-' for stdin; takes precedence over PATH.",
     ),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Stop after ingestion, show stats only"),
-    verbose: bool = typer.Option(False, "--verbose", help="Show sample parsed entry"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Only read it, and say what it is."),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Also show how the log was read and what was measured."
+    ),
     workers: int = typer.Option(
         0,
         "--workers",
+        min=0,
         help="Parallel workers for the scan (0 = auto: cgroup/affinity-aware, leaves CPU "
         "headroom free). Explicit value overrides the auto budget.",
     ),
     deep: bool = typer.Option(False, "--deep", help="Use neural embeddings (accurate, slower)"),
-    limit: int = typer.Option(20, "--limit", help="Max anomaly families to display (default: 20)"),
+    limit: int = typer.Option(20, "--limit", min=1, help="Show at most this many problems."),
     sort_by: str = typer.Option(
-        "recent",
+        "severity",
         "--sort-by",
-        help="Order anomaly families by: recent (newest first, default) | severity | time | service",
+        help="Order: severity (worst first, default), recent, time or service.",
     ),
     turbo: bool = typer.Option(
         False,
@@ -1197,7 +1143,7 @@ def analyze(
         -1,
         "--headroom",
         help="CPU cores to leave free for your other work when auto-scaling "
-        "(default: ~25%% of cores, at least 1).",
+        "(default: about a quarter, at least 1).",
     ),
     max_exact_lines: int = typer.Option(
         0,
@@ -1219,12 +1165,10 @@ def analyze(
     model: str = typer.Option(
         "",
         "--model",
-        help="Path to a trained model from `loglens train` — uses the supervised head instead of the raw threshold",
+        help="Use a model of `loglens train`: NAME, NAME@VERSION, a file, or auto (the newest).",
     ),
     no_model: bool = typer.Option(
-        False,
-        "--no-model",
-        help="Ignore the bundled default model and use pure unsupervised detection",
+        False, "--no-model", help="Ignore a model that .loglens.toml names."
     ),
     rca: bool = typer.Option(
         False,
@@ -1296,7 +1240,11 @@ def analyze(
         "Env: LOGLENS_MAX_SYNONYM_VOCAB.",
     ),
 ):
-    """Analyze a log file for anomalies (fast / turbo / deep, with CI/CD gating)."""
+    """Find what is wrong in a log: every problem once, the worst first.
+
+    Example: loglens analyze app.log
+    In a pipeline: loglens analyze build.log --fail-on error
+    """
     _validate_analyze_options(sort_by, output_format, fail_on)
     if provider:
         from loglens.infrastructure.llm.config import SUPPORTED_PROVIDERS
@@ -1317,6 +1265,7 @@ def analyze(
     _load()
     _seed_everything(seed)
     as_json = output_format.strip().lower() == "json"
+    _show_details(verbose)
     # Set unconditionally: `console` is a module singleton, so a prior JSON run
     # would otherwise leave it quiet and silence this terminal run.
     console.quiet = as_json
@@ -1330,6 +1279,25 @@ def analyze(
     except InvalidSourceError as _e:
         _report_error(str(_e), as_json)
         raise typer.Exit(code=1) from None
+
+    model_path = "" if no_model else model.strip()
+    if model_path:
+        from loglens.application import models
+
+        if model_path == "auto":
+            model_path = models.newest()
+            if not model_path:
+                console.print("[yellow]No trained model yet.[/yellow] Make one: loglens train FILE")
+        elif turbo:
+            console.print("[yellow]--turbo does not use a model.[/yellow]")
+    if model_path:
+        try:
+            trained = models.find(model_path)
+        except (FileNotFoundError, LogLensError) as exc:
+            missing = "there is no such file and no model of that name (`loglens models list`)"
+            why = missing if isinstance(exc, FileNotFoundError) else str(exc)
+            _report_error(f"Could not load model '{model_path}': {why}", as_json)
+            raise typer.Exit(code=1) from None
 
     # --- self-tuning load distribution -----------------------------------
     # For a plain `analyze <file>`, decide by ourselves whether the file is big
@@ -1350,20 +1318,9 @@ def analyze(
         if plan.strategy == "scan":
             use_parallel = True
             mb = plan.size_bytes / 1e6
-            note = ""
-            if deep:
-                note = (
-                    " [dim](deep embeddings run per slice; results are per-slice "
-                    "approximate — --no-auto-scale for the exact whole-file run)[/dim]"
-                )
-            elif model and model.strip():
-                note = (
-                    " [dim](the supervised head runs per slice; results are per-slice "
-                    "approximate — --no-auto-scale for the exact whole-file run)[/dim]"
-                )
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] large input (~{plan.est_lines:,} lines, "
-                f"{mb:,.0f} MB): auto-distributing across cores (anomaly families)." + note,
+            _detail(
+                f"large input (~{plan.est_lines:,} lines, "
+                f"{mb:,.0f} MB): auto-distributing across cores.",
                 highlight=False,
             )
 
@@ -1374,13 +1331,6 @@ def analyze(
         eff_workers = worker_budget(headroom=(None if headroom < 0 else headroom))
 
     if use_parallel and _is_local_file(source):
-        # Resolve the supervised head so the distributed path applies it per
-        # slice too (deep mode encodes its own embeddings and ignores the head).
-        p_model, p_used_default = ("", False)
-        if not deep:
-            p_model, p_used_default = _resolve_model_path(
-                model, no_model, source, profile, state_dir
-            )
         _run_parallel(
             source,
             mode=("deep" if deep else "fast"),
@@ -1389,17 +1339,17 @@ def analyze(
             limit=limit,
             as_json=as_json,
             started=_run_start,
-            model=p_model,
-            used_default=p_used_default,
+            model="" if deep else model_path,
+            sort_by=sort_by.strip().lower(),
         )
         return
 
     async def _run():
 
         if use_turbo:
-            console.print(f"\n[bold cyan][LogLens][/bold cyan] Source: [yellow]{source}[/yellow]")
-            console.print(
-                "[bold cyan][LogLens][/bold cyan] Mode: [bold magenta]⚡ Turbo (parallel scan)[/bold magenta] "
+            _detail(f"\nSource: [yellow]{source}[/yellow]")
+            _detail(
+                "Mode: [bold magenta]⚡ Turbo (parallel scan)[/bold magenta] "
                 "[dim]— unsupervised; signals: frequency + severity + keywords "
                 "(skips embeddings, timing & the model)[/dim]"
             )
@@ -1411,13 +1361,13 @@ def analyze(
                         turbo_scan, source, workers=(eff_workers if eff_workers else None)
                     ),
                 )
-            console.print(f"[bold cyan][LogLens][/bold cyan] Workers: [bold]{res.workers}[/bold]")
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] Lines: [bold]{res.parsed_lines:,}[/bold] parsed "
+            _detail(f"Workers: [bold]{res.workers}[/bold]")
+            _detail(
+                f"Lines: [bold]{res.parsed_lines:,}[/bold] parsed "
                 "[dim](turbo counts parsed lines directly)[/dim]"
             )
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] Unique templates: [bold]{len(res.templates):,}[/bold]  "
+            _detail(
+                f"Unique templates: [bold]{len(res.templates):,}[/bold]  "
                 f"(redundancy [green]{res.redundancy() * 100:.1f}%[/green])"
             )
             anomalies = res.anomalies()
@@ -1425,47 +1375,27 @@ def analyze(
                 {"level": a.level, "count": a.count, "score": a.score} for a in anomalies
             ]
             is_incident, inc_score, inc_reasons = _assess_incident(_assess_items, res.parsed_lines)
-            incident_flag = " [bold red blink]⚠ INCIDENT[/bold red blink]" if is_incident else ""
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] Anomalies: "
-                f"[bold red]{len(anomalies):,}[/bold red] 🚨{incident_flag}"
-            )
-            if is_incident:
-                console.print(
-                    f"[bold red][LogLens][/bold red] Incident score: "
-                    f"[bold]{inc_score:.2f}[/bold] [dim]— {'; '.join(inc_reasons)}[/dim]"
-                )
-            console.print(
-                "[dim]      (turbo is a fast unsupervised scan — counts differ from the "
-                "default supervised model by design; drop --turbo for the model's verdict)[/dim]"
+            _detail(
+                "A quick scan by words, level and rarity; without --turbo LogLens looks closer."
             )
 
-            display = anomalies[:limit]
-            if display:
-                console.print()
-                blocks = []
-                for a in display:
-                    col = _level_color(a.level)
-                    head = (
-                        f"[{col}]\\[{_esc(a.level)}][/{col}] [yellow]{_esc(a.service)}[/yellow] "
-                        f"[dim](×{a.count:,}, score {a.score:.2f})[/dim]  {_esc(a.sample[:100])}"
-                    )
-                    why = _esc("; ".join(a.reasons) or "no signals")
-                    blocks.append(f"{head}\n   [dim]↳ why: {why}[/dim]")
-                console.print(
-                    Panel(
-                        "\n\n".join(blocks),
-                        title=f"[bold red]TOP ANOMALIES ({len(anomalies)} total)[/bold red]",
-                        border_style="red",
-                    )
-                )
-                if len(anomalies) > limit:
-                    console.print(
-                        f"[dim]... and {len(anomalies) - limit} more "
-                        f"(use --limit {limit * 2} to see more)[/dim]"
-                    )
-            else:
-                console.print("\n[bold green] No anomalies detected![/bold green]")
+            if not as_json:
+                show_report(
+                    console,
+                    [
+                        Problem(a.level, a.sample, a.count, program(a.service), reasons=list(a.reasons or []))
+                        for a in anomalies
+                    ],
+                    lines=res.parsed_lines, limit=limit,
+                    note=f"Incident: {'; '.join(inc_reasons)}" if is_incident else "",
+                    always=[
+                        Problem(t.level, t.sample, t.count, program(t.service))
+                        for t in res.templates
+                        if not t.is_anomaly() and get_severity(t.level) <= 3
+                        and not any(r.startswith("state printed") for r in t.reasons)
+                    ],
+                    verbose=verbose,
+                )  # fmt: skip
 
             rca_result = None
             rca_entries = []
@@ -1542,20 +1472,17 @@ def analyze(
             _apply_fail_on(fail_on, turbo_items)
             return  # turbo done — skip the classic pipeline
 
-        console.print(f"\n[bold cyan][LogLens][/bold cyan] Source: [yellow]{source}[/yellow]")
+        _detail(f"\nSource: [yellow]{source}[/yellow]")
         entries, line_count, fmt, fmt_conf, _layout = await _collect_entries(source)
         sample_entry = entries[0] if entries else None
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Detected format: [yellow]{fmt}[/yellow] "
-            f"[dim](confidence {fmt_conf:.0%})[/dim]"
-        )
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Lines: [bold]{line_count:,}[/bold] read "
-            f"→ [bold]{len(entries):,}[/bold] parsed"
-        )
+        _detail(f"Detected format: [yellow]{fmt}[/yellow] [dim](confidence {fmt_conf:.0%})[/dim]")
+        _detail(f"Lines: [bold]{line_count:,}[/bold] read → [bold]{len(entries):,}[/bold] parsed")
 
         if dry_run:
-            console.print("[bold cyan][LogLens][/bold cyan] --dry-run: stopping before processing.")
+            console.print(
+                f"{line_count:,} lines, {len(entries):,} entries, format {fmt} "
+                f"({fmt_conf:.0%} sure)", highlight=False,
+            )  # fmt: skip
             return
 
         if not entries:
@@ -1571,13 +1498,13 @@ def analyze(
             return
 
         if deep:
-            console.print(
-                "[bold cyan][LogLens][/bold cyan] Mode: [bold magenta]🧠 Deep (neural embeddings)[/bold magenta] "
+            _detail(
+                "Mode: [bold magenta]🧠 Deep (neural embeddings)[/bold magenta] "
                 "[dim]— signals: neural embeddings + clustering + timing + severity + keywords[/dim]"
             )
         else:
-            console.print(
-                "[bold cyan][LogLens][/bold cyan] Mode: [bold green]⚙ Fast (TF-IDF embeddings)[/bold green] "
+            _detail(
+                "Mode: [bold green]⚙ Fast (TF-IDF embeddings)[/bold green] "
                 "[dim]— signals: TF-IDF clustering + timing + severity + keywords[/dim]"
             )
         # --- self-learning baseline (zero-touch memory) ---
@@ -1599,148 +1526,38 @@ def analyze(
                 entries, RunConfig(mode="deep" if deep else "fast", seed=seed), baseline=_baseline
             )
         anomalies, labels = _det.anomalies, _det.labels
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Unique templates: "
-            f"[bold]{_det.meta.get('unique_templates', 0):,}[/bold]"
-        )
+        _detail(f"Unique templates: [bold]{_det.meta.get('unique_templates', 0):,}[/bold]")
         summary = cluster_summary(labels)
 
         if learn:
             _anom_ids = {id(a) for a in anomalies}
             _flagged_mask = [id(e) in _anom_ids for e in entries]
             _updated = _bstore.update_baseline(_baseline, entries, _flagged_mask)
-            try:
-                _bstore.save_baseline(_bkey, _updated, _sdir)
-                console.print(
-                    f"[bold cyan][LogLens][/bold cyan] 📚 baseline updated: "
-                    f"[bold]{_updated['total']:,}[/bold] normal lines learned across "
-                    f"[bold]{_updated['learned_runs']}[/bold] run(s), "
-                    f"{len(_updated['templates']):,} known templates"
-                    + ("" if _baseline else " [dim](first run — cold; next run is smarter)[/dim]")
-                )
-            except OSError as _exc:
-                console.print(f"[dim][LogLens] baseline not saved: {_exc}[/dim]")
-
-            # Auto-prepare the supervised head from usage: bank this run's features +
-            # the detector's own verdicts (pseudo-labels), fit when enough of both
-            # classes accumulate. Lets the user switch to --model auto with no train
-            # step. (It imitates the unsupervised detector; real gains need labels.)
-            try:
-                import numpy as _np
-
-                from loglens.application import autotrain as _autotrain
-                from loglens.detection.benchmark import build_feature_matrix as _bfm
-
-                # No more rows than are kept anyway.
-                _recent = entries[-_autotrain.MAX_ROWS :]
-                _scores_at = _np.array(
-                    [getattr(e, "anomaly_score", 0.0) for e in _recent], dtype=float
-                )
-                _feats = _bfm(_recent, _scores_at)
-                _ymask = _np.array(
-                    [1 if f else 0 for f in _flagged_mask[-_autotrain.MAX_ROWS :]], dtype=int
-                )
-                _auto_path, _auto_ready = _autotrain.record_and_maybe_fit(
-                    _bkey, _feats, _ymask, _sdir
-                )
-            except Exception:
-                _auto_path, _auto_ready = None, False
-
-        # --- supervised: explicit model, else bundled default, else unsupervised ---
-        # `--model auto` uses the head auto-trained from this source's own usage.
-        # (Local copies so we never rebind the enclosing analyze() params.)
-        model_sel = model
-        no_model_eff = no_model
-        if model_sel.strip().lower() == "auto":
-            from loglens.application import autotrain as _at
-
-            _amp = _at.auto_model_path(_bstore.baseline_key(source, profile), state_dir or None)
-            if os.path.isfile(_amp):
-                model_sel = _amp
-            else:
-                console.print(
-                    "[yellow][LogLens][/yellow] No auto-trained head yet — keep running "
-                    "`analyze` (with learning on) to build one; using unsupervised for now."
-                )
-                model_sel = ""
-                no_model_eff = True
-        model_path = model_sel
-        used_default = False
-        if not model_sel and not no_model_eff:
-            try:
-                from importlib.resources import files
-
-                from loglens.application.api import default_head_applies
-
-                cand = files("loglens") / "assets" / "default_model.npz"
-                if not default_head_applies(fmt):
-                    console.print(
-                        "[bold cyan][LogLens][/bold cyan] Model:      [dim]none - the bundled "
-                        f"model is trained on BGL/HPC logs, not {fmt}; using unsupervised "
-                        "detection (`loglens train` builds one for your logs)[/dim]"
-                    )
-                elif cand.is_file():
-                    model_path = str(cand)
-                    used_default = True
-            except Exception as exc:
-                console.print(
-                    "[yellow][LogLens][/yellow] Could not locate the bundled model "
-                    f"({type(exc).__name__}: {exc}); continuing with unsupervised "
-                    "detection."
-                )
-                model_path = ""
+        else:
+            _updated = None
 
         if model_path:
-            import numpy as _np
+            import numpy as np
 
-            from loglens.detection.benchmark import SupervisedHead, build_feature_matrix
+            from loglens.application import models
 
-            head = None
-            try:
-                head = SupervisedHead.load(model_path)
-            except Exception as exc:
-                why = (
-                    "file not found"
-                    if isinstance(exc, FileNotFoundError)
-                    else "not a LogLens model file (create one with `loglens train`)"
-                )
-                if not used_default:
-                    _report_error(f"Could not load model '{model_path}': {why}", as_json)
-                    raise typer.Exit(code=1) from exc
-                # Never let the optional bundled model stop an analysis.
+            keep, sure, new = trained.predict(
+                entries, np.array([getattr(e, "anomaly_score", 0.0) for e in entries], dtype=float)
+            )
+            keep &= ~new | np.array([_keep_info_anomaly(e) for e in entries], dtype=bool)
+            for e, kept, s, n in zip(
+                entries, keep.tolist(), sure.tolist(), new.tolist(), strict=True
+            ):
+                e.anomaly_score = s
+                if kept:
+                    e.anomaly_reasons = [models.reason(s, n), *(e.anomaly_reasons or [])]
+            anomalies = [e for e, kept in zip(entries, keep, strict=True) if kept]
+            strange = trained.strange(entries)
+            if strange > models.STRANGE:
                 console.print(
-                    "[yellow][LogLens][/yellow] The bundled model could not be loaded; "
-                    "continuing with unsupervised detection."
+                    f"[yellow]{strange:.0%} of these lines are of kinds that this model never "
+                    "saw.[/yellow] Train it again with newer lines."
                 )
-                model_path = ""
-        if model_path and head is not None:
-            if used_default:
-                console.print(
-                    "[bold cyan][LogLens][/bold cyan] Model:      "
-                    "[magenta]bundled default[/magenta] "
-                    "[dim](trained on BGL/HPC logs; `loglens train` for your own; "
-                    "--no-model to disable)[/dim]"
-                )
-            else:
-                console.print(
-                    f"[bold cyan][LogLens][/bold cyan] Model:      "
-                    f"[magenta]{model_path}[/magenta] [dim](supervised head)[/dim]"
-                )
-            _scores = _np.array([getattr(e, "anomaly_score", 0.0) for e in entries], dtype=float)
-            _keep = _np.asarray(head.predict(build_feature_matrix(entries, _scores)), dtype=bool)
-            if used_default:
-                from loglens.application.api import default_head_protected
-
-                _protected = default_head_protected(entries, _scores)
-                _rescued = int((_protected & ~_keep).sum())
-                _keep |= _protected
-                if _rescued:
-                    console.print(
-                        f"[dim][LogLens] Kept {_rescued} high-confidence error(s) the bundled "
-                        "model would have filtered (errors are rare in this log, so each one "
-                        "counts)[/dim]"
-                    )
-            anomalies = [e for e, k in zip(entries, _keep, strict=False) if k]
 
         if explain:
             ranked = sorted(entries, key=lambda e: getattr(e, "anomaly_score", 0.0), reverse=True)[
@@ -1762,69 +1579,9 @@ def analyze(
                 )
             )
 
-        # Use len(anomalies) — actual score-flagged count, not just noise points
-        n_anomalies = len(anomalies)
-        incident_flag = ""
-        inc_score = 0.0
-        inc_reasons: list[str] = []
-        if n_anomalies > 0:
-            _assess_items = [
-                {"level": a.level, "count": 1, "score": getattr(a, "anomaly_score", 0.0)}
-                for a in anomalies
-            ]
-            is_incident, inc_score, inc_reasons = _assess_incident(_assess_items, len(entries))
-            if is_incident:
-                incident_flag = " [bold red blink]⚠ INCIDENT[/bold red blink]"
-
-        # --- category-wise breakdown ---
-        level_counts: dict = {}
-        for a in anomalies:
-            lvl = a.level.upper()
-            level_counts[lvl] = level_counts.get(lvl, 0) + 1
-
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Clusters found: [bold]{summary['clusters']}[/bold]"
-        )
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Anomalies detected: "
-            f"[bold red]{n_anomalies:,}[/bold red] 🚨{incident_flag}"
-        )
-        if incident_flag:
-            console.print(
-                f"[bold red][LogLens][/bold red] Incident score: "
-                f"[bold]{inc_score:.2f}[/bold] [dim]— {'; '.join(inc_reasons)}[/dim]"
-            )
-
-        # print breakdown tree
-        ordered_levels = [lvl for lvl in CATEGORY_ORDER if lvl in level_counts]
-        # also catch any unexpected levels
-        for lvl in level_counts:
-            if lvl not in ordered_levels:
-                ordered_levels.append(lvl)
-        for idx, lvl in enumerate(ordered_levels):
-            is_last = idx == len(ordered_levels) - 1
-            branch = "└──" if is_last else "├──"
-            color = RICH_STYLES.get(lvl, RICH_STYLE_DEFAULT)
-            console.print(
-                f"[bold cyan]          {branch}[/bold cyan] "
-                f"[{color}]{lvl:<10}[/{color}] : [bold]{level_counts[lvl]:,}[/bold]"
-            )
-
-        # Every entry has been parsed, embedded and scored by this point; this is
-        # only the tally shown to the user. It used to push each entry through a
-        # thread pool just to count it (~100 µs per entry, about a third of an
-        # exact-mode run on 100k lines).
-        stats = {"processed": len(entries), "skipped": 0}
-
-        console.print(
-            f"\n[bold cyan][LogLens][/bold cyan] Processed: [bold green]{stats['processed']:,}[/bold green]"
-        )
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Skipped:   [bold red]{stats['skipped']}[/bold red]"
-        )
-
         # --- severity ranking (suppress INFO false positives) ---
-        filtered_anomalies = [a for a in anomalies if _keep_info_anomaly(a)]
+        # A trained model has the last word, also about INFO lines.
+        filtered_anomalies = [a for a in anomalies if model_path or _keep_info_anomaly(a)]
 
         # Sort the *members* (affects which sample/reasons a family shows first).
         if sort_by == "severity":
@@ -1835,97 +1592,47 @@ def analyze(
 
         # --- Phase 1: template grouping (families, ×N) ---
         groups = group_anomalies(filtered_anomalies)
+        incident, inc_score, inc_reasons = _assess_incident(
+            [{"level": g.level, "count": g.count, "score": g.max_score} for g in groups],
+            len(entries),
+        )
+        _detail(
+            f"{summary['clusters']} clusters, {len(anomalies):,} unusual lines, "
+            f"incident score {inc_score:.2f}"
+        )
 
         # Routineness (D11) — descriptive badge only, never changes a score.
-        from loglens.detection.routineness import compute_routineness, confidence_label
-        from loglens.detection.timeutil import humanize_delta, humanize_span, parse_ts
+        from loglens.detection.routineness import compute_routineness
+        from loglens.detection.timeutil import time_of
 
         _rmap = compute_routineness(entries, baseline=_baseline)
 
-        # Per-family time span (from member timestamps) + a global "now" anchor so
-        # the display can order by recency and show when each family last fired.
-        _gtimes: dict[int, tuple] = {}
-        _anchor = None
-        for g in groups:
-            dts = [parse_ts(filtered_anomalies[i].timestamp) for i in g.indices]
-            dts = [d for d in dts if d is not None]
-            first_dt, last_dt = (min(dts), max(dts)) if dts else (None, None)
-            _gtimes[id(g)] = (first_dt, last_dt)
-            if last_dt and (_anchor is None or last_dt > _anchor):
-                _anchor = last_dt
-
-        # --- Family display order (newest-first by default) ---
-        _MIN_DT = __import__("datetime").datetime.min
-        if sort_by == "recent":
-            groups.sort(key=lambda g: _gtimes[id(g)][1] or _MIN_DT, reverse=True)
-        elif sort_by == "time":
-            groups.sort(key=lambda g: _gtimes[id(g)][0] or _MIN_DT)
-        elif sort_by == "service":
-            groups.sort(key=lambda g: (g.service, -g.max_score))
-        # "severity" keeps group_anomalies' score-desc order
-
-        def _conf_color(label: str) -> str:
-            head = label.split()[0]
-            return {"High": "red", "Medium": "yellow", "Low": "green"}.get(head, "dim")
-
-        def _when_str(gid: int, count: int) -> str:
-            first_dt, last_dt = _gtimes[gid]
-            if last_dt is None:
-                return "no timestamp"
-            parts = [f"last {last_dt.strftime('%Y-%m-%d %H:%M:%S')}"]
-            if _anchor is not None:
-                parts.append(humanize_delta(_anchor - last_dt))
-            if count > 1 and first_dt is not None and first_dt != last_dt:
-                parts.append(f"span {humanize_span(first_dt, last_dt)}")
-            return " · ".join(parts)
-
-        if groups:
-            display = groups[:limit]
-            console.print()
-            from loglens.detection.diagnosis import diagnose as _diagnose
-
-            blocks = []
-            for g in display:
-                col = _level_color(g.level)
-                r = _rmap.get(g.template)
-                conf, _ = confidence_label(g.max_score, r)
-                _d = _diagnose(g.sample, [], level=g.level)
-                _chip, _icol = _IMPACT_STYLE.get(_d.impact, ("❓ Unknown", "dim"))
-                head = (
-                    f"[{_icol}]{_chip.split()[0]}[/{_icol}] "
-                    f"[{col}]\\[{_esc(g.level)}][/{col}] [yellow]{_esc(g.service)}[/yellow] "
-                    f"[dim](×{g.count:,} · score {g.max_score:.2f} · {_when_str(id(g), g.count)})[/dim]"
-                    f"  {_esc(g.sample[:100])}"
-                )
-                why = "; ".join(getattr(g, "reasons", []) or []) or "no signals"
-                if r is not None and r.note:
-                    why = f"{why}; {r.note}"
-                why = _esc(why)
-                badge = (
-                    f"   [dim]↳ why: {why}[/dim]  "
-                    f"[[{_conf_color(conf)}]confidence: {conf}[/{_conf_color(conf)}]]"
-                )
-                blocks.append(f"{head}\n{badge}")
-            console.print(
-                Panel(
-                    "\n\n".join(blocks),
-                    title=f"[bold red]ANOMALY FAMILIES ({len(groups)} families, "
-                    f"{len(filtered_anomalies)} events)[/bold red] "
-                    f"[dim]— newest first[/dim]"
-                    if sort_by == "recent"
-                    else f"[bold red]ANOMALY FAMILIES ({len(groups)} families, "
-                    f"{len(filtered_anomalies)} events)[/bold red]",
-                    border_style="red",
-                )
+        problems = problems_of(filtered_anomalies, groups)
+        if _updated is not None:
+            _updated["problems"] = remember(
+                problems, _baseline.get("problems") if _baseline else None, time.time()
             )
-            if len(groups) > limit:
-                console.print(
-                    f"[dim]... and {len(groups) - limit} more families "
-                    f"(use --limit {limit * 2} to see more, or `loglens explain` for detail)[/dim]"
+            try:
+                _bstore.save_baseline(_bkey, _updated, _sdir)
+                _detail(
+                    f"Learned {_updated['total']:,} normal lines of {len(_updated['templates']):,} "
+                    f"kinds in {_updated['learned_runs']} run(s)"
                 )
+            except OSError as _exc:
+                console.print(f"[yellow]What was learned could not be saved:[/yellow] {_esc(_exc)}")
+        if not as_json:
+            show_report(
+                console, problems, lines=max(line_count, len(entries)), limit=limit, order=sort_by.strip().lower(),
+                note=f"Incident: {'; '.join(inc_reasons)}" if incident else "",
+                always=[] if model_path else left_out(entries, anomalies), verbose=verbose,
+            )  # fmt: skip
+        _gtimes = {id(g): [time_of(filtered_anomalies[i]) for i in g.indices] for g in groups}
+        if groups:
             suppressed = len(anomalies) - len(filtered_anomalies)
             if suppressed:
-                console.print(f"[dim]{suppressed} INFO-level false positives suppressed[/dim]")
+                _detail(
+                    f"[dim]{suppressed} unusual INFO lines without a sign of failure left out[/dim]"
+                )
 
             # --- calibrated alert budget (D14): measured alerts/day vs budget --------
             from loglens.detection.calibration import calibrate
@@ -1949,41 +1656,16 @@ def analyze(
                     f"[yellow]{b.service}[/yellow] ~{b.measured_per_day:g}/day" for b in _over[:4]
                 ]
                 basis = _over[0].basis
-                console.print(
-                    f"[dim][LogLens] Alert budget (~{alert_budget:g}/day/service): "
+                _detail(
+                    f"[dim]Alert budget (~{alert_budget:g}/day/service): "
                     f"⚠ over for {', '.join(parts)}"
                     + (f" [dim](rate {basis})[/dim]" if basis != "measured" else "")
                     + "[/dim]"
                 )
             elif _budgets:
-                console.print(
-                    f"[dim][LogLens] Alert budget (~{alert_budget:g}/day/service): "
-                    "✓ within budget[/dim]"
-                )
+                _detail(f"[dim]Alert budget (~{alert_budget:g}/day/service): ✓ within budget[/dim]")
         else:
-            console.print("\n[bold green] No anomalies detected![/bold green]")
-            _warn_model_found_nothing(model_path, used_default, 0)
-
-        # --- recommend the supervised head (second opinion) when we ran unsupervised ---
-        # Fire on the zero-config path (no explicit model requested). Gate on the
-        # user's own `--model` choice, NOT on `model_path`: `model_path` also picks
-        # up the *bundled* default head, which would wrongly suppress the hint. If
-        # the user already asked for a specific model (incl. `--model auto`), stay quiet.
-        if not as_json and not model.strip():
-            from loglens.application import autotrain as _at2
-
-            _amp2 = _at2.auto_model_path(_bstore.baseline_key(source, profile), state_dir or None)
-            if os.path.isfile(_amp2):
-                console.print(
-                    "[dim][LogLens] 🤖 A supervised head trained on your usage is ready — "
-                    "rerun with [magenta]--model auto[/magenta] for a second opinion.[/dim]"
-                )
-            elif groups and learn:
-                console.print(
-                    "[dim][LogLens] Not the results you expected? LogLens is auto-building a "
-                    "supervised head from your usage (use it later with [magenta]--model auto"
-                    "[/magenta]); for labelled data, [magenta]loglens train <file>[/magenta].[/dim]"
-                )
+            _warn_model_found_nothing(model_path, 0)
 
         # --- AI root-cause analysis (classic path) ---
         # Phase 1: send ONE representative entry per family (×N in message) — far cheaper tokens
@@ -2022,7 +1704,7 @@ def analyze(
                 "deep" if deep else "fast",
                 line_count,
                 len(entries),
-                bool(incident_flag),
+                incident,
                 classic_items,
                 alert_budget,
             )
@@ -2043,8 +1725,8 @@ def analyze(
     with no_gc():
         asyncio.run(_run())
     _elapsed = time.perf_counter() - _run_start
-    console.print(
-        f"[bold cyan][LogLens][/bold cyan] ✓ completed in [bold]{_elapsed:.2f}s[/bold]",
+    _detail(
+        f"✓ completed in [bold]{_elapsed:.2f}s[/bold]",
         highlight=False,
     )
 
@@ -2091,7 +1773,10 @@ def explain(
         "--now",
         help="Anchor the window to wall-clock now instead of the log's newest event.",
     ),
-    top: int = typer.Option(20, "--top", help="Max error cards to show (most recent first)."),
+    top: int = typer.Option(20, "--top", min=1, help="Show at most this many problems."),
+    sort_by: str = typer.Option(
+        "severity", "--sort-by", help="Order: severity (worst first, default) or recent."
+    ),
     buckets: int = typer.Option(24, "--buckets", help="Sparkline resolution across the window."),
     plain: bool = typer.Option(
         False,
@@ -2113,11 +1798,13 @@ def explain(
         False, "--no-learn", help="Ignore the learned baseline (explain reads it, never writes)."
     ),
 ):
-    """Explain anomalies as descriptive incident cards — when it happened, how often
-    (frequency + timeline), and where (polished stack trace / source location) —
-    within a time window (default: the last 24h of the log)."""
+    """The problems of a log with their place in the code, the path there and what followed.
+
+    Without a time range: the last 24 hours of the log.
+    """
     source = _require_source(source or path or "", "explain")
     output_format = _choice(output_format, _FORMAT_CHOICES, "--format")
+    sort_by = _choice(sort_by, ("severity", "recent"), "--sort-by")
     impact_filter = _choice(impact_filter, _IMPACT_CHOICES, "--impact", allow_empty=True)
     dur = _parse_last(last)
     since_dt = _parse_bound(since, "--since")
@@ -2126,18 +1813,14 @@ def explain(
         raise typer.BadParameter(f"{since!r} is after --until {until!r}", param_hint="--since")
     import datetime as _dt
 
-    from rich.markup import escape
-
     from loglens.application.api import analyze_entries as _analyze_entries
     from loglens.detection.grouping import group_anomalies as _group
     from loglens.detection.routineness import compute_routineness, confidence_label
     from loglens.detection.run import RunConfig
     from loglens.detection.timeutil import (
         bucketize,
-        humanize_delta,
-        humanize_span,
-        parse_ts,
         sparkline,
+        time_of,
     )
     from loglens.detection.trace import primary_site, raw_block, reconstruct_trace
 
@@ -2172,7 +1855,7 @@ def explain(
     rmap = compute_routineness(entries, baseline=_baseline)
 
     # --- resolve the time window ------------------------------------------- #
-    dated = [(a, parse_ts(getattr(a, "timestamp", ""))) for a in anoms]
+    dated = [(a, time_of(a)) for a in anoms]
     parsed = [(a, d) for a, d in dated if d is not None]
     undated = [a for a, d in dated if d is None]
 
@@ -2185,12 +1868,12 @@ def explain(
         in_window = [(a, d) for a, d in parsed if win_lo <= d <= win_hi]
         windowed = True
     else:  # no usable timestamps — explain everything, and say so
-        in_window = parsed
-        windowed = False
+        in_window = dated  # type: ignore[assignment]
+        undated, windowed = [], False
 
     # --- group the in-window anomalies ------------------------------------- #
     win_anoms = [a for a, _ in in_window]
-    win_dts = {id(a): d for a, d in in_window}
+    win_dts = {id(a): d for a, d in in_window if d is not None}
     groups = _group(
         win_anoms,
         scores=[a.score for a in win_anoms],
@@ -2288,6 +1971,8 @@ def explain(
             }
         )
 
+    if sort_by == "severity":
+        records.sort(key=lambda r: (max(2, get_severity(r["level"])), -r["score"], -r["count"]))
     explain_incidents = _build_incidents(source, records)
 
     _imp = impact_filter.strip().lower()
@@ -2320,194 +2005,15 @@ def explain(
         print(json.dumps(payload, indent=2))
         return
 
-    _conf_color = {"High": "red", "Medium": "yellow", "Low": "green"}
-
-    _shown_events = sum(r["count"] for r in records)
-    _filter_note = f" · filtered to {_imp}" if _imp else ""
-
-    console.print()
     if windowed and win_lo is not None and win_hi is not None:
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Explaining [bold]{_shown_events}[/bold] anomaly "
-            f"events in [bold]{len(records)}[/bold] families "
-            f"[dim]· window {win_lo.strftime('%Y-%m-%d %H:%M')} → {win_hi.strftime('%Y-%m-%d %H:%M')} "
-            f"({'wall-clock' if now else 'newest event'} − {last if not since else 'since ' + since})"
-            f"{_filter_note}[/dim]"
-        )
+        where = f"{win_lo:%Y-%m-%d %H:%M} to {win_hi:%Y-%m-%d %H:%M}"
+        if not (since or until or now):
+            where += f" (the last {last} of this log)"
     else:
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Explaining [bold]{_shown_events}[/bold] anomaly "
-            f"events in [bold]{len(records)}[/bold] families "
-            f"[dim]· no parseable timestamps — showing all (time window not applied){_filter_note}[/dim]"
-        )
-    if undated:
-        console.print(
-            f"[dim][LogLens] {len(undated)} undated event(s) excluded from the window view.[/dim]"
-        )
-
-    if not records:
-        console.print("\n[bold green] No anomalies in this window.[/bold green]")
-        return
-
-    recurring = sorted(records, key=lambda r: r["count"], reverse=True)
-    if recurring and recurring[0]["count"] > 1:
-        t = Table(
-            title="Most frequent in window", title_style="bold cyan", box=None, pad_edge=False
-        )
-        t.add_column("×", justify="right", style="bold")
-        t.add_column("Level")
-        t.add_column("Service", style="yellow")
-        t.add_column("Error")
-        for rec in recurring[:5]:
-            if rec["count"] < 2:
-                continue
-            col = _level_color(rec["level"])
-            t.add_row(
-                f"{rec['count']:,}",
-                f"[{col}]{rec['level']}[/{col}]",
-                rec["service"],
-                escape(rec["message"][:60]),
-            )
-        console.print()
-        console.print(t)
-
-    _tally = {
-        k: sum(1 for r in records if r["impact"] == k)
-        for k in ("blocking", "non-blocking", "unknown")
-    }
-    console.print(
-        f"[dim][LogLens] Impact:[/dim] [red]⛔ {_tally['blocking']} blocking[/red] · "
-        f"[yellow]⚠ {_tally['non-blocking']} non-blocking[/yellow] · "
-        f"[dim]❓ {_tally['unknown']} unknown[/dim]"
-    )
-
-    _origin_word = {
-        "your_code": "your code",
-        "dependency": "dependency",
-        "upstream_service": "upstream service",
-        "system": "system",
-        "unknown": "unknown",
-    }
-    if explain_incidents:
-        lines = []
-        for inc in explain_incidents:
-            col = _level_color(inc["level"])
-            span = inc["span_seconds"]
-            span_s = f"{span // 60}m" if span >= 60 else f"{span}s"
-            chain = " → ".join(inc["services"][:6]) or "—"
-            rc = inc["root_cause"]
-            ow = _origin_word.get(rc["origin"], rc["origin"])
-            detail = f" ({escape(rc['origin_detail'])})" if rc.get("origin_detail") else ""
-            lines.append(
-                f"[bold]{inc['id']}[/bold]  [{col}]{inc['level']}[/{col}] · "
-                f"{inc['events']} events · {span_s} · [yellow]{escape(chain)}[/yellow]\n"
-                f"   [dim]root cause:[/dim] [bold]{ow}[/bold]{detail} [dim]— "
-                f"{escape(rc['message'][:70])}[/dim]"
-            )
-        console.print()
-        console.print(
-            Panel(
-                "\n\n".join(lines),
-                title=f"[bold red]INCIDENTS ({len(explain_incidents)})[/bold red]",
-                border_style="red",
-                title_align="left",
-            )
-        )
-
-    anchor_dt = win_hi or newest
-    for rec in records[:top]:
-        col = _level_color(rec["level"])
-        ilabel, icolor = _IMPACT_STYLE.get(rec["impact"], ("❓ Unknown", "dim"))
-        lines = []
-
-        lines.append(f"[bold]What[/bold]    {escape(rec['headline'])}")
-
-        impact_help = {
-            "blocking": "halted this request / flow",
-            "non-blocking": "system kept running",
-            "unknown": "impact unclear",
-        }[rec["impact"]]
-        lines.append(
-            f"[bold]Impact[/bold]  [{icolor}]{ilabel}[/{icolor}] — {impact_help}  "
-            f"[dim]({escape(rec['impact_reason'])})[/dim]"
-        )
-
-        ow = _origin_word.get(rec["origin"], rec["origin"])
-        odetail = (
-            f" [magenta]{escape(rec['origin_detail'])}[/magenta]"
-            if rec.get("origin_detail")
-            else ""
-        )
-        lines.append(f"[bold]Origin[/bold]  {ow}{odetail}")
-
-        if rec["_last_dt"]:
-            when = f"last [bold]{rec['_last_dt'].strftime('%Y-%m-%d %H:%M:%S')}[/bold]"
-            if anchor_dt:
-                when += f" [dim]({humanize_delta(anchor_dt - rec['_last_dt'])})[/dim]"
-            if rec["count"] > 1 and rec["_first_dt"] and rec["_first_dt"] != rec["_last_dt"]:
-                when += (
-                    f" [dim]· first {rec['_first_dt'].strftime('%H:%M:%S')} "
-                    f"· span {humanize_span(rec['_first_dt'], rec['_last_dt'])}[/dim]"
-                )
-        else:
-            when = "[dim]no timestamp[/dim]"
-        lines.append(f"[bold]When[/bold]    {when}")
-
-        freq = f"[bold]{rec['count']:,}×[/bold] in window"
-        if rec["sparkline"]:
-            freq += f"   [cyan]{rec['sparkline']}[/cyan]"
-        lines.append(f"[bold]Freq[/bold]    {freq}")
-
-        diag = rec["_diag"]
-        site = rec["_site"]
-        if diag.trace_kind == "application" and site:
-            loc = f"[magenta]{escape(site.file)}[/magenta]"
-            loc += f" [bold]→ line {site.line}[/bold]" if site.line is not None else ""
-            loc += f" [dim]in {escape(site.func)}[/dim]" if site.func else ""
-            lines.append(f"[bold]File[/bold]    {loc}  [green]← your code[/green]")
-        elif diag.trace_kind == "library" and site:
-            lines.append(
-                f"[bold]File[/bold]    [magenta]{escape(site.file)}[/magenta]"
-                + (f":{site.line}" if site.line is not None else "")
-                + "  [dim]← inside a library (called from your code)[/dim]"
-            )
-        elif diag.trace_kind == "location_only" and site:
-            lines.append(
-                f"[bold]File[/bold]    [magenta]{escape(site.location())}[/magenta]  "
-                "[dim]← mentioned in the log[/dim]"
-            )
-        elif diag.trace_kind == "exception_only":
-            lines.append(
-                f"[bold]Cause[/bold]   {escape(diag.exception_type or 'exception')}  "
-                "[dim]← no source file in this log[/dim]"
-            )
-        else:  # plain — no trace at all: show the raw line so it's still actionable
-            lines.append(f"[bold]Detail[/bold]  [dim]{escape(rec['message'][:100])}[/dim]")
-
-        if not plain:
-            if rec["_frames"]:
-                lines.append(f"[bold]Trace[/bold]   {_explain_frames_str(rec['_frames'])}")
-            why = "; ".join(rec["reasons"]) or "no signals"
-            lines.append(f"[bold]Why[/bold]     [dim]{escape(why)}[/dim]")
-            cc = _conf_color.get(rec["confidence"].split()[0], "dim")
-            lines.append(
-                f"[bold]Conf[/bold]    [{cc}]{rec['confidence']}[/{cc}]  "
-                f"[dim](score {rec['score']:.2f})[/dim]"
-            )
-
-        chip = ilabel.split()[0]  # the emoji
-        title = (
-            f"[{icolor}]{chip}[/{icolor}] [{col}]{_esc(rec['level'])}[/{col}] · "
-            f"[yellow]{_esc(rec['service'])}[/yellow] · {escape(rec['message'][:70])}"
-        )
-        console.print()
-        console.print(Panel("\n".join(lines), title=title, title_align="left", border_style=col))
-
+        where = "the whole log: its lines have no time"
+    show_incident(console, records, where, len(undated), top=top, short=plain)
     if len(records) > top:
-        console.print(
-            f"[dim]... and {len(records) - top} more families "
-            f"(use --top {top * 2}, or narrow with --last / --since / --impact)[/dim]"
-        )
+        console.print(f"[dim]{len(records) - top:,} more: --top {len(records)}[/dim]")
 
 
 @app.command()
@@ -2527,7 +2033,7 @@ def ask(
         "", "--api-key", help="LLM API key (prefer env LOGLENS_LLM_API_KEY)"
     ),
 ):
-    """Ask a natural-language question about a log (AI, needs an LLM key)."""
+    """Ask a question about a log in your own words (uses an AI model, needs its key)."""
     if second is not None:
         path, question = first, second
     else:
@@ -2542,7 +2048,7 @@ def ask(
         raise typer.Exit(code=1) from None
 
     async def _run():
-        console.print(f"\n[bold cyan][LogLens][/bold cyan] Source: [yellow]{source}[/yellow]")
+        console.print(f"\nSource: [yellow]{source}[/yellow]")
         entries, _line_count, _fmt, _fmt_conf, _layout = await _collect_entries(source)
         if not entries:
             console.print("[bold red]No valid log entries found.[/bold red]")
@@ -2550,19 +2056,13 @@ def ask(
 
         from loglens.detection.run import RunConfig, run
 
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Detecting anomalies locally on [bold]{len(entries):,}[/bold] entries..."
-        )
+        console.print(f"Detecting anomalies locally on [bold]{len(entries):,}[/bold] entries...")
         anomalies = run(entries, RunConfig(mode="deep" if deep else "fast")).anomalies
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Anomalies found: [bold red]{len(anomalies):,}[/bold red]"
-        )
+        console.print(f"Anomalies found: [bold red]{len(anomalies):,}[/bold red]")
 
         try:
             cfg = LLMConfig.from_env(provider=provider, model=llm_model, api_key=api_key)
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] 🤖 Asking [bold]{cfg.provider}[/bold] ([dim]{cfg.model}[/dim])..."
-            )
+            console.print(f"🤖 Asking [bold]{cfg.provider}[/bold] ([dim]{cfg.model}[/dim])...")
 
             groups = group_anomalies(anomalies)
             ranked = [
@@ -2607,17 +2107,14 @@ def benchmark(
     limit: int = typer.Option(None, "--limit", help="Max lines to load (default: all)"),
     grid: bool = typer.Option(False, "--grid", help="Grid-search feature_weight x threshold"),
     supervised: bool = typer.Option(
-        False, "--supervised", help="Train + eval supervised (RandomForest) head"
+        False, "--supervised", help="Also train a model on the first 70% and test it on the rest."
     ),
     min_f1: float = typer.Option(None, "--min-f1", help="Fail (exit 1) if baseline F1 below this"),
 ):
     """Measure detection accuracy (precision/recall/F1) on a labeled dataset."""
     fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
     _load()
-    console.print(
-        f"\n[bold cyan][LogLens][/bold cyan] Benchmarking: [yellow]{dataset}[/yellow] "
-        f"([dim]format={fmt}[/dim])"
-    )
+    console.print(f"\nBenchmarking: [yellow]{dataset}[/yellow] ([dim]format={fmt}[/dim])")
 
     with console.status("[cyan]Parsing, embedding, detecting...[/cyan]"):
         out = cast(
@@ -2630,7 +2127,7 @@ def benchmark(
         raise typer.Exit(code=1)
 
     console.print(
-        f"[bold cyan][LogLens][/bold cyan] Loaded [bold]{out['entries']:,}[/bold] entries, "
+        f"Loaded [bold]{out['entries']:,}[/bold] entries, "
         f"[bold red]{out['positives']:,}[/bold red] labeled anomalies\n"
     )
 
@@ -2644,15 +2141,15 @@ def benchmark(
         table.add_row(name, f"{m['precision']:.3f}", f"{m['recall']:.3f}", f"{m['f1']:.3f}")
 
     baseline = out["baseline"]
-    _row("Rule + embeddings (baseline)", baseline)
+    _row("Without training", baseline)
     if "supervised" in out:
-        _row("Supervised head (RandomForest)", out["supervised"])
+        _row("After training (later 30%)", out["supervised"])
     console.print(table)
 
     if "grid_best_f1" in out:
         p = out["grid_best_params"]
         console.print(
-            f"\n[bold cyan][LogLens][/bold cyan] Grid-search best F1: "
+            f"\nGrid-search best F1: "
             f"[bold green]{out['grid_best_f1']:.3f}[/bold green] @ "
             f"feature_weight=[yellow]{p['feature_weight']}[/yellow], "
             f"threshold=[yellow]{p['flag_threshold']}[/yellow]"
@@ -2668,61 +2165,6 @@ def benchmark(
 
 
 @app.command()
-def train(
-    dataset: str = typer.Argument(..., help="Path to a LABELED log file to learn from"),
-    out: str = typer.Option(
-        "loglens-model.pkl", "--out", "-o", help="Where to save the trained model"
-    ),
-    fmt: str = typer.Option("bgl", "--format", help="Label format: bgl | jsonl | labeled"),
-    limit: int = typer.Option(None, "--limit", help="Max lines to load (default: all)"),
-    no_cv: bool = typer.Option(
-        False, "--no-cv", help="Skip cross-validation (faster, no accuracy estimate)"
-    ),
-):
-    """Train a supervised model on labeled logs, for use with `analyze --model`."""
-    fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
-    from loglens.detection.benchmark import cross_validate_supervised, load_labeled, train_and_save
-
-    console.print(
-        f"\n[bold cyan][LogLens][/bold cyan] Training on: "
-        f"[yellow]{dataset}[/yellow] [dim](format={fmt})[/dim]"
-    )
-
-    entries, labels = load_labeled(dataset, fmt=fmt, limit=limit)
-    if len(entries) == 0:
-        console.print("[bold red]No entries loaded — check the path and --format.[/bold red]")
-        raise typer.Exit(code=1)
-
-    n_pos = int(labels.sum())
-    console.print(
-        f"[bold cyan][LogLens][/bold cyan] Loaded [bold]{len(entries):,}[/bold] entries, "
-        f"[bold red]{n_pos:,}[/bold red] labeled anomalies"
-    )
-    if n_pos == 0 or n_pos == len(entries):
-        console.print("[bold red]Need both normal and anomalous lines to train.[/bold red]")
-        raise typer.Exit(code=1)
-
-    if not no_cv:
-        with console.status("[cyan]Cross-validating (5-fold)...[/cyan]"):
-            cv = cast(
-                "dict[str, Any]",
-                cross_validate_supervised(entries, labels, n_splits=5, model="rf"),
-            )
-        f1, pr, rc = cv["f1"], cv["precision"], cv["recall"]
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] Cross-validated: "
-            f"[bold green]F1 {f1['mean']:.3f} ± {f1['std']:.3f}[/bold green] "
-            f"[dim](precision {pr['mean']:.3f}, recall {rc['mean']:.3f})[/dim]"
-        )
-
-    with console.status("[cyan]Fitting final model on all data...[/cyan]"):
-        train_and_save(entries, labels, out, model="rf")
-
-    console.print(f"[bold green]✓ Model saved →[/bold green] [yellow]{out}[/yellow]")
-    console.print(f"[dim]  Use it: loglens analyze --source app.log --model {out}[/dim]")
-
-
-@app.command()
 def bench(
     source: str = typer.Argument(..., help="Log file to benchmark against"),
     modes: str = typer.Option("fast,turbo", "--modes", help="Comma-separated: fast,deep,turbo"),
@@ -2734,9 +2176,7 @@ def bench(
     if not mode_list:
         raise typer.BadParameter("give at least one mode", param_hint="--modes")
     _load()
-    console.print(
-        f"\n[bold cyan][LogLens][/bold cyan] Benchmarking [yellow]{source}[/yellow] — modes: {mode_list}"
-    )
+    console.print(f"\nBenchmarking [yellow]{source}[/yellow] — modes: {mode_list}")
     results = bench_file(source, mode_list, workers=workers)
 
     table = Table(title="LogLens Speed Benchmark", header_style="bold cyan")
@@ -2756,7 +2196,7 @@ def bench(
     if out:
         with open(out, "w", encoding="utf-8") as f:
             f.write(to_markdown(results, source))
-        console.print(f"[bold cyan][LogLens][/bold cyan] Results saved: [green]{out}[/green]")
+        console.print(f"Results saved: [green]{out}[/green]")
 
 
 @app.command("bench-suite")
@@ -2778,7 +2218,7 @@ def bench_suite(
         100, "--window", help="Window size (lines) for window-level F1 — the BGL/HDFS standard"
     ),
     supervised: bool = typer.Option(
-        False, "--supervised", help="Also benchmark the supervised head (5-fold CV RandomForest)"
+        False, "--supervised", help="Also train a model and test it on later lines."
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the full JSON report to stdout"),
 ):
@@ -2835,7 +2275,7 @@ def bench_suite(
         console.print(table)
         m, ma, tot = report.micro, report.macro, report.totals
         console.print(
-            f"\n[bold cyan][LogLens][/bold cyan] "
+            f"\n"
             f"[bold green]Window F1 {ma.get('window_f1', 0):.3f}[/bold green] "
             f"(P {ma.get('window_precision', 0):.3f} R {ma.get('window_recall', 0):.3f}, "
             f"win={window} lines) · Template F1 {ma.get('template_f1', 0):.3f} · "
@@ -2843,23 +2283,22 @@ def bench_suite(
         )
         if supervised and "supervised_f1" in ma:
             console.print(
-                f"[bold cyan][LogLens][/bold cyan] Supervised head (5-fold CV): "
+                f"Supervised head (5-fold CV): "
                 f"[bold green]F1 {ma['supervised_f1']:.3f}[/bold green] "
                 f"(P {ma['supervised_precision']:.3f} R {ma['supervised_recall']:.3f})"
             )
         console.print(
-            f"[dim][LogLens] {tot.get('lines', 0):,} lines @ "
-            f"{tot.get('lines_per_sec', 0):,.0f} lines/s[/dim]"
+            f"[dim]{tot.get('lines', 0):,} lines @ {tot.get('lines_per_sec', 0):,.0f} lines/s[/dim]"
         )
 
     if out:
         with open(out, "w", encoding="utf-8") as fh:
             json.dump(report.to_dict(), fh, indent=2)
-        console.print(f"[bold cyan][LogLens][/bold cyan] JSON report → [green]{out}[/green]")
+        console.print(f"JSON report → [green]{out}[/green]")
     if md_out:
         with open(md_out, "w", encoding="utf-8") as fh:
             fh.write(to_markdown(report))
-        console.print(f"[bold cyan][LogLens][/bold cyan] Markdown report → [green]{md_out}[/green]")
+        console.print(f"Markdown report → [green]{md_out}[/green]")
 
     if min_f1 is not None and report.micro.get("f1", 0.0) < min_f1:
         console.print(
@@ -2940,14 +2379,14 @@ def bench_fetch(
         if download and sysname in ("bgl", "thunderbird"):
             archive = loghub.DATASET_ARCHIVES[sysname][0]
             console.print(
-                f"[bold cyan][LogLens][/bold cyan] Downloading {archive} from LogHub/Zenodo"
+                f"Downloading {archive} from LogHub/Zenodo"
                 + (f" (first {cap:,} lines)…" if cap else " (full)…")
             )
             name, total, anom, secs = _fetch_with_progress(sysname, out, cap)
             console.print(f"[dim]  fetched in {secs:.1f}s[/dim]")
         elif sysname == "bgl":
             if sample:
-                console.print("[bold cyan][LogLens][/bold cyan] Downloading BGL 2k sample…")
+                console.print("Downloading BGL 2k sample…")
                 name, total, anom = loghub.fetch_bgl_sample(out)
             elif src:
                 name, total, anom = loghub.convert_bgl(src, out, max_lines=cap)
@@ -3042,7 +2481,7 @@ def bench_routineness(
         directory = _tmp_dir
         try:
             console.print(
-                f"[bold cyan][LogLens][/bold cyan] Fetching {sysname} from LogHub/Zenodo "
+                f"Fetching {sysname} from LogHub/Zenodo "
                 f"(ephemeral{', first ' + format(max_lines, ',') + ' lines' if max_lines else ''})…"
             )
             _name, _total, _anom, _secs = _fetch_with_progress(
@@ -3071,9 +2510,9 @@ def bench_routineness(
         if _tmp_dir and not keep:
             shutil.rmtree(_tmp_dir, ignore_errors=True)
             if not as_json:
-                console.print("[dim][LogLens] fetched data deleted (nothing kept on disk).[/dim]")
+                console.print("[dim]fetched data deleted (nothing kept on disk).[/dim]")
         elif _tmp_dir and keep:
-            console.print(f"[dim][LogLens] fetched suite kept at {_tmp_dir}[/dim]")
+            console.print(f"[dim]fetched suite kept at {_tmp_dir}[/dim]")
 
 
 def _bench_routineness_eval(
@@ -3112,7 +2551,7 @@ def _bench_routineness_eval(
         lps = (len(entries) / parse_secs) if parse_secs > 0 else None
         if not as_json and len(entries) >= 50_000:
             console.print(
-                f"[dim][LogLens] {name}: parsed {len(entries):,} lines in "
+                f"[dim]{name}: parsed {len(entries):,} lines in "
                 f"{parse_secs:.1f}s ({lps:,.0f} lines/s)[/dim]"
             )
         anom = set(labels[name].get("anomaly_lines", []))
@@ -3144,7 +2583,7 @@ def _bench_routineness_eval(
         return
 
     if not report["files"]:
-        console.print("[yellow][LogLens][/yellow] No labeled files found to score.")
+        console.print("[yellow]Note:[/yellow] No labeled files found to score.")
         return
 
     table = Table(title="Routineness R re-test (template-AUC)", title_style="bold cyan")
@@ -3189,11 +2628,17 @@ def _bench_routineness_eval(
 @app.command()
 def watch(
     cmd: str = typer.Argument(..., help='Command to run and watch, e.g. "docker logs -f my-api"'),
-    window: int = typer.Option(500, "--window", help="Rolling window size (entries)"),
+    window: int = typer.Option(500, "--window", min=10, help="Lines that are looked at together."),
     mode: str = typer.Option("fast", "--mode", help="fast or deep"),
     sensitivity: str = typer.Option("normal", "--sensitivity", help="low, normal, or high"),
     threshold: float = typer.Option(None, "--threshold", help="Explicit flag threshold"),
     quiet: bool = typer.Option(False, "--quiet", help="Only print anomalies, no status line"),
+    alert_to: list[str] = typer.Option(
+        [],
+        "--alert-to",
+        help="Also tell this channel: a webhook address (Slack, Teams, Discord, ...), "
+        "telegram:TOKEN:CHAT, pagerduty:KEY or opsgenie:KEY. Repeat for more.",
+    ),
     rca: bool = typer.Option(
         False, "--rca", help="After stopping, run AI root-cause analysis on everything caught"
     ),
@@ -3204,29 +2649,28 @@ def watch(
         help="After stopping, write a shareable HTML dashboard of the session",
     ),
 ):
-    """Watch a live command's output and flag anomalies in real time."""
+    """Watch a running command or a log file, and tell what is unusual as it happens.
+
+    Without a terminal that stays open: loglens agent start --help
+    """
     mode = _choice(mode, _MODE_CHOICES, "--mode")
     sensitivity = _choice(sensitivity, _SENSITIVITY_CHOICES, "--sensitivity")
     _load()
 
     det = LiveDetector(window=window, mode=mode, sensitivity=sensitivity, threshold=threshold)
-    style = {
-        "EMERGENCY": "bold white on red",
-        "FATAL": "bold red",
-        "CRITICAL": "red",
-        "ERROR": "yellow",
-        "WARN": "dark_orange",
-    }
+    tell = None
+    if alert_to:
+        from loglens.infrastructure.alerts import AlertDispatcher, channel
+
+        try:
+            tell = AlertDispatcher([channel(x) for x in alert_to], app=cmd.split()[0])
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--alert-to") from None
 
     def show(a):
-        s = style.get(a.level.upper(), "cyan")
-        svc = f" [magenta]{_esc(a.service)}[/magenta]" if a.service not in ("", "unknown") else ""
-        console.print(
-            f"[dim]{_esc(a.timestamp or '—')}[/dim] [{s}]\\[{_esc(a.level)}][/{s}]{svc} "
-            f"[bold]{a.score:.2f}[/bold] {_esc(a.message, 500)}"
-        )
-        if a.reasons:
-            console.print(f"          [dim]{_esc('; '.join(a.reasons[:3]))}[/dim]")
+        show_alert(console, a)
+        if tell is not None:
+            tell.dispatch(a)
 
     stopped_by: list[str] = []
     notices: list[str] = []  # `tail -F` rotation/truncation notes, not log lines
@@ -3258,11 +2702,7 @@ def watch(
 
         reader = AsyncCommandReader(cmd, on_notice=_notice)
         if not quiet:
-            console.print(
-                f"[bold cyan][LogLens][/bold cyan] watching: [bold]{_esc(cmd)}[/bold] "
-                f"[dim](window={window}, mode={mode}, Ctrl-C to stop)[/dim]"
-            )
-        n = 0
+            console.print(f"[dim]Watching {_esc(cmd)}. Ctrl-C ends it.[/dim]")
         lines = reader.__aiter__()
         nxt: asyncio.Future | None = None
         try:
@@ -3281,14 +2721,8 @@ def watch(
                 except StopAsyncIteration:
                     break
                 nxt = None
-                n += 1
                 for a in det.feed(line):
                     show(a)
-                if not quiet and n % 500 == 0:
-                    s = det.summary()
-                    console.print(
-                        f"[dim]… {s['entries']:,} lines, {s['anomalies']} anomalies so far[/dim]"
-                    )
         except asyncio.CancelledError:
             if not stopped_by:
                 raise
@@ -3316,29 +2750,21 @@ def watch(
     for a in det.flush():
         show(a)
     s = cast("dict[str, Any]", det.summary())
-    lvl = (
-        ", ".join(f"{k}: {v}" for k, v in sorted(s["by_level"].items(), key=lambda kv: -kv[1]))
-        or "none"
+    levels = ", ".join(
+        f"{n} {k.lower()}" for k, n in sorted(s["by_level"].items(), key=lambda kv: -kv[1])
     )
-    console.print(
-        Panel(
-            f"lines analyzed: [bold]{s['entries']:,}[/bold]\n"
-            f"anomalies:      [bold]{s['anomalies']}[/bold]  ({lvl})\n"
-            f"incident mode:  {'[bold red]YES[/bold red]' if s['incident'] else 'no'}"
-            + (
-                f"\nfile events:    {len(notices)} (rotation/truncation, from tail)"
-                if notices
-                else ""
-            ),
-            title="[bold cyan]WATCH SUMMARY[/bold cyan]",
-            border_style="cyan",
-        )
-    )
+    text = f"\n{s['entries']:,} lines, "
+    text += f"{s['anomalies']} told ({levels})" if s["anomalies"] else "nothing unusual"
+    if s["repeats"]:
+        text += f", {s['repeats']:,} more lines of the same"
+    if notices:
+        text += f"; the file was rotated or cut {len(notices)} times"
+    console.print(text + ".", highlight=False)
 
     rca_result = None
     if rca or rca_out:
         try:
-            console.print("[bold cyan][LogLens][/bold cyan] running AI root-cause analysis…")
+            console.print("running AI root-cause analysis…")
             rca_result = det.rca(source_name=cmd)
             console.print(
                 Panel(
@@ -3349,9 +2775,7 @@ def watch(
             )
             if rca_out:
                 save_report(rca_result, rca_out, source_name=cmd)
-                console.print(
-                    f"[bold cyan][LogLens][/bold cyan] RCA saved to [bold]{rca_out}[/bold]"
-                )
+                console.print(f"RCA saved to [bold]{rca_out}[/bold]")
         except LLMError as exc:
             console.print(f"[bold red][LogLens][/bold red] RCA failed: {exc}")
             console.print(
@@ -3361,9 +2785,7 @@ def watch(
 
     if html_report:
         det.save_html(html_report, rca=rca_result, source_name=cmd)
-        console.print(
-            f"[bold cyan][LogLens][/bold cyan] HTML report saved to [bold]{html_report}[/bold]"
-        )
+        console.print(f"HTML report saved to [bold]{html_report}[/bold]")
 
 
 @app.command("analyze-multi")
@@ -3406,12 +2828,7 @@ def analyze_multi(
         "terminal", "--format", help="Output format: terminal (default) | json."
     ),
 ) -> None:
-    """Analyse several log sources at once, each on its own pipeline, across cores.
-
-    Per-source results are byte-identical to analysing each source alone — the
-    parallelism and load handling never touch detection accuracy. Cross-source
-    incidents are correlated on a shared UTC timeline after detection.
-    """
+    """Several logs at once, and what happened in more than one of them."""
     from loglens.application.multisource import analyze_sources
     from loglens.application.pipeline import OverflowPolicy
     from loglens.application.sources import parse_sources
@@ -3445,9 +2862,6 @@ def analyze_multi(
         raise typer.BadParameter(str(exc)) from None
 
     events: list[tuple[str, str]] = []
-    console.print(
-        f"[bold cyan][LogLens][/bold cyan] analysing {len(specs)} source(s)…", highlight=False
-    )
     result = analyze_sources(
         specs,
         mode=mode,
@@ -3463,53 +2877,39 @@ def analyze_multi(
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
         return
 
-    table = Table(title="LogLens Multi-Source", title_style="bold cyan")
-    table.add_column("Source")
-    table.add_column("Worker", justify="right")
-    table.add_column("Format")
-    table.add_column("Lines", justify="right")
-    table.add_column("Anomalies", justify="right")
-    table.add_column("Lines/s", justify="right")
-    table.add_column("Status")
-    for st in result.stats.to_dict()["by_source"]:
-        row = next((s for s in result.per_source if s["id"] == st["source"]), {})
-        status = (
-            "[red]FAULT[/red]"
-            if not st["ok"]
-            else ("[yellow]degraded[/yellow]" if st["mode"] != "full" else "[green]ok[/green]")
-        )
-        table.add_row(
-            st["source"],
-            str(st["worker"]) if st["worker"] is not None else "-",
-            str(row.get("format") or "-"),
-            f"{st['lines_parsed']:,}",
-            f"{len(row.get('anomalies', [])):,}",
-            f"{st['lines_per_sec']:,.0f}",
-            status,
-        )
-    console.print(table)
+    from loglens.detection.timeutil import parse_ts
+    from loglens.domain.scoring import has_failure
 
-    console.print(
-        f"[bold cyan][LogLens][/bold cyan] {result.workers} worker(s) · "
-        f"{result.total_lines:,} lines · {result.total_anomalies:,} anomalies · "
-        f"{len(result.cross_incidents)} cross-source incident(s)",
-        highlight=False,
-    )
+    problems = [
+        Problem(
+            str(a["level"]), str(a["message"]), 1, str(row["id"]), reasons=list(a.get("reasons", [])),
+            score=float(a.get("score", 0.0)), first=parse_ts(a.get("timestamp", "")),
+            last=parse_ts(a.get("timestamp", "")),
+        )
+        for row in result.per_source for a in row.get("anomalies", [])
+        if get_severity(str(a["level"])) < 5 or has_failure(str(a["message"]))
+    ]  # fmt: skip
+    if result.total_lines:
+        show_report(console, same_text(problems), lines=result.total_lines)
+    for st in result.stats.to_dict()["by_source"]:
+        if st["ok"] and st["mode"] != "full":
+            console.print(
+                f"[yellow]{_esc(st['source'])}: looked at in a simpler way ({st['mode']})[/yellow]"
+            )
     for ci in result.cross_incidents:
         d = ci.to_dict()
         console.print(
-            f"  [bold]cross-incident[/bold] [{d['worst_level']}] "
-            f"{', '.join(d['sources'])} · {d['anomaly_count']} anomalies "
-            f"over {d['duration_seconds']}s",
+            f"[bold]At the same time:[/bold] {_esc(', '.join(d['sources']))} "
+            f"({d['anomaly_count']} lines within {max(1, round(d['duration_seconds']))} s)",
             highlight=False,
         )
     if result.stats.total_dropped:
         console.print(
-            f"[yellow][LogLens][/yellow] shed {result.stats.total_dropped:,} line(s) under "
+            f"[yellow]Note:[/yellow] shed {result.stats.total_dropped:,} line(s) under "
             f"backpressure (policy: {overflow.lower()}; ERROR+ never dropped)."
         )
     for kind, detail in events:
-        console.print(f"[dim][LogLens] {kind}: {detail}[/dim]")
+        console.print(f"[dim]{kind}: {detail}[/dim]")
 
     # Surface why any source FAULTed — a silent FAULT row with exit 0 is a trap.
     by_source = result.stats.to_dict()["by_source"]
@@ -3595,8 +2995,7 @@ def _render_families(result: dict, families: list, title: str) -> None:
 def explore(
     results: str = typer.Argument(..., help="A results file saved by `analyze` (.loglens.json)."),
 ) -> None:
-    """Interactively explore a saved analysis — severity counts over time, browse
-    and search anomaly families. Reads saved results only; never re-runs detection."""
+    """Look through a saved analysis: levels over time, search in the problems."""
     from rich.panel import Panel  # noqa: F401  (used by header)
 
     from loglens.application.results_store import (
@@ -3679,14 +3078,14 @@ def explore(
 
 
 # --------------------------------------------------------------------------- #
-# Daemon: a resident warm process that keeps scikit-learn imported so each
-# `loglens analyze` is a sub-100 ms round-trip instead of paying ~1.7 s of
-# import cost every run. See loglens.application.daemon for the transport.
+# Daemon: a process that stays, so that `loglens analyze` does not have to load
+# its modules each time (with --deep: PyTorch and the model, which takes seconds).
+# See loglens.application.daemon for the transport.
 # --------------------------------------------------------------------------- #
 
 daemon_app = typer.Typer(
     name="daemon",
-    help="Manage the resident warm process (keeps LogLens fast between runs).",
+    help="The process that keeps LogLens warm, so that commands start faster.",
     add_completion=False,
 )
 app.add_typer(daemon_app, name="daemon")
@@ -3703,9 +3102,12 @@ for _module in (
     signals_cmd,
     machine_cmd,
     serve_cmd,
+    agent_cmd,
+    models_cmd,
     security_cmd,
 ):
     _module.register(app)
+arrange(app)
 
 
 @daemon_app.command("start")
@@ -3732,11 +3134,11 @@ def daemon_start(
     if d.is_running():
         st = d.status() or {}
         console.print(
-            f"[bold cyan][LogLens][/bold cyan] daemon already running "
+            f"daemon already running "
             f"(pid [bold]{st.get('pid', '?')}[/bold], v{st.get('version', '?')})."
         )
         return
-    console.print("[bold cyan][LogLens][/bold cyan] starting daemon…")
+    console.print("starting daemon…")
     if d.ensure_running(spawn=True):
         st = d.status() or {}
         console.print(
@@ -3758,9 +3160,9 @@ def daemon_stop():
     from loglens.application import daemon as d
 
     if d.stop():
-        console.print("[bold cyan][LogLens][/bold cyan] daemon stopped.")
+        console.print("daemon stopped.")
     else:
-        console.print("[dim][LogLens] no daemon was running.[/dim]")
+        console.print("[dim]no daemon was running.[/dim]")
 
 
 @daemon_app.command("status")
@@ -3796,26 +3198,26 @@ def daemon_status(
         _print_running(h)
         return
     if status == "stopped":
-        console.print("[dim][LogLens] daemon: [bold]not running[/bold].[/dim]")
+        console.print("[dim]daemon: [bold]not running[/bold].[/dim]")
         raise typer.Exit(code=1)
 
     if status == "stale":
         why = "process is gone" if not h.get("pid_alive") else "process is not answering"
         console.print(
-            f"[yellow][LogLens][/yellow] daemon: [bold]stale[/bold]  "
+            f"[yellow]Note:[/yellow] daemon: [bold]stale[/bold]  "
             f"pid {h.get('pid', '?')} {why} on its {h.get('transport', '?')} socket."
         )
     else:  # outdated
         console.print(
-            f"[yellow][LogLens][/yellow] daemon: [bold]outdated[/bold]  "
+            f"[yellow]Note:[/yellow] daemon: [bold]outdated[/bold]  "
             f"running v{h.get('version', '?')}, this CLI is v{h.get('expected_version', '?')}."
         )
 
     if not repair:
-        console.print("[dim][LogLens] run [bold]loglens daemon status[/bold] to respawn it.[/dim]")
+        console.print("[dim]run [bold]loglens daemon status[/bold] to respawn it.[/dim]")
         raise typer.Exit(code=1)
 
-    console.print("[dim][LogLens] respawning daemon…[/dim]")
+    console.print("[dim]respawning daemon…[/dim]")
     if d.repair():
         _print_running(d.health())
         return
@@ -3875,6 +3277,21 @@ def _should_forward(argv: list[str]) -> bool:
     return False
 
 
+def _any_letter() -> None:
+    """On Windows a file or a pipe takes only the letters of the old code page. A ✓ or a letter in
+    a log line that is not among them becomes a ?, and is no reason to stop."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper) and "utf" not in (stream.encoding or "").lower():
+            stream.reconfigure(errors="replace")
+
+
+def _nobody_reads(exc: OSError) -> bool:
+    """`loglens ... | head`: the other program has seen enough. Windows calls it another name."""
+    return exc.filename is None and (
+        exc.errno == errno.EPIPE or (os.name == "nt" and exc.errno == errno.EINVAL)
+    )
+
+
 def main() -> None:
     """Console-script entry point.
 
@@ -3887,7 +3304,13 @@ def main() -> None:
         from loglens.infrastructure.seal import main as seal_main
 
         raise SystemExit(seal_main(argv[1:]))
+    if argv == ["__helper__"]:
+        from loglens.application.helper import main as helper_main
+
+        helper_main()
+        raise SystemExit(0)
     _reset_sigpipe()
+    _any_letter()
     if _should_forward(argv):
         try:
             from loglens.application import daemon as d
@@ -3908,9 +3331,17 @@ def main() -> None:
         raise
     except _CLEAN_ERRORS as exc:
         # Predictable, user-fixable problems → one clean line, no traceback.
-        _print_clean_error(str(exc) or type(exc).__name__)
+        if isinstance(exc, FileNotFoundError) and exc.filename:
+            _print_clean_error(f"There is no file {exc.filename}.")
+        else:
+            _print_clean_error(str(exc) or type(exc).__name__)
+        raise SystemExit(1) from None
+    except URLError as exc:
+        _print_clean_error(f"The address cannot be reached: {exc.reason}")
         raise SystemExit(1) from None
     except Exception as exc:  # noqa: BLE001 — last-resort safety net
+        if isinstance(exc, OSError) and _nobody_reads(exc):
+            os._exit(0)  # an ordinary end would write once more
         # Something we didn't anticipate. Still no wall-of-text traceback for a
         # demo/end user; set LOGLENS_DEBUG=1 to see the full trace while developing.
         if os.environ.get("LOGLENS_DEBUG"):

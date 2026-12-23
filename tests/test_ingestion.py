@@ -1,6 +1,6 @@
+import io
 import os
 import tempfile
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -42,29 +42,8 @@ async def test_file_reader_streams_lines():
 
 
 @pytest.mark.asyncio
-async def test_http_reader_mocked():
-    fake_lines = [b"INFO [nginx] GET /api 200\n", b"ERROR [app] timeout\n"]
-
-    async def fake_content():
-        for line in fake_lines:
-            yield line
-
-    mock_response = MagicMock()
-    mock_response.raise_for_status = MagicMock()
-    mock_response.content.__aiter__ = lambda self: fake_content()
-
-    mock_session = MagicMock()
-    mock_session.get = MagicMock()
-    mock_session.get.return_value.__aenter__ = AsyncMock(return_value=mock_response)
-    mock_session.get.return_value.__aexit__ = AsyncMock(return_value=False)
-
-    with patch("loglens.detection.ingestion.http.aiohttp.ClientSession") as mock_cls:
-        mock_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-
-        lines = []
-        async for line in AsyncHTTPReader("https://fake-url.com/app.log"):
-            lines.append(line)
-
-    assert len(lines) == 2
-    assert "GET /api 200" in lines[0]
+async def test_http_reader(monkeypatch):
+    answer = io.BytesIO(b"INFO [nginx] GET /api 200\r\nERROR [app] timeout")
+    monkeypatch.setattr("loglens._net.urlopen", lambda *a, **k: answer)
+    lines = [line async for line in AsyncHTTPReader("https://fake-url.com/app.log")]
+    assert lines == ["INFO [nginx] GET /api 200", "ERROR [app] timeout"]

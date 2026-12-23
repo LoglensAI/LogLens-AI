@@ -12,7 +12,7 @@ from loglens.detection.culprit import diagnose
 from loglens.detection.detector import get_severity
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.domain.redact import redact
-from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env, load_dotenv
+from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env, channel, load_dotenv
 from loglens.infrastructure.llm import LLMConfig
 from loglens.infrastructure.llm.client import LLMClient
 from loglens.interface import sdk
@@ -91,12 +91,13 @@ class Monitor:
         self.dispatcher = dispatcher
         self.use_ai = use_ai
         self._min_sev = _sev(min_alert_level)
-        self._q: queue.Queue[Anomaly | None] = queue.Queue(maxsize=1000)
-        self._worker = threading.Thread(target=self._drain, daemon=True, name="loglens-alerts")
-        self._worker.start()
-        self.handler = LogLensHandler(on_anomaly=self._enqueue, **detector_kwargs)
-        logging.getLogger().addHandler(self.handler)
         self._stopped = False
+        self._q: queue.Queue[Anomaly | None]
+        self._start()
+        if hasattr(os, "register_at_fork"):  # gunicorn, celery: a fork does not take threads along
+            os.register_at_fork(after_in_child=lambda: None if self._stopped else self._start())
+        self.handler = LogLensHandler(on_anomaly=self._enqueue, background=True, **detector_kwargs)
+        logging.getLogger().addHandler(self.handler)
         self._old_excepthook = None
         self._old_thread_excepthook = None
         if capture_crashes:
@@ -106,6 +107,11 @@ class Monitor:
             self._old_thread_excepthook = threading.excepthook
             threading.excepthook = self._thread_excepthook
         atexit.register(self.stop)
+
+    def _start(self) -> None:
+        self._q = queue.Queue(maxsize=1000)
+        self._worker = threading.Thread(target=self._drain, daemon=True, name="loglens-alerts")
+        self._worker.start()
 
     def on_event(self, event: dict) -> None:
         """An error that the SDK diagnosed: alert with the line that caused it."""
@@ -215,10 +221,9 @@ class Monitor:
         if self._stopped:
             return
         self._stopped = True
-        if sdk.client() is self.client:
-            sdk.stop()
         try:
             logging.getLogger().removeHandler(self.handler)
+            self.handler.close()
         except Exception as exc:
             logger.debug("removeHandler during stop() failed: %s", exc)
         if self._old_excepthook is not None:
@@ -232,6 +237,8 @@ class Monitor:
         except queue.Full:
             # Drain thread will still exit on its own timeout/shutdown.
             logger.debug("stop() could not enqueue sentinel; queue full")
+        if sdk.client() is self.client:
+            sdk.stop()
         # Let the drain thread finish in-flight work instead of being killed.
         self._worker.join(timeout=2.0)
 
@@ -250,6 +257,8 @@ def init(
     cooldown: float = 300.0,
     max_per_hour: int = 30,
     alerters: list | None = None,
+    alert_to: str | list[str] | None = None,
+    logs: bool = True,
     app: object = None,
     url: str | None = None,
     token: str | None = None,
@@ -262,10 +271,20 @@ def init(
 
     ``app`` is a FastAPI, Flask, Starlette, Quart, WSGI or ASGI application whose requests are
     measured. ``url`` and ``token`` (or LOGLENS_URL and LOGLENS_TOKEN) name a LogLens server;
-    without one, everything stays on this computer. See docs/SDK.md.
+    without one, everything stays on this computer. With one, the log lines go there too, for
+    `loglens logs`; ``logs=False`` leaves them out.
+
+    ``alert_to`` says where to tell: the address of a Slack, Teams, Discord, Google Chat or any
+    other webhook, ``telegram:TOKEN:CHAT``, ``pagerduty:KEY`` or ``opsgenie:KEY``, or several.
+    Without it the LOGLENS_* settings count. Everything happens in threads of LogLens, so there is
+    nothing else to start. See docs/SDK.md.
     """
     load_dotenv(dotenv)
-    channels = alerters if alerters is not None else alerters_from_env(dotenv)
+    if alert_to:
+        named = [alert_to] if isinstance(alert_to, str) else alert_to
+        channels = [*(alerters or []), *map(channel, named)]
+    else:
+        channels = alerters if alerters is not None else alerters_from_env(dotenv)
     dispatcher = AlertDispatcher(
         channels, app=app_name, cooldown=cooldown, max_per_hour=max_per_hour
     )
@@ -277,12 +296,14 @@ def init(
         min_alert_level=min_alert_level,
         **detector_kwargs,
     )
-    named = {"url": url, "token": token, "release": release, "environment": environment}
+    options = {"url": url, "token": token, "release": release, "environment": environment}
     monitor.client = sdk.start(
         app_name,
         on_event=monitor.on_event,
-        **{k: v for k, v in named.items() if v is not None},
+        **{k: v for k, v in options.items() if v is not None},
     )
+    if logs and monitor.client.url:
+        monitor.handler.on_lines = monitor.client.send_lines
     if app is not None:
         from loglens.interface.web import watch_app
 

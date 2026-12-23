@@ -93,5 +93,5 @@ def test_watch_huge_token_prints_quickly(tmp_path, monkeypatch):
     t0 = time.monotonic()
     r = CliRunner().invoke(cli.app, ["watch", _py_cat(str(p))])
     assert r.exit_code == 0, r.output
-    assert "chars]" in r.output  # clipped for display
+    assert "x…" in "".join(r.output.split()) and len(r.output) < 2_000
     assert time.monotonic() - t0 < 20  # was ~36 s in Rich's highlighter

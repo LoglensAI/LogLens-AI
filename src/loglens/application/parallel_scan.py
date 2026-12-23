@@ -18,6 +18,7 @@ _THREAD_VARS = (
 def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     from loglens.application.api import analyze_entries
     from loglens.application.results_store import canonical_bucket, hour_bucket, to_epoch
+    from loglens.detection.grouping import program
     from loglens.detection.parser import parse_line
     from loglens.detection.run import RunConfig
     from loglens.detection.templates import template_key
@@ -57,11 +58,9 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     # trained model. Per-line, local features only — safe to run on a slice.
     model_path = payload.get("model") or ""
     if model_path:
-        from loglens.application.api import apply_supervised_head
+        from loglens.application.api import apply_model
 
-        res = apply_supervised_head(
-            res, model_path, is_default=bool(payload.get("model_is_default"))
-        )
+        res = apply_model(res, model_path)
 
     hist: dict[str, dict[int, int]] = {}
     min_ep: float | None = None
@@ -94,18 +93,20 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
                 "count": 1,
                 "score": float(a.score),
                 "sample": a.message,
-                "services": {a.service},
+                "services": {program(a.service)},
                 "first_ts": ts,
                 "last_ts": ts,
                 "first_epoch": ep,
                 "last_epoch": ep,
+                "reasons": list(a.reasons),
             }
         else:
             f["count"] += 1
             if float(a.score) > f["score"]:
                 f["score"] = float(a.score)
                 f["sample"] = a.message
-            f["services"].add(a.service)
+                f["reasons"] = list(a.reasons)
+            f["services"].add(program(a.service))
             if ts and (not f["first_ts"] or ts < f["first_ts"]):
                 f["first_ts"] = ts
             if ts and ts > f["last_ts"]:
@@ -169,7 +170,6 @@ def parallel_analyze_file(
     fmt: str | None = None,
     limit: int = 20,
     model: str | None = None,
-    model_is_default: bool = False,
     on_progress=None,
     on_event=None,
 ) -> dict[str, Any]:
@@ -215,7 +215,6 @@ def parallel_analyze_file(
             "sensitivity": sensitivity,
             "threshold": threshold,
             "model": model or "",
-            "model_is_default": model_is_default,
         }
         for s, e in chunks
     ]
@@ -272,6 +271,7 @@ def parallel_analyze_file(
                 if f["score"] > m["score"]:
                     m["score"] = f["score"]
                     m["sample"] = f["sample"]
+                    m["reasons"] = f["reasons"]
                 m["services"].update(f["services"])
                 if f["first_ts"] and (not m["first_ts"] or f["first_ts"] < m["first_ts"]):
                     m["first_ts"] = f["first_ts"]

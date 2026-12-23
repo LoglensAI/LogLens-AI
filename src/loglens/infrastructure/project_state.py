@@ -29,6 +29,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from loglens.domain.errors import LogLensError
 from loglens.domain.redact import redact
 from loglens.infrastructure import seal
 
@@ -82,7 +83,7 @@ _NOISE_ENV = re.compile(
 _DOTENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.*?)\s*$")
 
 
-class StateError(Exception):
+class StateError(LogLensError):
     """The project's state could not be read or rebuilt."""
 
 

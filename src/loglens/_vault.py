@@ -43,6 +43,10 @@ class VaultError(Exception):
     """An encrypted file could not be read or written."""
 
 
+class DamagedError(VaultError):
+    """The key is right, but the content is not what LogLens wrote."""
+
+
 def private_dir(path: str | os.PathLike) -> str:
     """Make a folder that only this user can open."""
     path = os.fspath(path)
@@ -219,7 +223,7 @@ def decrypt(blob: bytes, name: str) -> bytes:
     try:
         return AESGCM(key).decrypt(nonce, body, MAGIC + name.encode())
     except InvalidTag:
-        raise VaultError(f"{name} was changed or damaged after LogLens wrote it.") from None
+        raise DamagedError(f"{name} was changed or damaged after LogLens wrote it.") from None
 
 
 def save(path: str | os.PathLike, data: bytes, name: str) -> None:

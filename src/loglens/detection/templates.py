@@ -76,8 +76,22 @@ def _template_key_cached(message: str) -> str:
     return _template_key_uncached(message)
 
 
+_ZEROS = str.maketrans("123456789", "000000000")
+_DIGIT_X = re.compile(r"[1-9][xX]")
+
+
+@lru_cache(maxsize=131_072)
+def shape(message: str) -> str:
+    """The message with every digit as 0. No mask looks at which digit it is, except for the 0
+    of 0x, so lines that differ in their digits only have the same template, and the work is
+    done once for all of them."""
+    if ("x" in message or "X" in message) and _DIGIT_X.search(message):
+        return message
+    return message.translate(_ZEROS)
+
+
 def template_key(message: str) -> str:
-    return _template_key_cached(message)
+    return _template_key_cached(shape(message))
 
 
 _ISO_RE = re.compile(

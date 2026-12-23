@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry
+
+_PID = re.compile(r"[\[(]\d+[\])]$")
+
+
+def program(service: str) -> str:
+    """``sshd[24200]`` is sshd: another process number is not another problem."""
+    return _PID.sub("", service) or service
 
 
 def template_of(message: str) -> str:
@@ -30,11 +38,12 @@ def group_anomalies(
 ) -> list[AnomalyGroup]:
     groups: dict[tuple, AnomalyGroup] = {}
     for i, a in enumerate(anomalies):
-        key = (a.level.upper(), a.service, template_of(a.message))
+        service = program(a.service)
+        key = (a.level.upper(), service, template_of(a.message))
         g = groups.get(key)
         if g is None:
             g = groups[key] = AnomalyGroup(
-                level=a.level.upper(), service=a.service, template=key[2], sample=a.message
+                level=a.level.upper(), service=service, template=key[2], sample=a.message
             )
         g.count += 1
         g.indices.append(i)

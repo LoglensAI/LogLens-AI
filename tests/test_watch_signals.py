@@ -62,8 +62,7 @@ def test_watch_prints_summary_and_stops_the_command(sig, tmp_path):
             subprocess.run(["pkill", "-f", marker], capture_output=True)
     text = out_path.read_text(encoding="utf-8")
     assert rc == 0, text
-    assert "WATCH SUMMARY" in text
-    assert "lines analyzed: 31" in text
+    assert "31 lines, " in text
     assert not left_running, "the watched command was left running"
 
 
@@ -105,9 +104,7 @@ def test_watch_does_not_count_tail_notices_as_log_lines(tmp_path):
     r = CliRunner().invoke(cli.app, ["watch", f'"{sys.executable}" "{script}"'])
     assert r.exit_code == 0, r.output
     flat = " ".join(r.output.split())
-    assert "lines analyzed: 30" in flat
-    assert "file events: 3" in flat
-    assert "anomalies: 0" in flat
+    assert "30 lines, nothing unusual; the file was rotated or cut 3 times." in flat
 
 
 @pytest.mark.asyncio

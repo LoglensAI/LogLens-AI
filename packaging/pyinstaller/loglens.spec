@@ -26,18 +26,18 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 _here = os.path.dirname(os.path.abspath(SPEC))  # noqa: F821 (SPEC injected by PyInstaller)
 
-# --- always bundled: the app + its ML core -------------------------------- #
-hiddenimports = []
-for pkg in ("loglens", "sklearn", "scipy", "joblib", "numpy"):
-    # loglens uses lazy imports (_load); sklearn pulls submodules dynamically —
-    # PyInstaller's static analysis misses both, so collect them explicitly.
-    hiddenimports += collect_submodules(pkg)
+# --- always bundled ------------------------------------------------------- #
+# LogLens loads its parts when they are needed, which PyInstaller does not see.
+hiddenimports = collect_submodules("loglens")
 
-datas = collect_data_files("loglens")  # includes assets/default_model.npz, py.typed
+datas = collect_data_files("loglens")  # includes the demo log and py.typed
 # `loglens debug` hands these two to the Python that runs the program, so they must be files.
 datas += collect_data_files(
     "loglens", include_py_files=True, includes=["shim/*.py", "detection/culprit.py"]
 )
+
+_root = os.path.dirname(os.path.dirname(_here))
+datas += [(os.path.join(_root, name), "licenses") for name in ("LICENSE", "NOTICE", "LICENSES")]
 
 # --- optional: neural / deep mode ----------------------------------------- #
 _bundle_deep = os.environ.get("LOGLENS_BUNDLE_DEEP", "").strip().lower() in (
@@ -68,7 +68,9 @@ if _bundle_deep:
 
 # torch is heavy and platform-specific; let PyInstaller's hooks handle it when
 # present, but never try to bundle it when deep isn't requested.
-excludes = [] if _bundle_deep else ["torch", "transformers", "sentence_transformers", "tokenizers"]
+excludes = ["pytest", "mypy", "tkinter"]
+if not _bundle_deep:
+    excludes += ["torch", "transformers", "sentence_transformers", "tokenizers"]
 
 block_cipher = None
 
@@ -91,7 +93,7 @@ a = Analysis(
 # Drop build-time-only torch files (C++ test executables, headers, protoc,
 # test libraries) that collect_data_files("torch") sweeps in. Saves ~175 MB
 # uncompressed / ~49 MB in the Linux tarball; nothing here is loaded at runtime.
-# See prune.py and docs/BENCHMARKS.md.
+# See prune.py.
 import sys  # noqa: E402
 
 sys.path.insert(0, _here)

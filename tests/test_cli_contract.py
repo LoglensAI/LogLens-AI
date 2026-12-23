@@ -59,7 +59,7 @@ def test_json_mode_reports_source_errors(tmp_path):
 def test_non_model_file_gives_a_helpful_error(log, tmp_path):
     r = _run(log, "--model", log)
     assert r.exit_code == 1
-    assert "not a LogLens model file" in " ".join(r.output.split())
+    assert "is not a model of this version of LogLens" in " ".join(r.output.split())
 
 
 def test_explain_accepts_a_positional_path(log):

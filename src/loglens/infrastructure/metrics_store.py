@@ -73,6 +73,8 @@ class MetricsStore:
             db.execute("BEGIN IMMEDIATE")
             try:
                 for name, labels, when, value in samples:
+                    if not 0 <= when < 1e11:  # also not a number
+                        continue
                     key = (name, json.dumps(labels, sort_keys=True, ensure_ascii=False))
                     series = self._ids.get(key)
                     if series is None:

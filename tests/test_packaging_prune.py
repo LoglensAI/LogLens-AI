@@ -63,7 +63,7 @@ def test_build_only_files_are_dropped(path):
         "loglens_models/all-MiniLM-L6-v2/model.safetensors",
         "transformers/models/bert/modeling_bert.py",
         "sklearn/tree/_tree.cpython-312-x86_64-linux-gnu.so",
-        "loglens/assets/default_model.npz",
+        "loglens/assets/demo_incident.log",
     ],
 )
 def test_runtime_files_are_kept(path):

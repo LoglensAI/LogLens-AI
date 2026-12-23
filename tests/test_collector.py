@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from loglens.application import log_api
 from loglens.application.collector import Collector, clean_event, make_server
 from loglens.application.events import EventStore
 from loglens.application.telemetry import read_text
@@ -208,29 +209,13 @@ def test_reading_pages_of_other_programs(server, tmp_path):
     assert query(server, "up") == {(f"127.0.0.1:{port}", "127.0.0.1"): 0}
 
 
-def test_following_a_log_file_that_is_rotated(server, tmp_path):
-    path, stop = tmp_path / "a.log", threading.Event()
-    path.write_text("2025-01-01 00:00:00 ERROR x old\n")
-    thread = threading.Thread(
-        target=serve_cmd._follow, args=(server.collector, "f", str(path), stop), daemon=True
-    )  # a daemon: if this test fails, pytest must still be able to end
-    thread.start()
-    time.sleep(0.3)
-    with open(path, "a") as fh:
-        fh.write("2025-01-01 00:00:01 INFO x a\n2025-01-01 00:00:02 INFO x b\n")
-    time.sleep(1)
-    path.unlink()
-    path.write_text("2025-01-01 00:00:03 INFO x c\n2025-01-01 00:00:04 INFO x d\n")
-    time.sleep(1.5)
-    stop.set()
-    thread.join()
-    assert query(server, "log_lines_total") == {("f", "INFO"): 3}  # the newest waits for the next
-
-
 def test_every_dashboard_question_can_be_answered(server):
     store = server.collector.store
     for panel in serve_cmd.dashboard()["panels"]:
         for target in panel["targets"]:
+            if panel["type"] == "logs":
+                log_api.selection(target["expr"].replace("$job", ".*"), ["shop"])
+                continue
             text = (
                 target["expr"]
                 .replace("$__rate_interval", "1m")

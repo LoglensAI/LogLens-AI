@@ -18,6 +18,7 @@ from typing import Any
 import typer
 from rich.markup import escape
 
+from loglens import _me
 from loglens.interface import ui
 from loglens.interface.run_cmd import _split, execute
 
@@ -242,7 +243,11 @@ def ship_check(
     lock = Path(root, "loglens.lock.json")
     if lock.exists():
         done = subprocess.run(
-            [*_self(), "same", "--json"], cwd=root, capture_output=True, text=True, check=False
+            [*_me.command(), "same", "--json"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         rows.append(
             (
@@ -285,14 +290,6 @@ def ship_check(
             else "\n[bold red]It should wait.[/bold red]"
         )
     raise typer.Exit(0 if go else 1)
-
-
-def _self() -> list[str]:
-    return (
-        [sys.executable]
-        if getattr(sys, "frozen", False)
-        else [sys.executable, "-m", "loglens.interface.cli"]
-    )
 
 
 @ship_app.command("watch")

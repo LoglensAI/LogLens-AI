@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import ipaddress
 import json
 import logging
 import os
 import re
 import smtplib
+import ssl
 import threading
 import time
+import urllib.error
 import urllib.request
 from dataclasses import replace
 from email.mime.text import MIMEText
@@ -19,6 +23,7 @@ from loglens import _net, _policy
 from loglens.domain.models import Anomaly
 from loglens.domain.redact import redact
 from loglens.domain.severity import CARD_COLOR_DEFAULT, CARD_COLORS, EMOJI, EMOJI_DEFAULT
+from loglens.domain.wording import plain
 
 logger = logging.getLogger("loglens.infrastructure.alerts")
 
@@ -30,10 +35,27 @@ class Alerter(Protocol):
     def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None: ...
 
 
-def _post_json(url: str, payload: dict, timeout: int) -> None:
+def _post_json(
+    url: str, payload: dict, timeout: int, headers: dict[str, str] | None = None, secret: str = ""
+) -> None:  # fmt: skip
     body = json.dumps(payload).encode()
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    _net.urlopen(req, timeout=timeout).read()
+    headers = {"Content-Type": "application/json", **(headers or {})}
+    if secret:
+        mark = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        headers["X-LogLens-Signature"] = f"sha256={mark}"
+    req = urllib.request.Request(url, data=body, headers=headers)
+    for wait in (1.0, 3.0, 0.0):  # a chat service that hiccups must not cost an alert
+        try:
+            with _net.urlopen(req, timeout=timeout) as answer:
+                answer.read(10_000)
+            return
+        except urllib.error.HTTPError as exc:
+            if not wait or (exc.code != 429 and exc.code < 500):
+                raise
+        except urllib.error.URLError:
+            if not wait:
+                raise
+        time.sleep(wait)
 
 
 # Hosts that are never legitimate webhook targets — classic SSRF pivots.
@@ -95,9 +117,13 @@ def load_dotenv(path: str = ".env") -> None:
 def _fmt_text(app: str, a: Anomaly, rca_line: str | None) -> str:
     emoji = EMOJI.get(a.level.upper(), EMOJI_DEFAULT)
     svc = f" · {a.service}" if a.service not in ("", "unknown") else ""
-    lines = [f"{emoji} [{app}] {a.level}{svc} (score {a.score:.2f})", a.message]
+    svc = "" if a.service == app else svc
+    lines = [f"{emoji} [{app}] {a.level}{svc}", a.message]
+    why = plain(a.reasons)
+    if why:
+        lines.append(f"Why: {'; '.join(why)}")
     if rca_line:
-        lines.append(f"↳ likely cause: {rca_line}")
+        lines.append(f"Likely cause: {rca_line}")
     if a.timestamp:
         lines.append(f"at {a.timestamp}")
     return "\n".join(lines)
@@ -111,7 +137,10 @@ class SlackAlerter:
         self.timeout = timeout
 
     def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
-        _post_json(self.url, {"text": _fmt_text(app, a, rca_line)}, self.timeout)
+        # Slack and Google Chat read <!channel> as a call to everybody, also out of a log line.
+        text = _fmt_text(app, a, rca_line)
+        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        _post_json(self.url, {"text": text}, self.timeout)
 
 
 class TeamsAlerter:
@@ -122,13 +151,25 @@ class TeamsAlerter:
         self.timeout = timeout
 
     def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
-        facts = [{"name": "Level", "value": a.level}, {"name": "Score", "value": f"{a.score:.2f}"}]
+        facts = [{"name": "Level", "value": a.level}]
+        if plain(a.reasons):
+            facts.append({"name": "Why", "value": "; ".join(plain(a.reasons))})
         if a.service not in ("", "unknown"):
             facts.append({"name": "Service", "value": a.service})
         if a.timestamp:
             facts.append({"name": "When", "value": a.timestamp})
         if rca_line:
             facts.append({"name": "Likely cause", "value": rca_line})
+        if "webhook.office.com" not in self.url:  # made with Workflows, as all new ones are
+            body: list[dict] = [
+                {"type": "TextBlock", "text": f"LogLens: {app}", "weight": "bolder", "size": "medium"},
+                {"type": "TextBlock", "text": a.message[:2_000], "wrap": True},
+                {"type": "FactSet", "facts": [{"title": f["name"], "value": f["value"]} for f in facts]},
+            ]  # fmt: skip
+            content = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4", "body": body}  # fmt: skip
+            attachment = {"contentType": "application/vnd.microsoft.card.adaptive", "content": content}  # fmt: skip
+            _post_json(self.url, {"type": "message", "attachments": [attachment]}, self.timeout)
+            return
         card = {
             "@type": "MessageCard",
             "@context": "http://schema.org/extensions",
@@ -143,6 +184,91 @@ class TeamsAlerter:
             ],
         }
         _post_json(self.url, card, self.timeout)
+
+
+class DiscordAlerter:
+    name = "discord"
+
+    def __init__(self, webhook_url: str, timeout: int = 10):
+        self.url, self.timeout = validate_webhook_url(webhook_url), timeout
+
+    def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
+        # No pings, whatever a log line says.
+        text = _fmt_text(app, a, rca_line)[:1900]
+        _post_json(self.url, {"content": text, "allowed_mentions": {"parse": []}}, self.timeout)
+
+
+class GoogleChatAlerter(SlackAlerter):
+    name = "google-chat"
+
+
+class TelegramAlerter:
+    name = "telegram"
+
+    def __init__(self, token: str, chat: str, timeout: int = 10):
+        self.url = f"https://api.telegram.org/bot{token}/sendMessage"
+        self.chat, self.timeout = chat, timeout
+
+    def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
+        text = _fmt_text(app, a, rca_line)[:4000]
+        _post_json(self.url, {"chat_id": self.chat, "text": text}, self.timeout)
+
+
+class PagerDutyAlerter:
+    """Events API v2. The same problem updates its incident instead of opening another."""
+
+    name = "pagerduty"
+
+    def __init__(self, routing_key: str, timeout: int = 10):
+        self.key, self.timeout = routing_key, timeout
+
+    def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
+        severity = {"FATAL": "critical", "CRITICAL": "critical", "ERROR": "error"}
+        event = {
+            "routing_key": self.key, "event_action": "trigger",
+            "dedup_key": hashlib.sha256(f"{app}|{AlertDispatcher._key(a)}".encode()).hexdigest()[:40],
+            "payload": {
+                "summary": f"[{app}] {a.message}"[:1000], "source": app,
+                "severity": severity.get(a.level.upper(), "warning"),
+                "custom_details": {"why": rca_line or "; ".join(a.reasons), "score": a.score},
+            },
+        }  # fmt: skip
+        _post_json("https://events.pagerduty.com/v2/enqueue", event, self.timeout)
+
+
+class OpsgenieAlerter:
+    name = "opsgenie"
+
+    def __init__(self, api_key: str, url: str = "https://api.opsgenie.com", timeout: int = 10):
+        self.key, self.timeout = api_key, timeout
+        self.url = validate_webhook_url(url.rstrip("/") + "/v2/alerts")
+
+    def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
+        priority = {"FATAL": "P1", "CRITICAL": "P1", "ERROR": "P2", "WARN": "P3", "WARNING": "P3"}
+        alert = {
+            "message": f"[{app}] {a.message}"[:130], "description": _fmt_text(app, a, rca_line),
+            "alias": hashlib.sha256(f"{app}|{AlertDispatcher._key(a)}".encode()).hexdigest()[:40],
+            "source": "LogLens", "entity": app, "priority": priority.get(a.level.upper(), "P4"),
+        }  # fmt: skip
+        _post_json(self.url, alert, self.timeout, {"Authorization": f"GenieKey {self.key}"})
+
+
+class WebhookAlerter:
+    """Plain JSON to an address of your own. With a secret, ``X-LogLens-Signature`` is the
+    HMAC-SHA256 of the body, so the receiver can tell that it came from you."""
+
+    name = "webhook"
+
+    def __init__(self, url: str, secret: str = "", timeout: int = 10):
+        self.url, self.secret, self.timeout = validate_webhook_url(url), secret, timeout
+
+    def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
+        payload = {
+            "app": app, "level": a.level, "message": a.message, "service": a.service,
+            "score": round(a.score, 3), "reasons": list(a.reasons), "cause": rca_line,
+            "time": a.timestamp or None, "sent": time.time(),
+        }  # fmt: skip
+        _post_json(self.url, payload, self.timeout, secret=self.secret)
 
 
 class EmailAlerter:
@@ -173,13 +299,15 @@ class EmailAlerter:
 
     def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
         msg = MIMEText(_fmt_text(app, a, rca_line))
-        msg["Subject"] = f"[LogLens] {app}: {a.level} — {a.message[:70]}"
+        msg["Subject"] = " ".join(f"[LogLens] {app}: {a.level} — {a.message[:70]}".split())
         msg["From"] = self.sender
         msg["To"] = ", ".join(self.to)
         _policy.check_url(f"smtp://{self.host}")
         with smtplib.SMTP(self.host, self.port, timeout=self.timeout) as s:
             if self.use_tls:
-                s.starttls()
+                s.starttls(
+                    context=ssl.create_default_context()
+                )  # without it, any certificate is taken
             if self.user:
                 s.login(self.user, self.password)
             s.sendmail(self.sender, self.to, msg.as_string())
@@ -194,6 +322,19 @@ def alerters_from_env(dotenv: str = ".env") -> list:
     teams = os.getenv("LOGLENS_TEAMS_WEBHOOK", "").strip()
     if teams:
         out.append(TeamsAlerter(teams))
+    get = lambda name: os.getenv(f"LOGLENS_{name}", "").strip()  # noqa: E731
+    if get("DISCORD_WEBHOOK"):
+        out.append(DiscordAlerter(get("DISCORD_WEBHOOK")))
+    if get("GOOGLE_CHAT_WEBHOOK"):
+        out.append(GoogleChatAlerter(get("GOOGLE_CHAT_WEBHOOK")))
+    if get("TELEGRAM_TOKEN") and get("TELEGRAM_CHAT"):
+        out.append(TelegramAlerter(get("TELEGRAM_TOKEN"), get("TELEGRAM_CHAT")))
+    if get("PAGERDUTY_KEY"):
+        out.append(PagerDutyAlerter(get("PAGERDUTY_KEY")))
+    if get("OPSGENIE_KEY"):
+        out.append(OpsgenieAlerter(get("OPSGENIE_KEY"), get("OPSGENIE_URL") or "https://api.opsgenie.com"))  # fmt: skip
+    if get("WEBHOOK_URL"):
+        out.append(WebhookAlerter(get("WEBHOOK_URL"), get("WEBHOOK_SECRET")))
     host = os.getenv("LOGLENS_EMAIL_SMTP_HOST", "").strip()
     to = [t.strip() for t in os.getenv("LOGLENS_EMAIL_TO", "").split(",") if t.strip()]
     if host and to:
@@ -208,6 +349,36 @@ def alerters_from_env(dotenv: str = ".env") -> list:
             )
         )
     return out
+
+
+def channel(where: str) -> Alerter:
+    """A channel from one text: the address of a webhook, ``telegram:TOKEN:CHAT``,
+    ``pagerduty:KEY`` or ``opsgenie:KEY``."""
+    kind, _, rest = where.strip().partition(":")
+    if kind == "telegram":
+        token, _, chat = rest.rpartition(":")  # a token has a colon of its own
+        if token and chat:
+            return TelegramAlerter(token, chat)
+    if kind == "pagerduty" and rest:
+        return PagerDutyAlerter(rest)
+    if kind == "opsgenie" and rest:
+        return OpsgenieAlerter(rest)
+    if kind not in ("http", "https"):
+        raise ValueError(f"{kind!r} is not a channel. Use the address of a webhook, telegram:TOKEN:CHAT, pagerduty:KEY or opsgenie:KEY.")  # fmt: skip
+    host = (urlparse(where).hostname or "").lower()
+
+    def of(*names: str) -> bool:
+        return any(host == n or host.endswith("." + n) for n in names)
+
+    if of("slack.com"):
+        return SlackAlerter(where)
+    if of("discord.com", "discordapp.com"):
+        return DiscordAlerter(where)
+    if of("chat.googleapis.com"):
+        return GoogleChatAlerter(where)
+    if of("office.com", "logic.azure.com", "powerplatform.com"):
+        return TeamsAlerter(where)
+    return WebhookAlerter(where, os.getenv("LOGLENS_WEBHOOK_SECRET", ""))
 
 
 class AlertDispatcher:
@@ -248,7 +419,7 @@ class AlertDispatcher:
         self._hour_stamps.append(now)
         return True
 
-    def dispatch(self, a: Anomaly, rca_line: str | None = None) -> bool:
+    def dispatch(self, a: Anomaly, rca_line: str | None = None, app: str = "") -> bool:
         with self._lock:
             allowed = bool(self.alerters) and self._allowed(a)
             if not allowed:
@@ -258,11 +429,12 @@ class AlertDispatcher:
         # Network I/O happens outside the lock so a slow webhook can't block
         # the rate-limit bookkeeping.
         ok = False
-        a = replace(a, message=redact(a.message))  # secrets stay here
+        # secrets stay here
+        a = replace(a, message=redact(a.message), reasons=[redact(r) for r in a.reasons])
         rca_line = redact(rca_line) if rca_line else rca_line
         for al in self.alerters:
             try:
-                al.send(self.app, a, rca_line)
+                al.send(app or self.app, a, rca_line)
                 ok = True
             except Exception as exc:
                 # One alerter failing must not stop the others; count and log.

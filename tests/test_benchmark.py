@@ -132,8 +132,8 @@ def test_supervised_head_matrix_shape():
 
 
 def test_supervised_head_learns_separable_labels():
-    entries, labels = _synthetic_corpus(n_normal=80, n_anom=40)
-    _, m = train_supervised(entries, labels, test_size=0.4)
+    a, b = _synthetic_corpus(n_normal=80, n_anom=40), _synthetic_corpus(n_normal=40, n_anom=20)
+    _, m = train_supervised(a[0] + b[0], [*a[1], *b[1]], test_size=0.4)
     # labels are cleanly separable -> head should score very high
     assert m.f1 >= 0.8
 

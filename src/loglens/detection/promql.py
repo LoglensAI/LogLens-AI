@@ -17,6 +17,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from loglens.domain.pattern import compile_text
+
 Labels = dict[str, str]
 Select = Callable[
     [list[tuple[str, str, str]], float, float], list[tuple[Labels, list[float], list[float]]]
@@ -35,7 +37,7 @@ class PromQLError(ValueError):
 # --------------------------------------------------------------------------- #
 
 _TOKEN = re.compile(
-    r"""\s*(?:\#[^\n]*\n?\s*)*(?:
+    r"""\s*(?:\#[^\n]*(?:\n\s*|\Z))*(?:
     (?P<duration>(?:\d+(?:ms|[smhdwy]))+)(?![\w.])
   | (?P<number>0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?![\w:])
   | (?P<name>:?[a-zA-Z_][a-zA-Z0-9_:]*)
@@ -287,9 +289,9 @@ class _Parser:
                 value = _unquote(value)
                 if op in ("=~", "!~"):
                     try:
-                        re.compile(value)
-                    except re.error as exc:
-                        raise PromQLError(f"wrong pattern {value!r}: {exc}") from None
+                        compile_text(value)
+                    except ValueError as exc:
+                        raise PromQLError(f"wrong pattern: {exc}") from None
                 out.append((label, op, value))
             if not self.take(",") and self.peek()[1] != "}":
                 raise PromQLError("expected ',' or '}'")
@@ -305,7 +307,7 @@ class _Parser:
         if kind == "duration":
             return duration(text)
         if kind == "number":
-            return float(text)
+            return float(int(text, 16)) if text[:2].lower() == "0x" else float(text)
         raise PromQLError(f"expected a duration such as 5m, found {text or 'the end'!r}")
 
     def postfix(self, node: Any) -> Any:
@@ -586,7 +588,10 @@ class Engine:
 
     def _label_replace(self, args: list[Any], when: float) -> Vector:
         into, replacement, source, pattern = [a.value for a in args[1:]]
-        regex = re.compile(pattern)
+        try:
+            regex = compile_text(pattern)
+        except ValueError as exc:
+            raise PromQLError(f"wrong pattern: {exc}") from None
         out: Vector = []
         for labels, v in self._vector(args[0], when):
             m = regex.fullmatch(labels.get(source, ""))

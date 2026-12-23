@@ -5,10 +5,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
-from sklearn.cluster import DBSCAN
-from sklearn.neighbors import NearestNeighbors
-from sklearn.preprocessing import normalize
 
+from loglens.detection.cluster import dbscan, kth_neighbour
 from loglens.detection.cooccurrence import cooccurrence_boost
 from loglens.detection.dumps import collapse_dumps
 from loglens.detection.limits import DEFAULT_MAX_CLUSTER_GROUPS, max_cluster_groups
@@ -17,6 +15,7 @@ from loglens.detection.rate import rate_burst_scores
 from loglens.detection.safety_floor import safety_floor
 from loglens.detection.sequence import sequence_anomaly_scores
 from loglens.detection.templates import TemplateRegistry, parse_timestamp
+from loglens.detection.textvec import unit_rows
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import (
     HISTORY_HEAD,
@@ -173,9 +172,7 @@ def estimate_eps(
     if n > 5000:
         rng = np.random.default_rng(seed)
         sample = vectors[rng.choice(n, 5000, replace=False)]
-    nn = NearestNeighbors(n_neighbors=min(k + 1, len(sample))).fit(sample)
-    dists, _ = nn.kneighbors(sample)
-    kdist = np.sort(dists[:, -1])
+    kdist = np.sort(kth_neighbour(sample, min(k + 1, len(sample))))
 
     x = np.linspace(0.0, 1.0, len(kdist))
     y = kdist
@@ -252,7 +249,7 @@ def _cluster_from_group_vectors(
     registry: TemplateRegistry,
     cfg: DetectorConfig,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[int, float], float]:
-    group_vectors = normalize(group_vectors, norm="l2")
+    group_vectors = unit_rows(group_vectors)
     n = len(group_vectors)
     if n > max_cluster_groups():
         # Pathologically high-cardinality input: skip the quadratic clustering.
@@ -264,8 +261,7 @@ def _cluster_from_group_vectors(
         if cfg.eps is not None
         else estimate_eps(group_vectors, k=cfg.min_samples, seed=cfg.seed)
     )
-    db = DBSCAN(eps=eps, min_samples=cfg.min_samples, metric="euclidean", n_jobs=-1)
-    group_labels = db.fit_predict(group_vectors, sample_weight=group_counts)
+    group_labels = dbscan(group_vectors, group_counts, eps, cfg.min_samples)
 
     cluster_sizes: dict[int, float] = {}
     for gl, c in zip(group_labels, group_counts, strict=False):
@@ -290,7 +286,7 @@ def _cluster_templates_grouped(
     n_groups = len(registry)
     group_counts = np.array(registry.counts, dtype=np.float64)
     dim = group_raw.shape[1]
-    per_group_norm = normalize(np.asarray(group_raw, dtype=np.float32), norm="l2")
+    per_group_norm = unit_rows(np.asarray(group_raw, dtype=np.float32))
     group_vectors = np.zeros((n_groups, dim), dtype=np.float32)
     for gi, g in enumerate(registry.groups):
         k = len(g.indices)
@@ -503,7 +499,7 @@ def detect(
             group_embeddings, registry, cfg
         )
     else:
-        vectors = normalize(np.asarray(embeddings, dtype=np.float32), norm="l2")
+        vectors = unit_rows(np.asarray(embeddings, dtype=np.float32))
         group_vectors, group_counts, group_labels, cluster_sizes, eps = _cluster_templates(
             vectors, registry, cfg
         )

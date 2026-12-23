@@ -23,7 +23,7 @@ __all__ = [
     "analyze",
     "analyze_async",
     "analyze_entries",
-    "apply_supervised_head",
+    "apply_model",
     "rca_for_anomalies",
     "ask_about_anomalies",
     "html_for_anomalies",
@@ -138,60 +138,22 @@ def analyze_entries(
     return _wrap(entries, det, fmt)
 
 
-DEFAULT_HEAD_PROTECT_SCORE = 0.90
-DEFAULT_HEAD_RARE_ERROR_SHARE = 0.10
+def apply_model(res: AnalysisResult, model_path: str) -> AnalysisResult:
+    """What a trained model says about lines that were analyzed."""
+    from loglens.application import models
 
-# The bundled model is a RandomForest trained on Loghub BGL, which parses as the
-# HPC format. Its verdict *replaces* the detector's, so on any other format it
-# is out of its domain: on testlogs/ it dropped 95% of the labelled anomalies
-# (recall 0.047; error bursts, rate bursts, parameter outliers and HDFS
-# sessions all removed) while the detector alone scored 1.000. It is applied
-# only to the formats it was trained on; `--model` (your own head) is not gated.
-DEFAULT_HEAD_FORMATS = frozenset({"HPC"})
-
-
-def default_head_applies(fmt: str | None) -> bool:
-    """Whether the bundled default model is in its domain for this log format."""
-    return (fmt or "").upper() in DEFAULT_HEAD_FORMATS
-
-
-def default_head_protected(entries: list[LogEntry], scores) -> np.ndarray:
-    from loglens.domain.severity import get_severity
-
-    n = len(entries)
-    if n == 0:
-        return np.zeros(0, dtype=bool)
-    err_sev = get_severity("ERROR")
-    is_err = np.fromiter((get_severity(e.level) <= err_sev for e in entries), bool, n)
-    if is_err.mean() > DEFAULT_HEAD_RARE_ERROR_SHARE:
-        return np.zeros(n, dtype=bool)
-    return is_err & (np.asarray(scores, dtype=float) >= DEFAULT_HEAD_PROTECT_SCORE)
-
-
-def apply_supervised_head(
-    res: AnalysisResult, model_path: str, *, is_default: bool = False
-) -> AnalysisResult:
-
-    from loglens.detection.benchmark import SupervisedHead, build_feature_matrix
-
-    if is_default and not default_head_applies(res.format):
+    if not res.entries:
         return res
-    head = SupervisedHead.load(model_path)
-    det = res.detection
-    entries = res.entries
-    scores = np.asarray(det.scores, dtype=float)
-    if len(entries) == 0:
-        return res
-    keep = np.asarray(head.predict(build_feature_matrix(entries, scores)), dtype=bool)
-    if is_default:
-        keep |= default_head_protected(entries, scores)
-    order = np.argsort(-scores, kind="stable")
-    anomalies = [
-        _to_anomaly(entries[i], det.scores[i], det.reasons[i], int(i)) for i in order if keep[i]
-    ]
+    model, det = models.find(model_path), res.detection
+    keep, sure, new = model.predict(res.entries, np.asarray(det.scores, dtype=float))
+    det.scores = sure
+    places = [i for i in np.argsort(-sure, kind="stable").tolist() if keep[i]]
+    for i in places:
+        det.reasons[i] = [models.reason(sure[i], bool(new[i])), *det.reasons[i]]
+    anomalies = [_to_anomaly(res.entries[i], sure[i], det.reasons[i], i) for i in places]
     return AnalysisResult(
         anomalies=anomalies,
-        entries=entries,
+        entries=res.entries,
         detection=det,
         incident=res.incident,
         incident_note=res.incident_note,

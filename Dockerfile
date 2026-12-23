@@ -1,9 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim AS builder
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential gcc g++ \
-    && rm -rf /var/lib/apt/lists/*
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS builder
 
 ARG INSTALL_DEEP=0
 
@@ -11,29 +7,28 @@ ENV VIRTUAL_ENV=/opt/venv
 RUN python -m venv "$VIRTUAL_ENV"
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-RUN pip install --no-cache-dir --upgrade pip build hatchling
-
 WORKDIR /build
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE NOTICE ./
+COPY ci/requirements ./ci/requirements
 COPY src ./src
 
-# Build the wheel, then install it (plus the optional deep extra) INTO the venv.
-RUN python -m build --wheel --outdir /dist && \
-    if [ "$INSTALL_DEEP" = "1" ]; then \
-        pip install --no-cache-dir "$(ls /dist/*.whl)[deep]"; \
-    else \
-        pip install --no-cache-dir /dist/*.whl; \
-    fi
+# Exact versions with their hashes: a package that somebody replaced is refused.
+RUN pip install --no-cache-dir --require-hashes -r ci/requirements/runtime.txt
+RUN if [ "$INSTALL_DEEP" = "1" ]; then pip install --no-cache-dir "sentence-transformers>=2.2.0" "torch>=2.0.0"; fi
+# The tools that build LogLens stay out of the image.
+RUN python -m venv /opt/build && /opt/build/bin/pip install --no-cache-dir --require-hashes -r ci/requirements/release.txt && \
+    /opt/build/bin/python -m build --wheel --no-isolation --outdir /dist && \
+    pip install --no-cache-dir --no-deps /dist/*.whl && pip uninstall -y pip
 
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime
 
 LABEL org.opencontainers.image.title="LogLens AI" \
       org.opencontainers.image.description="AI-powered log anomaly detection & incident grouping: local, fast, explainable." \
       org.opencontainers.image.url="https://loglensai.com" \
       org.opencontainers.image.source="https://github.com/LoglensAI/LogLens-AI" \
       org.opencontainers.image.documentation="https://loglensai.com/docs" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="LicenseRef-PolyForm-Shield-1.0.0" \
       org.opencontainers.image.vendor="LogLens AI"
 
 ENV VIRTUAL_ENV=/opt/venv \
@@ -42,6 +37,7 @@ ENV VIRTUAL_ENV=/opt/venv \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     LOGLENS_IN_DOCKER=1 \
+    LOGLENS_STATE_DIR=/data/state \
     XDG_CACHE_HOME=/data/.cache
 
 COPY --from=builder /opt/venv /opt/venv

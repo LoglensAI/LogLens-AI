@@ -100,6 +100,18 @@ def has_failure(message: str) -> bool:
     return bool(_FAILURE_RE.search(message.lower()))
 
 
+_SETTLED_RE = re.compile(
+    r"\b(?:corrected|recovered|resolved|restored|repaired|reconnected|succeeded)\b"
+)
+_NOT_SETTLED_RE = re.compile(r"\b(?:not|never|cannot|un\w*able|partially)\b|n't\b")
+
+
+def is_settled(message: str) -> bool:
+    """Says itself that it is over: "3 errors detected and corrected", "connection restored"."""
+    text = message.lower()
+    return bool(_SETTLED_RE.search(text)) and not _NOT_SETTLED_RE.search(text)
+
+
 @dataclass(frozen=True)
 class Reason:
     code: str
@@ -267,6 +279,10 @@ def score(sig: Signals) -> ScoreResult:
     )
     if sev >= 5 and not extreme_outlier:
         rarity *= sig.safe_rarity_damp
+    # Unusual words alone don't make a problem of a harmless line that says it is over. Its
+    # rate, its numbers and its session still can.
+    if sev >= 5 and rarity and is_settled(sig.message):
+        rarity = 0.0
     if sig.chronic:
         rarity *= CHRONIC_DAMP
         if not any(r.code == "chronic" for r in reasons):

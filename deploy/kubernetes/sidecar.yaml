@@ -1,0 +1,45 @@
+# LogLens inside one pod, for a program that writes its log to a file.
+# Copy the second container and the two volumes into your own deployment.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop
+spec:
+  selector:
+    matchLabels: {app: shop}
+  template:
+    metadata:
+      labels: {app: shop}
+    spec:
+      containers:
+        - name: shop
+          image: shop:latest                  # your program
+          volumeMounts:
+            - {name: logs, mountPath: /var/log/shop}
+        - name: loglens
+          image: loglensai/loglens:latest
+          args: ["serve", "--log", "shop=/var/log/shop/*.log", "--from-start", "--to", "http://loglens.loglens:9464"]
+          env:
+            - name: LOGLENS_SEND_TOKEN
+              valueFrom: {secretKeyRef: {name: loglens-send, key: token}}
+            - {name: LOGLENS_STATE_DIR, value: /data/state}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 10m, memory: 80Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: logs, mountPath: /var/log/shop, readOnly: true}
+            - {name: loglens, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: logs
+          emptyDir: {}
+        - name: loglens
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

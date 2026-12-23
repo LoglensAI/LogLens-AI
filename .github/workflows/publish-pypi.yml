@@ -50,19 +50,18 @@ jobs:
 
       - name: Show what will be published
         run: |
-          pip install hatch
+          pip install --require-hashes -r ci/requirements/release.txt
           echo "Publishing version: $(hatch version)  (from ref: ${IN_TAG:-$GITHUB_REF})"
 
       - name: Build distributions
         run: |
-          pip install build
           rm -rf dist
           python -m build
 
       - name: List every package it needs (SBOM)
         run: |
-          python -m venv sbom && sbom/bin/pip install -q dist/*.whl
-          pip install -q cyclonedx-bom
+          python -m venv sbom && sbom/bin/pip install -q --require-hashes -r ci/requirements/runtime.txt
+          sbom/bin/pip install -q --no-deps dist/*.whl
           cyclonedx-py environment sbom/bin/python --of JSON -o loglensai.cdx.json
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -88,6 +87,5 @@ jobs:
             echo "::error:: PYPI_API_TOKEN secret not set — add it in Settings → Secrets → Actions"
             exit 1
           fi
-          pip install twine
           twine check dist/*
           twine upload --skip-existing dist/*

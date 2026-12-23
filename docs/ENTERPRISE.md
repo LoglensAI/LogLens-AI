@@ -6,7 +6,7 @@ LogLens does **not** give you.
 ## In short
 
 * Everything runs on your machines. There is no account, no telemetry and no server of ours.
-* What LogLens learns from your logs is encrypted with your key (AES-256-GCM).
+* What LogLens keeps and learns from your logs is encrypted with your key (AES-256-GCM).
 * One rule file, which users can't lift, decides where LogLens may connect, whether a language model may be used, and more.
 * Releases are built in public pipelines from pinned actions, with a list of all parts (SBOM) and a signed proof of
   where they were built.
@@ -25,7 +25,7 @@ enabled = false                 # nothing goes to a language model
 [data]
 require-encryption = true       # unencrypted models and training data are refused
 require-own-key = true          # the key must not lie next to the data
-keep-days = 90                  # older learned data and results are deleted
+keep-days = 90                  # older learned data, results and logs are deleted
 
 [commands]
 require-seal = true             # run, blame, prove, debug and mcp always run without network and secrets (Linux)
@@ -47,26 +47,29 @@ programs can also write to the network without LogLens.
 Make one with `openssl rand -base64 32`. Without a key of yours, LogLens makes one in `~/.loglens/key`. That protects
 copies of the data, but not against somebody who can read the whole home folder, so use one of the three in production.
 
-**Changing the key:** put the new key on the first line and the old one below it, run `loglens vault rotate`, remove the old
-line. **Losing it** means that the learned data is gone; LogLens starts learning again.
+**Changing the key:** stop the agent, put the new key on the first line and the old one below it, run `loglens vault rotate`, remove the
+old line. **Losing it** means that the learned data is gone; LogLens starts learning again, and kept log lines can't be read any more.
 
 | Encrypted | Not encrypted |
 |---|---|
-| Models, training rows, baselines, results, synonyms, errors, index for the review | `metrics.db` (numbers and labels), the audit log (a change in it is noticed, and secrets are masked), the memory of `run` and `undo` (it contains files of your project, readable by you only) |
+| Log lines, trained models, baselines, results, synonyms, errors, index for the review | `metrics.db` (numbers and labels), the audit log (a change in it is noticed, and secrets are masked), the memory of `run` and `undo` (it contains files of your project, readable by you only) |
 
 For these use an encrypted disk. `loglens vault purge --older-than 30d` deletes what was learned.
 
 ## The server
 
-Docker: `loglens grafana` writes a ready folder ([METRICS.md](METRICS.md)). Kubernetes:
-[`deploy/kubernetes/loglens.yaml`](../deploy/kubernetes/loglens.yaml) runs as an ordinary user, with a read-only file
-system, no capabilities, a network policy, the key from a secret and the rules from above.
+Docker: [`docker-compose.yml`](../docker-compose.yml), or `loglens grafana` for a folder with Grafana ([METRICS.md](METRICS.md)). Kubernetes:
+[`loglens.yaml`](../deploy/kubernetes/loglens.yaml) runs as an ordinary user, with a read-only file system, no capabilities, a network
+policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy/kubernetes/agent.yaml) collects on every node. How to use them:
+[AGENT.md](AGENT.md).
 
 * **Address:** it listens on this computer only, unless you say otherwise; then it needs a token.
 * **TLS:** `--cert` and `--key`, or a proxy in front.
 * **Two tokens:** `LOGLENS_TOKEN` may do everything, `LOGLENS_SEND_TOKEN` may only send.
-* **Limits:** 16 MB per request (after unpacking), 64 requests at the same time, 200,000 time series.
-* **Size:** about 27,000 samples a second and 200 MB of memory on two processor cores.
+* **Limits:** 16 MB per request (after unpacking), 64 requests at the same time, 512 connections, 200,000 time series, 10 GB of logs
+  (`--max-gb`), 15 days (`--keep-days`).
+* **Size:** about 300,000 log lines a second, or 27,000 metric samples a second, and 200 MB of memory on two processor cores.
+* **Loss:** a line that was confirmed is on disk. 10 million lines were sent while the server was killed again and again; none was missing.
 * **Backup:** copy the state folder while the server is stopped, or use a snapshot of the volume.
 * **Health:** `GET /healthz`.
 * Pin a version or a digest of the image instead of `latest`.
@@ -85,9 +88,11 @@ pull requests.
 
 Be aware of this before you decide:
 
+* No contract for support or answer times, unless you agree on one with us.
 * No certification (SOC 2, ISO 27001) and no outside security audit or penetration test so far.
 * No user accounts, roles or single sign-on. The server knows two tokens. Put it behind your proxy for more.
-* One server, no cluster. When it is down, programs go on, but errors of that time are lost.
+* One server, no cluster. When it is down, programs go on. Agents wait and send later; what the SDK had to
+  send in that time is lost.
 * `loglens seal` works on Linux and WSL only.
 * The encryption uses the `cryptography` package (OpenSSL). It was not validated under FIPS 140.
 

@@ -4,6 +4,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 
+from loglens.detection.limits import available_memory
 from loglens.detection.templates import template_key
 from loglens.domain.scoring import Signals, threshold_for
 from loglens.domain.scoring import score as policy_score
@@ -27,13 +28,7 @@ def auto_workers(
 ) -> int:
     cpu = cpu or (os.cpu_count() or 1)
     if available_mem is None:
-        try:
-            import psutil
-
-            available_mem = psutil.virtual_memory().available
-        except (ImportError, AttributeError, OSError):
-            # psutil missing or unable to read memory — fall back to a 2 GiB assumption.
-            available_mem = 2 * 1024**3
+        available_mem = available_memory() or 2 * 1024**3
     mem_budget = int(available_mem * safety_frac)
     mem_workers = max(1, mem_budget // (mem_per_worker_mb * 1024**2))
     file_workers = max(1, file_size // (16 * 1024**2))
@@ -68,38 +63,36 @@ def split_chunks(path: str, n: int) -> list[tuple[int, int]]:
     return [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1) if bounds[i] < bounds[i + 1]]
 
 
-def file_format(path: str) -> str | None:
-    """The format every chunk of ``path`` is parsed with: the one detected from
-    the file's first non-empty line, as a single-worker scan has always used.
+def file_format(path: str) -> tuple[str, dict] | None:
+    """The format and layout that every chunk of ``path`` is parsed with, from the file's first
+    lines, as `loglens analyze` finds them without --turbo.
 
-    Detecting it per chunk from each chunk's first line made results depend on
-    where chunk boundaries fell, i.e. on the worker count: a chunk starting on a
-    stack-trace or other continuation line was parsed as PLAINTEXT, changing
-    every template key in it, and one starting on a JSON line read ERROR lines
-    as INFO. Using one format for the whole file gives every worker count the
-    single-worker result.
+    Finding it per chunk made results depend on where the chunks begin, so on the number of
+    workers: one that began in a stack trace read all its lines as plain text.
     """
-    from loglens.detection.parser import detect_format
+    from loglens.detection.parser import sniff_format
 
+    head = []
     with open(path, "rb") as f:
         for raw in f:
             s = raw.decode("utf-8", "replace").rstrip("\r\n")
             if s:
-                return detect_format(s)
-    return None
+                head.append(s)
+            if len(head) == 500:
+                break
+    if not head:
+        return None
+    fmt, _sure, layout = sniff_format(head)
+    return fmt, layout
 
 
-def _process_range(args) -> dict[tuple[str, str], list]:
-    from loglens.detection.parser import detect_format, parse_line
+def _process_range(args) -> dict[tuple[str, ...], list]:
+    from loglens.detection.grouping import program
+    from loglens.detection.parser import parse_line
 
-    # (path, start, end, fmt). The 3-tuple form is kept for callers that
-    # predate whole-file format detection; it detects per chunk.
-    if len(args) == 4:
-        path, start, end, fmt = args
-    else:
-        path, start, end = args
-        fmt = None
-    local: dict[tuple[str, str], list] = {}
+    path, start, end, form = args
+    fmt, layout = form or ("PLAINTEXT", {})
+    local: dict[tuple[str, ...], list] = {}
     # Binary mode keeps pos an exact byte offset (text mode turns CRLF into LF,
     # so slices overlapped and double-counted lines on Windows-style files).
     with open(path, "rb") as f:
@@ -109,11 +102,9 @@ def _process_range(args) -> dict[tuple[str, str], list]:
             pos += len(raw)
             stripped = raw.decode("utf-8", "replace").rstrip("\r\n")
             if stripped:
-                if fmt is None:
-                    fmt = detect_format(stripped)
-                e = parse_line(stripped, fmt)
+                e = parse_line(stripped, fmt, layout)
                 if e is not None:
-                    key = (e.level, mask_template(e.message))
+                    key = (e.level, mask_template(e.message), program(e.service))
                     slot = local.get(key)
                     if slot is None:
                         local[key] = [1, e.message, e.level, e.service]
@@ -156,7 +147,7 @@ class ScanResult:
 
 
 def score_templates(
-    merged: dict[tuple[str, str], list], total: int, sensitivity: str = "normal"
+    merged: dict[tuple[str, ...], list], total: int, sensitivity: str = "normal"
 ) -> list[Template]:
     if total == 0:
         return []
@@ -164,11 +155,11 @@ def score_templates(
     threshold = threshold_for(sensitivity)
     # Per-level totals let the policy judge "rare within this level".
     level_totals: dict[str, int] = {}
-    for (_level, _tmpl), (count, _sample, lvl, _svc) in merged.items():
+    for count, _sample, lvl, _svc in merged.values():
         level_totals[lvl] = level_totals.get(lvl, 0) + count
 
     out: list[Template] = []
-    for (_level, tmpl), (count, sample, lvl, svc) in merged.items():
+    for key, (count, sample, lvl, svc) in merged.items():
         sig = Signals(
             level=lvl,
             message=sample,
@@ -180,7 +171,7 @@ def score_templates(
         out.append(
             Template(
                 level=lvl,
-                template=tmpl,
+                template=key[1],
                 count=count,
                 sample=sample,
                 service=svc,
@@ -189,6 +180,12 @@ def score_templates(
                 threshold=threshold,
             )
         )
+    from loglens.detection.dumps import state_templates
+
+    over = [t for t in out if t.is_anomaly()]
+    for i in state_templates([(t.service, t.level, t.sample) for t in over]):
+        over[i].score = min(over[i].score, 0.45)
+        over[i].reasons = ["state printed along with a crash; the crash line is flagged"]
     out.sort(key=lambda t: (-t.score, t.level, t.service, t.template))
     return out
 
@@ -208,7 +205,7 @@ def scan_file(
     fmt = file_format(path)
     jobs = [(path, s, e, fmt) for s, e in chunks]
 
-    merged: dict[tuple[str, str], list] = {}
+    merged: dict[tuple[str, ...], list] = {}
     if w == 1:
         merged = _process_range(jobs[0])
     else:

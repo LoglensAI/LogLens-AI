@@ -1,5 +1,5 @@
 name: "LogLens AI"
-description: "Detect and explain anomalies in your CI/CD logs, comment on PRs, upload SARIF, and fail the build on real incidents. Local & open-source."
+description: "Detect and explain anomalies in your CI/CD logs, comment on PRs, upload SARIF, and fail the build on real incidents. Runs on your runner."
 author: "LogLens AI"
 branding:
   icon: "search"

@@ -1,18 +1,53 @@
+# LogLens next to your containers: it follows the logs of all of them, finds what is unusual,
+# keeps the lines small and encrypted, and tells your channels. Your programs need no change.
+#
+#   export LOGLENS_TOKEN=$(openssl rand -hex 24) LOGLENS_KEY=$(openssl rand -base64 32)
+#   docker compose up -d                                       # or, together with your own file:
+#   docker compose -f compose.yml -f docker-compose.yml up -d
+#
+#   docker compose exec loglens loglens logs level:error       # search
+#
+# Leave a container out with the label loglens.enable=false; name it with loglens.name=shop.
+# With Grafana: `loglens grafana` writes all the files for it.
 services:
-  analyze:
-    image: loglensai/loglens:latest
-    volumes:
-      - ./logs:/data
-    command: ["analyze", "--source", "app.log", "--rca", "--html", "report.html"]
-    env_file:
-      - .env       
-
-  watch:
-    image: loglensai/loglens:latest
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./logs:/data
-    env_file:
-      - .env        
-    command: ["watch", "docker logs -f my-api", "--rca"]
+  loglens:
+    image: loglensai/loglens:latest       # write a version here, better its digest
+    command: ["serve", "--host", "0.0.0.0", "--docker"]   # add "--alert" for your channels
+    environment:
+      LOGLENS_TOKEN: ${LOGLENS_TOKEN:?set a token of 16 characters or more}
+      LOGLENS_KEY: ${LOGLENS_KEY:?set a key, for example from openssl rand -base64 32}
+      DOCKER_HOST: tcp://loglens-docker-api:2375
+      LOGLENS_SLACK_WEBHOOK: ${LOGLENS_SLACK_WEBHOOK:-}
+    labels: {loglens.enable: "false"}
+    ports: ["127.0.0.1:9464:9464"]
+    volumes: ["loglens:/data"]
+    networks: ["default", "loglens-docker-api"]
+    depends_on: ["loglens-docker-api"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:9464/healthz', timeout=3)"]
+      interval: 15s
     restart: unless-stopped
+
+  # Docker's own socket is as good as root. This lets LogLens list containers and read their
+  # logs, and nothing else.
+  loglens-docker-api:
+    image: tecnativa/docker-socket-proxy:latest
+    environment: {CONTAINERS: 1, POST: 0}
+    labels: {loglens.enable: "false"}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: ["loglens-docker-api"]
+    read_only: true
+    tmpfs: ["/run", "/tmp"]
+    restart: unless-stopped
+
+networks:
+  loglens-docker-api:
+    internal: true
+
+volumes:
+  loglens:

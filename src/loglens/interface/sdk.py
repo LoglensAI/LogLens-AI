@@ -30,6 +30,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, TypeVar, overload
+from urllib.parse import quote
 
 from loglens import _net
 from loglens.application.telemetry import Metrics
@@ -177,7 +178,13 @@ class Client:
         except Exception as exc:  # noqa: BLE001
             logger.debug("metrics not delivered: %s", exc)
 
-    def _post(self, path: str, data: dict[str, Any]) -> None:
+    def send_lines(self, lines: list[tuple[float, str]]) -> None:
+        """Log lines for the search of the LogLens server. Raises OSError when it is away."""
+        for at in range(0, len(lines), 2_000):
+            rows = [{"time": t, "log": redact(text)} for t, text in lines[at : at + 2_000]]
+            self._post(f"/v1/lines?app={quote(self.app)}", rows)
+
+    def _post(self, path: str, data: Any) -> None:
         headers = {"Content-Type": "application/json"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"

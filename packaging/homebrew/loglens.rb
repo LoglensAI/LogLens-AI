@@ -2,7 +2,7 @@ class Loglens < Formula
   desc "Local, privacy-first log anomaly detection (with neural mode built in)"
   homepage "https://github.com/LoglensAI/LogLens-AI"
   version "0.13.0"
-  license "MIT"
+  license :cannot_represent # PolyForm Shield 1.0.0
 
   on_macos do
     # Apple Silicon only. Intel-Mac users: `pipx install loglensai` (PyPI).

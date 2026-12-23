@@ -17,6 +17,9 @@ PKG="${STAGE}/pkg"
 install -d "${PKG}/opt/loglens" "${PKG}/usr/bin" "${PKG}/usr/lib/systemd/user" "${PKG}/DEBIAN"
 cp -a "${SRC}/." "${PKG}/opt/loglens/"
 ln -s /opt/loglens/loglens "${PKG}/usr/bin/loglens"
+install -d "${PKG}/usr/share/doc/loglens"
+cat "${ROOT}/NOTICE" "${ROOT}/LICENSE" "${ROOT}/LICENSES/MIT.txt" > "${PKG}/usr/share/doc/loglens/copyright"
+chmod 0644 "${PKG}/usr/share/doc/loglens/copyright"
 install -m 0644 "${ROOT}/packaging/linux/systemd/loglens.service" \
     "${PKG}/usr/lib/systemd/user/loglens.service"
 

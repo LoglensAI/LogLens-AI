@@ -59,7 +59,9 @@ def _run_turbo(entries: list[LogEntry], cfg: RunConfig) -> DetectionResult:
 
     n = len(entries)
     registry = TemplateRegistry(entries)
-    merged = {g.key: [g.count, g.representative.message, g.level, ""] for g in registry.groups}
+    merged: dict[tuple[str, ...], list] = {
+        g.key: [g.count, g.representative.message, g.level, ""] for g in registry.groups
+    }
     found = {(t.level, t.template): t for t in score_templates(merged, n, cfg.sensitivity)}
     per_group = [found[g.key] for g in registry.groups]
     scores = np.array([per_group[gi].score for gi in registry.entry_group], dtype=np.float64)

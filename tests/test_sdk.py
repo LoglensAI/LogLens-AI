@@ -81,7 +81,8 @@ def test_live_detector_stream():
     assert det.total == 81
     levels = [h.level for h in hits]
     assert "FATAL" in levels, "hard-flag level must surface"
-    assert levels.count("ERROR") == 20, "whole error storm reported once each"
+    assert levels.count("ERROR") == 1, "a storm of one error is one alert"
+    assert det.repeats == 19
     assert "INFO" not in levels, "benign INFO must not spam the live feed"
     # exactly-once: no duplicate indices
     idxs = [h.index for h in hits]
@@ -93,7 +94,7 @@ def test_live_detector_fatal_is_instant():
     hits = det.feed("2024-01-01T00:00:00Z FATAL kernel panic")
     hits += det.flush()  # parser buffers the first line (multiline logs)
     assert [h.level for h in hits] in (["FATAL"], ["CRITICAL"])
-    assert "surfaced immediately" in hits[0].reasons[0]
+    assert hits[0].reasons == ["level FATAL"]
 
 
 def test_live_detector_window_eviction():
@@ -289,7 +290,7 @@ def test_analysisresult_rca_ask_and_reports(fake_llm, tmp_path):
 
 
 def test_livedetector_rca_and_html(fake_llm, tmp_path):
-    det = LiveDetector(window=200, rescore_every=20, min_window=5)
+    det = LiveDetector(window=200, rescore_every=20, min_window=5, remind=0)
     for ln in LINES:
         det.feed(ln)
     det.flush()
@@ -330,7 +331,7 @@ def test_watch_cli_html_report(fake_llm, tmp_path):
         timeout=120,
         env=env,
     )
-    assert "WATCH SUMMARY" in proc.stdout, proc.stdout + proc.stderr
+    assert "3 lines, 2 told" in proc.stdout, proc.stdout + proc.stderr
     assert "Root cause" in proc.stdout
     assert out_html.exists() and "Root cause" in out_html.read_text()
     assert out_md.exists()

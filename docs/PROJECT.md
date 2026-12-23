@@ -7,8 +7,8 @@ or `[tool.loglens]` in `pyproject.toml`. `loglens config` shows what applies.
 
 ```toml
 [analyze]              # defaults for `loglens analyze`; works for every command
-sensitivity = "high"
-fail-on = "error"
+model = "shop"           # a model of `loglens train`
+fail-on = "error"        # exit 2 in a pipeline
 
 [check.tests]
 run = "pytest -q"

@@ -1,0 +1,5 @@
+build
+twine
+cyclonedx-bom
+git-cliff
+pyinstaller

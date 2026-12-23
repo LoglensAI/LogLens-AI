@@ -64,7 +64,9 @@ def test_deterministic():
 def test_supervised_head_in_parallel_path(tmp_path):
     """The supervised head must apply per-slice when a model is given — delivers
     auto-scale / --parallel for the model, not just unsupervised detection."""
-    from loglens.detection.benchmark import load_labeled, train_and_save
+    from loglens.application import models
+    from loglens.detection.benchmark import load_labeled
+    from loglens.detection.log_model import LogModel
 
     # Train a tiny head on a labeled fixture.
     labeled = tmp_path / "bgl.log"
@@ -75,7 +77,7 @@ def test_supervised_head_in_parallel_path(tmp_path):
     labeled.write_text(normal + "\n" + anom + "\n", encoding="utf-8")
     model = tmp_path / "head.pkl"
     entries, labels = load_labeled(str(labeled), fmt="bgl")
-    train_and_save(entries, labels, str(model))
+    models._write(LogModel.train(entries, labels), model)
 
     # Unsupervised parallel vs supervised parallel on the same file.
     base = parallel_analyze_file(_log("incident_heavy.log"), mode="fast", workers=2)

@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
+from loglens.domain.models import Anomaly, LogEntry
+
 _TS_PATTERNS: tuple[str, ...] = (
     "%Y-%m-%dT%H:%M:%S.%f",
     "%Y-%m-%dT%H:%M:%S",
@@ -12,6 +14,10 @@ _TS_PATTERNS: tuple[str, ...] = (
     "%Y-%m-%d-%H.%M.%S.%f",  # BGL
     "%Y/%m/%d %H:%M:%S",
     "%d/%b/%Y:%H:%M:%S",
+    "%a %b %d %H:%M:%S %Y",
+    "%a %b %d %H:%M:%S.%f %Y",
+    "%y%m%d %H%M%S",
+    "%y/%m/%d %H:%M:%S",
     "%b %d %H:%M:%S",
     "%b %d %H:%M:%S.%f",
 )
@@ -39,6 +45,41 @@ def _parse_yearless(core: str, fmt: str) -> datetime | None:
     return None
 
 
+_ISO = re.compile(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?)(?:[.,](\d+))?\s*(Z|[+-]\d\d:?\d\d)?$", re.IGNORECASE)  # fmt: skip
+
+
+def epoch(text: str) -> float | None:
+    """Seconds since 1970 of an ISO time. Without a zone it is this computer's time."""
+    m = _ISO.match(text.strip())
+    if not m:
+        return None
+    zone = m[4] or ""
+    if zone.upper() == "Z":
+        zone = "+00:00"
+    elif zone and ":" not in zone:
+        zone = f"{zone[:3]}:{zone[3:]}"
+    try:
+        whole = datetime.fromisoformat(f"{m[1]}T{m[2]}{zone}").timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+    return whole + float(f"0.{m[3] or 0}")
+
+
+_ZEROS = str.maketrans("123456789", "000000000")
+_SHAPE = re.compile(r"[A-Za-z]")
+_forms: dict[str, str] = {}
+_never: dict[str, int] = {}
+
+
+def _by(core: str, fmt: str) -> datetime | None:
+    if "%Y" not in fmt and "%y" not in fmt:
+        return _parse_yearless(core, fmt)
+    try:
+        return datetime.strptime(core, fmt)
+    except ValueError:
+        return None
+
+
 def parse_ts(value: str) -> datetime | None:
 
     if not value:
@@ -53,22 +94,34 @@ def parse_ts(value: str) -> datetime | None:
         except (OverflowError, OSError, ValueError):
             return None
     core = _ISO_TZ.sub("", s).strip()
+    # The lines of a log all have the same form, so that is worked out only once.
+    form = _SHAPE.sub("a", core.translate(_ZEROS))[:60]
+    known = _forms.get(form)
+    if known and (dt := _by(core, known)) is not None:
+        return dt
+    if _never.get(form, 0) > 20:
+        return None
     for fmt in _TS_PATTERNS:
-        if "%Y" not in fmt:
-            dt = _parse_yearless(core, fmt)
-            if dt is not None:
-                return dt
-            continue
-        try:
-            return datetime.strptime(core, fmt)
-        except ValueError:
-            continue
+        if (dt := _by(core, fmt)) is not None:
+            if len(_forms) < 1_000:
+                _forms[form] = fmt
+            return dt
+    if len(_never) < 1_000:
+        _never[form] = _never.get(form, 0) + 1
     try:
         from dateutil import parser as _p
 
         return _p.parse(s, fuzzy=True).replace(tzinfo=None)
     except (ValueError, OverflowError, TypeError, ImportError):
         return None
+
+
+def time_of(entry: LogEntry | Anomaly) -> datetime | None:
+    """When a line was written, also if its form is unknown and it only begins with a time."""
+    if entry.timestamp:
+        return parse_ts(entry.timestamp)
+    source = entry.entry if isinstance(entry, Anomaly) else entry
+    return parse_ts(str(source.metadata.get("time", ""))) if source is not None else None
 
 
 def parse_duration(value: str) -> timedelta | None:

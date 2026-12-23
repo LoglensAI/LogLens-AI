@@ -1,8 +1,7 @@
 # Installing LogLens AI
 
 LogLens ships as a **self-contained binary** (no system Python required) for
-Linux, macOS and Windows. Neural `--deep` mode is bundled, and a warm daemon
-keeps repeat runs fast. Pick whichever install path suits you - the one-line
+Linux, macOS and Windows. Neural `--deep` mode is bundled. Pick whichever install path suits you - the one-line
 installers are the most reliable because they pull the binary straight from
 GitHub Releases and don't depend on any external package registry.
 
@@ -76,8 +75,7 @@ pipx install loglensai            # or: pip install loglensai
 pip install "loglensai[deep]"     # add transformer-based semantic detection
 ```
 
-With `pip` the warm daemon is off by default - enable it with `LOGLENS_DAEMON=1`
-or `loglens daemon start`.
+About 86 MB with everything it needs. `[deep]` adds about 2 GB.
 
 If the `loglens` console script is not on your `PATH`, run it through the same
 Python environment instead:
@@ -93,7 +91,6 @@ python -m loglens analyze --source app.log
 
 ```bash
 docker run --rm -v "$PWD:/data" loglensai/loglens analyze --source app.log
-docker run --rm -v "$PWD:/data" loglensai/loglens:deep analyze --source app.log --deep
 ```
 
 Multi-arch images for `linux/amd64` and `linux/arm64`.
@@ -120,8 +117,21 @@ loglens version --json     # version + commit + build date
 loglens analyze --source /path/to/your.log
 ```
 
-## Warm daemon
+## Settings
 
-A resident process skips the ~1.7 s ML-import cost between runs. Native
-installers start it automatically; manage it with
-`loglens daemon start|stop|status|restart`.
+| Variable | |
+|---|---|
+| `LOGLENS_STATE_DIR` | Where LogLens keeps its data. Default: `~/.loglens` |
+| `LOGLENS_DAEMON=1`, `=0` | Always or never use the [daemon](docs/DOCUMENTATION.md#daemon). It matters only for `--deep`. |
+| `LOGLENS_MODEL_DIR` | A folder with the neural model, for computers without internet |
+| `LOGLENS_WARNINGS=1` | Show the warnings of other packages |
+
+Keys, rules for a whole computer and the server: [docs/ENTERPRISE.md](docs/ENTERPRISE.md). Watch logs from the start of the computer:
+`loglens agent install` ([docs/AGENT.md](docs/AGENT.md)).
+
+## If something is in the way
+
+- **`loglens: command not found`**: open a new terminal, or run `python -m loglens`.
+- **macOS: "unidentified developer"** after a manual download: `xattr -dr com.apple.quarantine /usr/local/lib/loglens`. Homebrew and the
+  one-line installer do this for you.
+- **Windows: "Windows protected your PC"**: More info, then Run anyway. The installer is not signed yet.

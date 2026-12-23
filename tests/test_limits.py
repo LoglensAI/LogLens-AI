@@ -62,7 +62,7 @@ def test_auto_scales_with_sqrt_of_ram_and_is_clamped():
 
 def test_auto_env_uses_available_ram(monkeypatch):
     monkeypatch.setenv(limits.ENV_MAX_CLUSTER_GROUPS, "auto")
-    monkeypatch.setattr(limits, "_available_ram_bytes", lambda: 2 * 1024**3)
+    monkeypatch.setattr(limits, "available_memory", lambda: 2 * 1024**3)
     assert limits.max_cluster_groups() == 20_000
 
 
