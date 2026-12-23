@@ -1,4 +1,4 @@
 hatchling
 editables
-hatch
+hatch; python_version >= "3.11"  # only for releases; on 3.10 it brings a filelock with known holes
 pip

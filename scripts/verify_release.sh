@@ -101,7 +101,7 @@ check_pypi() {
   echo "== PyPI ${PYPI_NAME}"
   local pv
   pv="$(curl -sf "https://pypi.org/pypi/${PYPI_NAME}/json" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null || echo "")"
+    | jq -r '.info.version' 2>/dev/null || echo "")"
   if [ "$pv" = "$V" ]; then
     pass "PyPI latest = ${pv}"
   else
