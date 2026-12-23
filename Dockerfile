@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS builder
+FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS builder
 
 ARG INSTALL_DEEP=0
 
@@ -21,7 +21,7 @@ RUN python -m venv /opt/build && /opt/build/bin/pip install --no-cache-dir --req
     pip install --no-cache-dir --no-deps /dist/*.whl && pip uninstall -y pip
 
 
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime
+FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS runtime
 
 LABEL org.opencontainers.image.title="LogLens AI" \
       org.opencontainers.image.description="Local AI log analyzer: finds what is wrong in your logs and containers and explains it in plain words." \
