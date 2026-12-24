@@ -126,6 +126,8 @@ test("the demo goes from the first page to the last without the command", async 
 
 test("a click is not lost while the application goes on", async () => {
   const { w, tell, sent } = open(SCRIPTS, '<nav id="menu"></nav><main id="page"></main>');
+  // jsdom says by itself that the page is ready, a moment after open() did, and the page is drawn once more
+  if (w.document.readyState !== "complete") await new Promise((r) => w.addEventListener("load", r, { once: true }));
   tell({ ...shared, state, errors: [error] }); w.api.go("containers");
   const button = () => [...w.document.querySelectorAll("#body button")].find((b) => b.title === "Restart db"), wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const first = button(), entry = w.document.querySelector(".menu button.go");
