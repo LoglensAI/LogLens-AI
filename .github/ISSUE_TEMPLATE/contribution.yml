@@ -1,0 +1,24 @@
+name: Offer to contribute
+description: Code, docs, translations, example logs or tests. Ask first, so that nobody does the same work twice.
+title: "Contribution: "
+labels: ["contribution"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! Beginners are welcome. How we work: [CONTRIBUTING.md](https://github.com/LoglensAI/LogLens-AI/blob/main/CONTRIBUTING.md).
+        Your first pull request asks you to sign the short [contributor agreement](https://github.com/LoglensAI/LogLens-AI/blob/main/CLA.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like to do?
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: How would you go about it?
+  - type: input
+    id: experience
+    attributes:
+      label: What have you done before?

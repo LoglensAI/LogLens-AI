@@ -1,11 +1,11 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Review without a GitHub account
+    url: https://loglensai.com/reviews
+    about: Write it on our website. You need only an email address.
   - name: Question / discussion
     url: https://github.com/LoglensAI/LogLens-AI/discussions
     about: For usage questions and general discussion, please use Discussions.
   - name: Security hole
     url: https://github.com/LoglensAI/LogLens-AI/security/advisories/new
     about: Please report it privately, not as an issue.
-  - name: Everything in one place
-    url: https://loglensai.com/community
-    about: All forms, and the board of reviews and suggestions.

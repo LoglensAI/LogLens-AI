@@ -1,0 +1,35 @@
+name: Ask about a paid plan
+description: Access to Apex, a quotation, or a question about what fits.
+title: "Plan request: "
+labels: ["premium"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This is public.** Leave out names, contracts and anything confidential. Prefer it private? Write to paras@loglensai.com.
+        Plans and prices: [loglensai.com/pricing](https://loglensai.com/pricing). Asking costs nothing.
+  - type: input
+    id: plan
+    attributes:
+      label: Plan
+      placeholder: "Solo, Team, Business, Enterprise, Platform licence, Setup and training, or not sure yet"
+    validations:
+      required: true
+  - type: input
+    id: size
+    attributes:
+      label: How many people and servers?
+      placeholder: "12 people, 3 servers"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Where would it run?
+      placeholder: "Kubernetes, own servers, no internet"
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you need it for?
+    validations:
+      required: true

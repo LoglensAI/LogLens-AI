@@ -191,15 +191,13 @@ Read [what is protected and what is not](https://github.com/LoglensAI/LogLens-AI
 | **Develop** | [Debugging](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/DEBUGGING.md) · [Blame and undo](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BLAME.md) · [Review](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/REVIEW.md) · [AI-written code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AI_CODE.md) · [VS Code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md) |
 | **Operate** | [Companies](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/ENTERPRISE.md) · [Security](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/SECURITY_MODEL.md) · [Automation](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AUTOMATION.md) · [Benchmarks](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BENCHMARK.md) |
 
-## Reviews and suggestions
+## Reviews
 
-[![reviews](https://img.shields.io/github/issues-search/LoglensAI/LogLens-AI?query=is%3Aissue%20label%3Areview&label=reviews&color=0e8a16)](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Areview)
-[![suggestions](https://img.shields.io/github/issues-search/LoglensAI/LogLens-AI?query=is%3Aissue%20label%3Aenhancement&label=suggestions&color=1d76db)](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Aenhancement)
-[![offers to contribute](https://img.shields.io/github/issues-search/LoglensAI/LogLens-AI?query=is%3Aissue%20label%3Acontribution&label=offers%20to%20contribute&color=5319e7)](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Acontribution)
+Did you use LogLens? Tell others how it went, good or bad. Every review is public.
 
-Reviews, suggestions and problems are public, good or bad, and so is what became of them: see the [community board](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Acommunity-board).
+**[Read the reviews](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Areviews-page)** · **[Write one](https://loglensai.com/reviews)** with only your email address, or [with your GitHub account](https://github.com/LoglensAI/LogLens-AI/issues/new?template=review.yml) · [How reviews work](https://github.com/LoglensAI/LogLens-AI/blob/main/REVIEWS.md)
 
-[Write a review](https://github.com/LoglensAI/LogLens-AI/issues/new?template=review.yml) · [Suggest something](https://github.com/LoglensAI/LogLens-AI/issues/new?template=feature_request.yml) · [Offer to contribute](https://github.com/LoglensAI/LogLens-AI/issues/new?template=contribution.yml) · [Report a problem](https://github.com/LoglensAI/LogLens-AI/issues/new?template=bug_report.yml) · [Ask about a paid plan](https://github.com/LoglensAI/LogLens-AI/issues/new?template=premium_request.yml)
+[Suggest something](https://github.com/LoglensAI/LogLens-AI/issues/new?template=feature_request.yml) · [Offer to contribute](https://github.com/LoglensAI/LogLens-AI/issues/new?template=contribution.yml) · [Report a problem](https://github.com/LoglensAI/LogLens-AI/issues/new?template=bug_report.yml) · [Ask about a paid plan](https://github.com/LoglensAI/LogLens-AI/issues/new?template=premium_request.yml)
 
 ## Contributing
 

@@ -1,0 +1,37 @@
+name: Review
+description: You used LogLens? Say how it went, good or bad.
+title: "Review: "
+labels: ["review"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Your review is public as soon as you send it. After a person has read it, it also appears on the review page here and on [loglensai.com/reviews](https://loglensai.com/reviews). The rating plays no part in that: [how reviews work](https://github.com/LoglensAI/LogLens-AI/blob/main/REVIEWS.md).
+        Please don't paste passwords or private log lines.
+  - type: input
+    id: rating
+    attributes:
+      label: Your rating, 1 to 10
+      placeholder: "8 / 10"
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: What did you use it for, and how did it go?
+      description: What it found, what it missed, what got in the way.
+    validations:
+      required: true
+  - type: input
+    id: who
+    attributes:
+      label: Who are you?
+      description: Optional. Without it we show your GitHub name.
+      placeholder: "Priya S., SRE at a logistics company"
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Before you send it
+      options:
+        - label: I used LogLens myself, and this review may be shown on loglensai.com.
+          required: true

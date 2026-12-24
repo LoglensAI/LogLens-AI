@@ -1,0 +1,45 @@
+name: Reviews
+
+# Keeps the public review page up to date, and the board of suggestions once there are some.
+on:
+  issues:
+    types: [opened, edited, labeled, unlabeled, closed, reopened, deleted]
+  push:
+    branches: [main]
+    paths: [scripts/public_pages.sh, .github/workflows/reviews.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-pages
+  cancel-in-progress: false
+
+jobs:
+  pages:
+    if: >-
+      ${{ !contains(github.event.issue.labels.*.name, 'reviews-page')
+      && !contains(github.event.issue.labels.*.name, 'community-board') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # writes the two pages and makes the labels
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Nobody can get a review approved and then put other words into it.
+      - name: A changed review has to be read again
+        if: >-
+          github.event_name == 'issues' && github.event.action == 'edited'
+          && github.event.sender.login == github.event.issue.user.login
+          && contains(github.event.issue.labels.*.name, 'published')
+        run: gh issue edit "$NUMBER" --remove-label published
+        env:
+          NUMBER: ${{ github.event.issue.number }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/public_pages.sh
