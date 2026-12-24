@@ -1,5 +1,5 @@
-name: Feature request
-description: Suggest an improvement or new capability
+name: Suggestion
+description: A command, an option, a tutorial, a better sentence in the docs. Vote for others with a thumbs up.
 labels: ["enhancement"]
 body:
   - type: textarea
