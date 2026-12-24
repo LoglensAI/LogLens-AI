@@ -43,14 +43,14 @@ const soon = later(calmly(() => {
   if (next.outerHTML !== $("body").outerHTML) $("body").replaceWith(next);
 }), 700);
 window.addEventListener("theme", () => { if (mounted && !mounted.update) mounted = null; paint(); });
-window.addEventListener("message", ({ data }) => {
+hear((data) => {
   if (data.reset) { Object.assign(S, { results: {}, errors: [], runs: [], load: { seconds: [], stages: [], state: "" } }); if (mounted && mounted.leave) mounted.leave(); mounted = null; demoAt = null; }
   if ("demo" in data) S.demo = data.demo;
   if ("seen" in data) S.seen = data.seen;
   for (const key of ["context", "errors", "runs", "plans"]) if (data[key]) S[key] = data[key];
-  if (data.state) S.live = data.state;
+  if (data.state) S.live = running(data.state);
   if (data.problems && S.live) S.live.problems = data.problems;
-  if (data.result) S.results[data.result.tool] = data.result;
+  for (const tool of ["blame", "review", "tests", "ship"]) if (data.result && data.result.tool === tool) S.results[tool] = data.result;
   if (data.load) loadEvent(data.load);
   if (data.event) return void (liveEvent(data.event), soon());
   if (data.page && data.page !== page) return void go(data.page, false);

@@ -35,7 +35,7 @@ strip.onpointerdown = (e) => { if (!overview) return; strip.setPointerCapture(e.
 strip.onpointermove = (e) => { if (!overview) return; const s = stepAt(e), p = overview.pieces[Math.min(overview.pieces.length - 1, Math.floor(s / overview.size))]; tip(e, `Step ${(s + 1).toLocaleString()}\n${p[2]}`); if (e.buttons) go(s); };
 strip.onpointerleave = () => tip(null, "");
 strip.onkeydown = (e) => { const by = { ArrowLeft: -1, ArrowRight: 1, PageUp: -50, PageDown: 50 }[e.key]; if (by && at) { e.preventDefault(); go(Math.max(0, Math.min(at.steps - 1, at.step + by))); } };
-window.addEventListener("message", ({ data }) => {
+hear((data) => {
   if (data.ended) { at = overview = null; words(); values([]); return; }
   at = data.at; if (data.overview) overview = data.overview;
   words(); values(data.values || []); show();

@@ -44,7 +44,7 @@ test("keeps no more than it shows", () => {
     s.take(problem({ time: i * 1000, text: `problem ${i}` }));
     s.take({ type: "check", time: i, address: "http://a/", state: i % 2 ? "ok" : "down", ms: 5 });
   }
-  assert.deepEqual([s.apps.a.history.length, s.lines.length, s.changes.length, s.problems.length, s.checks["http://a/"].history.length], [300, 1000, 200, 200, 300]);
+  assert.deepEqual([s.apps.get("a").history.length, s.lines.length, s.changes.length, s.problems.length, s.checks.get("http://a/").history.length], [300, 1000, 200, 200, 300]);
 });
 
 test("says what came before, and how much", () => {

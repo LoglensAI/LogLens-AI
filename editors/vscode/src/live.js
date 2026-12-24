@@ -6,14 +6,17 @@ const { spawn, execFile } = require("child_process");
 const { LIMITS } = require("./plans");
 
 const KEEP = LIMITS.minutes * 60; // seconds
+const known = (map, name) => { if (!map.has(name)) map.set(name, { history: [] }); return map.get(name); };
 
 /** Everything that is known about the running application. No editor in here, so it can be tested. */
 class State {
   constructor() { this.clear(); }
   clear() {
-    this.apps = {}; this.checks = {}; this.containers = []; this.docker = { available: null, why: "" };
-    this.changes = []; this.problems = []; this.programs = {}; this.lines = []; this.usage = {}; this.since = 0;
+    this.apps = new Map(); this.checks = new Map(); this.containers = []; this.docker = { available: null, why: "" };
+    this.changes = []; this.problems = []; this.programs = new Map(); this.lines = []; this.since = 0;
   }
+  /** As it goes to a page, which gets JSON. */
+  plain() { const { apps, checks, containers, changes, problems, programs, lines, since, docker } = this; return { apps: [...apps], checks: [...checks], programs: [...programs], containers, changes, problems, lines, since, docker }; }
   /** The same error again is counted. What the log and the program say about one error is one problem. */
   problem(p) {
     const error = (x) => (/\b\w+(?:Error|Exception|Warning|Fault)\b.*/.exec(x.text) || [x.text])[0];
@@ -29,7 +32,7 @@ class State {
     if (e.type === "hello") { this.clear(); this.since = e.time; }
     else if (e.type === "tick") {
       for (const a of e.apps) {
-        const app = this.apps[a.name] || (this.apps[a.name] = { kind: a.kind, history: [], problems: 0 });
+        const app = known(this.apps, a.name);
         app.kind = a.kind; app.problems = a.problems;
         app.history.push([e.time, a.lines, a.errors, a.warnings, a.unread]);
         last(app.history, KEEP);
@@ -42,18 +45,12 @@ class State {
       this.problem({ type: "problem", time: e.time, app: e.app, source: "program", level: "ERROR", text: d.error, detail: "", exact: true, count: e.count || 1,
         why: [d.why].filter(Boolean), places: place ? [place] : [], after: e.after });
       last(this.problems, 200);
-    } else if (e.type === "program") this.programs[e.name] = e;
+    } else if (e.type === "program") this.programs.set(e.name, e);
     else if (e.type === "check") {
-      const c = this.checks[e.address] || (this.checks[e.address] = { history: [] });
+      const c = known(this.checks, e.address);
       Object.assign(c, e); c.history.push([e.time, e.state === "down" ? null : e.ms]); last(c.history, KEEP);
     } else if (e.type === "containers") {
       this.docker = { available: e.available, why: e.why }; this.containers = e.containers;
-      const names = new Set(e.containers.map((c) => c.id));
-      for (const id of Object.keys(this.usage)) if (!names.has(id)) delete this.usage[id];
-      for (const c of e.containers) if (c.memory !== undefined) {
-        const u = this.usage[c.id] || (this.usage[c.id] = []);
-        u.push([e.time, c.cpu === undefined ? null : c.cpu, c.memory]); last(u, KEEP / 3);
-      }
     }
   }
 }
@@ -142,8 +139,7 @@ class Live {
     this.waiting = setTimeout(() => { this.waiting = null; this.changed.fire(); }, 1000);
     if (this.waiting.unref) this.waiting.unref();
   }
-  snapshot(whole = true) { const { apps, checks, containers, changes, problems, programs, lines, usage, since, docker } = this.state;
-    return { state: { apps, checks, containers, changes, problems, programs, lines: whole ? lines : [], usage: whole ? usage : {}, since, docker, running: this.running } }; }
+  snapshot(whole = true) { return { state: { ...this.state.plain(), ...(whole ? {} : { lines: [] }), running: this.running } }; }
   show() { vscode.commands.executeCommand("loglens.live.show"); }
 
   /** A message only for what the person can connect with what they just did, unless they want more. */
@@ -167,7 +163,7 @@ class Live {
     const settings = vscode.workspace.getConfiguration("loglens");
     await settings.update("live.addresses", change(settings.get("live.addresses") || []), vscode.ConfigurationTarget.Workspace);
     this.order(order);
-    if (order.do === "no url") delete this.state.checks[order.url];
+    if (order.do === "no url") this.state.checks.delete(order.url);
     this.tell({ type: "hello" });
   }
   async addAddress() {

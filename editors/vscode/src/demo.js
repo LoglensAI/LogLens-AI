@@ -64,7 +64,7 @@ class Demo {
     if (e.type === "problem" || e.type === "error") this.send({ problems: this.state.problems }); else this.send({ event: e });
   }
 
-  snapshot() { const { apps, checks, containers, changes, problems, programs, lines, usage, since, docker } = this.state; return { apps, checks, containers, changes, problems, programs: { ...programs, "web.py": { name: "web.py", state: "running" } }, lines, usage, since, docker, running: true }; }
+  snapshot() { const s = this.state.plain(); return { ...s, programs: [...s.programs, ["web.py", { name: "web.py", state: "running" }]], running: true }; }
   /** Everything a page needs to show the demo instead of the project. */
   all() {
     return { context: { ready: true, folder: "", project: "the shop of the demo", file: "order.py", python: true, tests: [], testCommand: "python -m pytest -q", addresses: ["http://localhost:8155/"] }, errors: this.errors, runs: [], state: this.snapshot(),

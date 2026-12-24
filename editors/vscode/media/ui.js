@@ -2,13 +2,17 @@
 "use strict";
 const vs = acquireVsCodeApi(), $ = (id) => document.getElementById(id);
 const post = (message) => vs.postMessage(message);
+/** The editor speaks from the origin of this page. Nobody else is listened to. */
+const hear = (f) => window.addEventListener("message", (e) => { if (e.origin === window.origin) f(e.data); });
+/** Names come from programs, files and addresses, so they are keys of a Map: "constructor" is a name like any other. */
+const running = (state) => ({ ...state, apps: new Map(state.apps), checks: new Map(state.checks), programs: new Map(state.programs) });
 
 /** el("div.panel", { onclick }, child, "text", …) */
 function el(spec, ...rest) {
   const [tag, ...names] = spec.split("."), e = document.createElement(tag || "div");
   if (names.length) e.className = names.join(" ");
   const first = rest[0];
-  if (first && typeof first === "object" && !first.nodeType && !Array.isArray(first)) { rest.shift(); for (const [k, v] of Object.entries(first)) if (v === undefined || v === null || v === false) continue; else if (k.startsWith("on")) e[k] = v; else if (k === "style") e.style.cssText = v; else if (k in e && k !== "list" && typeof v !== "string") e[k] = v; else e.setAttribute(k, v === true ? "" : v); }
+  if (first && typeof first === "object" && !first.nodeType && !Array.isArray(first)) { rest.shift(); for (const [k, v] of Object.entries(first)) if (v === undefined || v === null || v === false) continue; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (k === "style") e.style.cssText = v; else e.setAttribute(k, v === true ? "" : v); }
   e.append(...rest.flat(3).filter((x) => x !== null && x !== undefined && x !== false && x !== ""));
   return e;
 }

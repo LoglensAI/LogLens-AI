@@ -27,7 +27,7 @@ class Shop(http.server.BaseHTTPRequestHandler):
             except TypeError:
                 logging.exception("cart failed")
                 code, text = 500, b"error"
-        logging.info("GET %s %d", self.path, code)
+        logging.info("GET %s %d", self.path.replace("\r", "").replace("\n", ""), code)
         self.send_response(code)
         self.send_header("Content-Length", str(len(text)))
         self.end_headers()

@@ -3,15 +3,16 @@ const KEEP = 300;
 let hover = null, dirty = true, logged = 0, tick = 0;
 const lanes = new Map();
 const keep = (l, n) => { if (l.length > n) l.splice(0, l.length - n); };
+const known = (map, name) => { if (!map.has(name)) map.set(name, { history: [] }); return map.get(name); };
 
 function liveEvent(e) {
   const s = S.live; if (!s) return;
-  if (e.type === "tick") for (const a of e.apps) { const x = s.apps[a.name] || (s.apps[a.name] = { kind: a.kind, history: [] }); x.kind = a.kind; x.history.push([e.time, a.lines, a.errors, a.warnings, a.unread]); keep(x.history, KEEP); }
+  if (e.type === "tick") for (const a of e.apps) { const x = known(s.apps, a.name); x.kind = a.kind; x.history.push([e.time, a.lines, a.errors, a.warnings, a.unread]); keep(x.history, KEEP); }
   else if (e.type === "lines") { const l = e.lines.map((t) => [e.app, t]); s.lines.push(...l); keep(s.lines, 1000); if (page === "live") addLines(l); }
   else if (e.type === "change") { s.changes.push(e); keep(s.changes, 200); }
-  else if (e.type === "program") s.programs[e.name] = e;
-  else if (e.type === "check") { const c = s.checks[e.address] || (s.checks[e.address] = { history: [] }); Object.assign(c, e); c.history.push([e.time, e.state === "down" ? null : e.ms]); keep(c.history, KEEP); }
-  else if (e.type === "containers") { s.docker = { available: e.available, why: e.why }; s.containers = e.containers; for (const c of e.containers) if (c.memory !== undefined) { const u = s.usage[c.id] || (s.usage[c.id] = []); u.push([e.time, c.cpu === undefined ? null : c.cpu, c.memory]); keep(u, 100); } }
+  else if (e.type === "program") s.programs.set(e.name, e);
+  else if (e.type === "check") { const c = known(s.checks, e.address); Object.assign(c, e); c.history.push([e.time, e.state === "down" ? null : e.ms]); keep(c.history, KEEP); }
+  else if (e.type === "containers") { s.docker = { available: e.available, why: e.why }; s.containers = e.containers; }
   dirty = true;
 }
 const span = (s) => Math.min(KEEP, Math.max(60, s.since ? Date.now() / 1000 - s.since : 60));
@@ -63,12 +64,12 @@ function chart(s) {
     const last = s.changes[s.changes.length - 1], p = last && w - ((end - last.time) / long) * w;
     if (last && p > 0) { c.fillStyle = ink("--ink"); c.font = `12px ${css("--font")}`; const text = `${base(last.name)} ${last.what}`, wide = c.measureText(text).width; c.fillText(text, Math.max(0, Math.min(p - wide / 2, w - wide)), 14); }
   }, () => "");
-  for (const [name, a] of Object.entries(s.apps)) {
+  for (const [name, a] of s.apps) {
     const h = a.history, part = h.slice(-10), rate = part.reduce((n, x) => n + x[1], 0) / Math.max(1, part.length), bad = h.reduce((n, x) => n + x[2], 0);
     put(`app ${name}`, name, a.kind === "program" ? "play" : a.kind === "container" ? "box" : "file", bad ? many(bad, "error") : `${short(rate)} lines/s`, bad > 0, `${name}: ${short(rate)} lines per second, ${bad} errors`, (c, w, hh) => bars(c, w, hh, h, end, long),
       () => { const x = near(h, at); return x && `${x[1]} lines, ${x[2]} errors, ${x[3]} warnings${x[4] ? `, ${x[4]} not checked` : ""}`; });
   }
-  for (const [key, k] of Object.entries(s.checks)) put(`check ${key}`, key.replace(/^https?:\/\//, ""), "globe", k.state === "down" ? "down" : `${short(k.ms)} ms`, k.state === "down", `${key}: ${k.said || `${k.ms} ms`}`, (c, w, h) => curve(c, w, h, k.history, end, long, 20),
+  for (const [key, k] of s.checks) put(`check ${key}`, key.replace(/^https?:\/\//, ""), "globe", k.state === "down" ? "down" : `${short(k.ms)} ms`, k.state === "down", `${key}: ${k.said || `${k.ms} ms`}`, (c, w, h) => curve(c, w, h, k.history, end, long, 20),
     () => { const x = near(k.history, at, 4); return x && (x[1] === null ? "did not answer" : `answered in ${x[1]} ms`); });
   for (const [key, l] of lanes) if (!live.has(key)) { l.row.remove(); lanes.delete(key); }
 }
@@ -104,7 +105,7 @@ PAGES.live = {
     $("acts").replaceChildren(...(on ? [button("Add a web address", () => post({ do: "address" }), { image: "plus" }), button("Load check", () => go("load"), { image: "gauge" }), button("Stop", () => post({ do: "command", command: "loglens.live.stop" }), { image: "stop" })] : []));
     $("offsay").textContent = s && s.since ? "Stopped" : "Nothing is being watched"; $("say").textContent = this.say;
     if (!on) return;
-    const now = Date.now() / 1000, recent = s.problems.filter((p) => p.time > now - KEEP), bad = recent.filter(serious), last = bad[bad.length - 1], apps = Object.values(s.apps), rate = apps.reduce((n, a) => n + a.history.slice(-10).reduce((m, x) => m + x[1], 0) / Math.max(1, Math.min(10, a.history.length)), 0), checks = Object.values(s.checks), slow = checks.reduce((m, c) => (c.state === "down" ? m : Math.max(m, c.ms || 0)), 0), run = s.containers.filter((c) => c.state === "running").length;
+    const now = Date.now() / 1000, recent = s.problems.filter((p) => p.time > now - KEEP), bad = recent.filter(serious), last = bad[bad.length - 1], apps = [...s.apps.values()], rate = apps.reduce((n, a) => n + a.history.slice(-10).reduce((m, x) => m + x[1], 0) / Math.max(1, Math.min(10, a.history.length)), 0), checks = [...s.checks.values()], slow = checks.reduce((m, c) => (c.state === "down" ? m : Math.max(m, c.ms || 0)), 0), run = s.containers.filter((c) => c.state === "running").length;
     if (last) $("say").textContent = `${many(bad.length, "problem")}${last.after ? `, the last began ${afterText(last.after)}` : ""}.`;
     const fact = (name, value, more, kind) => el("div", el("dt", name), el(`dd${kind ? `.${kind}` : ""}`, value, more && el("small", ` ${more}`)));
     $("facts").replaceChildren(fact("Problems", String(bad.length), "in 5 min", bad.length ? "bad" : "good"), fact("Lines", short(rate), "per second"), fact("Slowest address", checks.length ? (checks.some((c) => c.state === "down") ? "down" : short(slow)) : "–", checks.length && !checks.some((c) => c.state === "down") ? "ms" : "", checks.some((c) => c.state === "down") ? "bad" : ""), fact("Containers", s.docker.available === false ? "–" : String(run), s.docker.available === false ? "no Docker" : "running"));

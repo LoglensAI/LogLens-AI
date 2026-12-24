@@ -6,9 +6,9 @@ const WAYS = [
 ];
 /** The six things the ring shows. */
 function health(S) {
-  const l = S.live, on = l && l.running, apps = on ? Object.values(l.apps).filter((a) => a.kind === "file") : [], programs = on ? Object.values(l.programs) : [];
+  const l = S.live, on = l && l.running, apps = on ? [...l.apps.values()].filter((a) => a.kind === "file") : [], programs = on ? [...l.programs.values()] : [];
   const recent = on ? l.problems.filter((p) => serious(p) && p.time > Date.now() / 1000 - 300) : [], from = (kind) => recent.filter((p) => p.source === kind).length;
-  const ended = programs.find((p) => p.state !== "running"), boxes = on ? l.containers : [], ill = boxes.filter((c) => c.problem), checks = on ? Object.values(l.checks) : [], down = checks.filter((c) => c.state !== "ok"), review = S.results.review && S.results.review.data;
+  const ended = programs.find((p) => p.state !== "running"), boxes = on ? l.containers : [], ill = boxes.filter((c) => c.problem), checks = on ? [...l.checks.values()] : [], down = checks.filter((c) => c.state !== "ok"), review = S.results.review && S.results.review.data;
   const high = review ? review.findings.filter((f) => f.severity === "high").length : 0;
   return [
     ["Program", !programs.length ? "" : ended || from("program") ? "bad" : "good", !programs.length ? "Not started from here" : ended ? `${ended.name} ended${ended.code ? ` with code ${ended.code}` : ""}` : from("program") ? `${programs[0].name} runs, ${many(from("program"), "problem")}` : `${programs[0].name} runs`, "live"],

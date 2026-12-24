@@ -11,6 +11,7 @@ Module._load = (name, ...rest) => (name === "vscode" ? { workspace: { registerTe
 const { SCRIPTS, ALLOWED, TOOLS } = require("../src/window");
 const plans = require("../src/plans");
 const { Demo, STEPS } = require("../src/demo");
+const { State } = require("../src/live");
 const EVIL = '<img src=x onerror="window.hacked=1">';
 
 function open(scripts, body) {
@@ -19,14 +20,14 @@ function open(scripts, body) {
   w.ResizeObserver = class { observe() {} };
   w.eval(["ui.js", ...scripts].map((s) => fs.readFileSync(path.join(__dirname, "..", "media", s), "utf8").replace('"use strict";', "")).join("\n") + "\nwindow.api = { go: typeof go === 'function' ? go : null, PAGES: typeof PAGES === 'object' ? PAGES : null };");
   w.document.dispatchEvent(new w.Event("DOMContentLoaded"));
-  return { w, sent, tell: (data) => w.dispatchEvent(new w.MessageEvent("message", { data: structuredClone(data) })), text: () => w.document.body.textContent };
+  return { w, sent, tell: (data) => w.dispatchEvent(new w.MessageEvent("message", { origin: w.origin, data: JSON.parse(JSON.stringify(data)) })), text: () => w.document.body.textContent };
 }
 const now = Date.now() / 1000;
 const context = { ready: true, folder: "/w", project: "w", file: "/w/test_a.py", python: true, tests: [{ line: 1, test: "test_a" }], testCommand: "pytest -q", addresses: [] };
 const problem = { type: "problem", time: now, app: EVIL, source: "program", level: "ERROR", text: EVIL, why: [EVIL], places: [{ file: "/w/a.py", line: 3 }], after: { what: "saved", name: "/w/a.py", seconds: 2 }, detail: "x", count: 3 };
 const box = (more) => ({ id: "1", name: "db", app: "db", image: EVIL, state: "running", health: "", ports: [80], restarts: 0, problem: "", advice: "", memory: 5e7, cpu: 3, limit: 6e7, memory_limit: 6e7, since: 0, ...more });
-const state = { running: true, since: now - 60, apps: { web: { kind: "program", history: [[now, 5, 1, 0, 0]] }, [EVIL]: { kind: "file", history: [[now, 5, 0, 1, 0]] } }, checks: { "http://a/": { address: "http://a/", state: "down", ms: 1, said: "does not answer", history: [[now, null]] } },
-  containers: [box(), box({ id: "2", name: "mail", state: "exited", problem: EVIL, advice: "x", memory: undefined })], changes: [{ time: now, what: "saved", name: "/w/a.py" }], problems: [problem], programs: { web: { name: "web", state: "running" } }, lines: [["web", EVIL]], usage: { 1: [[now, 3, 5e7]] }, docker: { available: true, why: "" } };
+const state = { running: true, since: now - 60, apps: [["web", { kind: "program", history: [[now, 5, 1, 0, 0]] }], [EVIL, { kind: "file", history: [[now, 5, 0, 1, 0]] }]], checks: [["http://a/", { address: "http://a/", state: "down", ms: 1, said: "does not answer", history: [[now, null]] }]],
+  containers: [box(), box({ id: "2", name: "mail", state: "exited", problem: EVIL, advice: "x", memory: undefined })], changes: [{ time: now, what: "saved", name: "/w/a.py" }], problems: [problem], programs: [["web", { name: "web", state: "running" }]], lines: [["web", EVIL]], docker: { available: true, why: "" } };
 const error = { app: "w", fingerprint: "f", error: EVIL, why: EVIL, count: 2, last: now, broke: { file: "/w/a.py", line: 3 }, cause: null, steps: [{ what: EVIL, place: { file: "/w/a.py", line: 2 } }], values: { x: EVIL } };
 const RESULTS = {
   review: { files: [{ path: EVIL, added: 1, removed: 2, risk: 50, why: ["1 finding"], skim: "" }], findings: [{ severity: "high", message: EVIL, fix: EVIL, file: "a.py", line: 2 }] },
@@ -107,7 +108,7 @@ test("the demo goes from the first page to the last without the command", async 
   pass(11); assert.equal(demo.state.problems.length, 0);
   pass(9); assert.equal(demo.state.problems.length, 2);
   assert.equal(demo.state.problems.find((p) => p.app === "web.py").after.name, "prices.py");
-  pass(60); assert(demo.state.apps["web.py"].history.length > 60, "it goes on after the recording ends"); assert.equal(demo.state.problems.length, 2);
+  pass(60); assert(demo.state.apps.get("web.py").history.length > 60, "it goes on after the recording ends"); assert.equal(demo.state.problems.length, 2);
   const seen = [];
   for (let i = 0; i < STEPS.length; i++) { // as a person does, with the buttons
     const [page, title] = STEPS[i]; seen.push(page); assert(w.api.PAGES[page]); assert.equal(w.document.querySelector(".tour h2").textContent, title);
@@ -139,5 +140,22 @@ test("a click is not lost while the application goes on", async () => {
   first.click(); assert(sent.some((m) => m.do === "container" && m.what === "restart"));
   first.dispatchEvent(new w.Event("pointerup", { bubbles: true })); await wait(200);
   assert.notEqual(button(), first); assert(w.document.querySelector("#body").textContent.includes("56 MB"));
+  w.close();
+});
+
+test("names like __proto__ are only names, and only the editor is listened to", () => {
+  const names = ["__proto__", "constructor", "toString"], host = new State();
+  const events = names.flatMap((name) => [
+    { type: "tick", time: now, apps: [{ name, kind: "program", lines: 3, errors: 0, warnings: 0, unread: 0, problems: 0 }] },
+    { type: "check", time: now, address: name, state: "ok", ms: 5, said: "" }, { type: "program", time: now, name, state: "running" }]);
+  events.forEach((e) => host.take(e));
+  const { w, tell, text } = open(SCRIPTS, '<nav id="menu"></nav><main id="page"></main>');
+  tell({ ...shared, state: { ...host.plain(), running: true, since: now - 60 }, errors: [] }); w.api.go("live");
+  for (const event of events) tell({ event });
+  w.api.go("overview"); w.api.go("live"); // draws what the events brought
+  for (const name of names) assert(w.document.querySelector(`#lanes .name[title="${name}"]`), name);
+  for (const o of [{}, w.eval("({})")]) assert.deepEqual([o.history, o.kind, o.state], [undefined, undefined, undefined]);
+  w.dispatchEvent(new w.MessageEvent("message", { origin: "https://example.com", data: { errors: [{ ...error, error: "from somebody else" }], page: "errors" } }));
+  w.api.go("errors"); assert(!text().includes("from somebody else"));
   w.close();
 });
