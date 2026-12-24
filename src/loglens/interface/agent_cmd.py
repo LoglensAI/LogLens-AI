@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 import typer
 from rich.text import Text
+from typer.core import TyperCommand
 
 from loglens import _me, _net, _policy, _vault
 from loglens.interface import ui
@@ -91,6 +92,23 @@ class _Source:
         return self._ask("/v1/apps")["apps"] if self.url else self.store.stats()
 
 
+NOT = "not:\0"  # what a word with a minus is called until the options are read
+
+
+class LogsCommand(TyperCommand):
+    """``-retry`` is a word that must not be there, and not the options -r -e -t -r -y."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        out, words = [], True
+        for a in args:
+            words &= a != "--"
+            is_word = a[:1] == "-" and a[1:2] not in ("", "-") and len(a) > 2
+            if words and is_word and not re.fullmatch(r"-n\d+|-[fc]{2,}", a):
+                a = NOT + a[1:]
+            out.append(a)
+        return super().parse_args(ctx, out)
+
+
 def logs(
     query: list[str] = typer.Argument(
         None, help='Words that must be in the line. "-word" must not.'
@@ -120,7 +138,10 @@ def logs(
     if apps:
         _show_apps(source.stats(), as_json)
         return
-    words = [w if re.fullmatch(r'-?\S+|-?".*"|-?/.*/', w) else f'"{w}"' for w in query or []]
+    words = []
+    for w in query or []:
+        sign, w = ("-", w[len(NOT) :]) if w.startswith(NOT) else ("", w)
+        words.append(sign + (w if re.fullmatch(r'\S+|".*"|/.*/', w) else f'"{w}"'))
     q = " ".join([*words, *([f"level:{level}"] if level else [])])
     start, end = _moment(since) if since else 0.0, _moment(until) if until else 0.0
     try:
@@ -467,5 +488,5 @@ def test_alert() -> None:
 
 
 def register(app: typer.Typer) -> None:
-    app.command(rich_help_panel=ui.COMPUTER)(logs)
+    app.command(rich_help_panel=ui.COMPUTER, cls=LogsCommand)(logs)
     app.add_typer(agent_app, name="agent", rich_help_panel=ui.COMPUTER)

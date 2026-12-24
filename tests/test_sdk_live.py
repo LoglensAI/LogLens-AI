@@ -78,6 +78,11 @@ def test_a_logged_error_comes_with_its_cause_context_and_trail(monitor):
     assert e["context"] == {"customer": "42"} and e["how"] == "logged"
     trail = " ".join(e["breadcrumbs"])
     assert "stock is low" in trail and "price the cart (items=2)" in trail
+    from typer.testing import CliRunner
+
+    from loglens.interface.cli import app
+
+    assert "With customer=42" in CliRunner().invoke(app, ["errors", "--all", "1"]).output
     assert value("loglens_errors_total", error="TypeError", where="culprit_shop.py:14") == 1
     assert value("log_lines_total", level="ERROR") == 1
 

@@ -305,6 +305,9 @@ def errors(
             ui.out.print("Marked as fixed. If it comes back, it shows up here again.")
             return
         show_finding(entry, entry.get("root") or root)
+        if entry.get("context"):
+            known = ", ".join(f"{k}={v}" for k, v in entry["context"].items())
+            ui.out.print(f"  With {escape(known)[:300]}", highlight=False)
         for text in entry.get("breadcrumbs", [])[-10:]:
             ui.out.print(f"  [dim]{escape(str(text))[:160]}[/dim]")
         return

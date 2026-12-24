@@ -426,6 +426,9 @@ def test_logs_command(tmp_path, monkeypatch):
     rows = [json.loads(x) for x in run("", "--json").output.splitlines()]
     assert [r["text"] for r in rows] == ["INFO ok", "ERROR no money"]
     assert run("--count", "money").output.strip().startswith("1")
+    for words in (["-money"], ["--app", "shop", "-money"], ["-no money"], ["-/mon.y/", "-n5"]):
+        assert "INFO ok" in run(*words).output and "money" not in run(*words[-2:]).output, words
+    assert "INFO ok" not in run("-ok", "--level", "error").output
     assert run("level:loud").exit_code == 2
     assert run("nothing like it").exit_code == 1
 
