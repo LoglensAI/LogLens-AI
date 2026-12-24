@@ -16,7 +16,7 @@ const vscode = {
   workspace: {
     workspaceFolders: [{ uri: { fsPath: root } }], getWorkspaceFolder: () => undefined,
     getConfiguration: () => ({ get: (k) => configured[k], update: async (k, v) => { configured[k] = v; } }),
-    onDidChangeConfiguration: nothing, onDidSaveTextDocument: nothing,
+    onDidChangeConfiguration: nothing, registerTextDocumentContentProvider: nothing, onDidSaveTextDocument: nothing,
   },
   window: {
     state: { focused: false }, terminals, activeTextEditor: undefined,
@@ -63,10 +63,7 @@ test("starts, lists errors and runs commands", { skip: process.platform === "win
     for (const name of require("../src/window").ALLOWED) assert(registered[name], `${name}, which a page may start, does not exist`);
     const adapter = debug.loglens.createDebugAdapterDescriptor({});
     assert.deepEqual([adapter.command, adapter.args], [path.join(bin, "loglens"), ["replay", "--dap"]]);
-    const tree = trees["loglens.errors"], [item] = tree.getChildren();
-    const shown = tree.getTreeItem(item);
-    assert.equal(shown.description, "shop.py:14  3×  came back");
-    assert.equal(tree.getTreeItem(tree.getChildren(item)[0]).description, "shop.py:14");
+    const item = ERROR;
     await registered["loglens.fixedInList"](item);
     assert.deepEqual(requests[0][1].arguments, ["shop", "f1"]);
     registered["loglens.undo"]();

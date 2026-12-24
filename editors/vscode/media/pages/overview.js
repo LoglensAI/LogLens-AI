@@ -21,7 +21,7 @@ function health(S) {
 }
 function mood(S) {
   const h = health(S), bad = h.filter((x) => x[1] === "bad").length, warn = h.filter((x) => x[1] === "warn").length, on = S.live && S.live.running;
-  if (!S.context.ready) return ["Off", "", "LogLens needs its command", "It does all the work, on this computer. The extension shows what it finds."];
+  if (!S.context.ready) return ["Off", "", "See what it does in the demo", "Nothing to set up. For your own project it needs the loglens command, which does all the work on this computer."];
   if (bad) return [String(bad), bad === 1 ? "problem" : "problems", bad === 1 ? h.find((x) => x[1] === "bad")[2] : `${bad} things need you`, ""];
   if (warn) return [String(warn), "to look at", h.find((x) => x[1] === "warn")[2], on ? "Your application itself runs without problems." : "Nothing is being watched right now."];
   return on ? ["All well", "", "Your application is well", "A new problem shows up here when it begins."] : ["Ready", "", "Ready when you are", "Watch your application while you work, or start with an error."];
@@ -30,8 +30,8 @@ PAGES.overview = {
   title: "Overview", say: "", icon: "home",
   show(S, root) {
     const [a, b, title, text] = mood(S), on = S.live && S.live.running;
-    const act = !S.context.ready ? [button("Install the command", () => post({ do: "command", command: "loglens.install" }), { main: true, image: "term" })]
-      : [on ? button("Open Live", () => go("live"), { main: true, image: "pulse" }) : button("Watch my application", () => post({ do: "command", command: "loglens.live.start" }), { main: true, image: "play" }), button("Record and replay this file", () => post({ do: "command", command: "loglens.replayFile" }), { image: "replay" })];
+    const act = !S.context.ready ? [button("Try the demo", () => post({ do: "command", command: "loglens.demo" }), { main: true, image: "cap" }), button("Install the command", () => post({ do: "command", command: "loglens.install" }), { image: "term" })]
+      : [on ? button("Open Live", () => go("live"), { main: true, image: "pulse" }) : button("Watch my application", () => post({ do: "command", command: "loglens.live.start" }), { main: true, image: "play" }), button("Record and replay this file", () => post({ do: "command", command: "loglens.replayFile" }), { image: "replay" }), !S.demo && !on && button("Try the demo", () => post({ do: "command", command: "loglens.demo" }), { image: "cap" })];
     root.append(el("div.hero", ring(health(S).map((x) => x[1]), [a, b]), el("div.stack", el("div", el("h1", title), text && el("p.dim", text)), el("div.row", act),
       el("ul.list.parts", health(S).map(([name, state, said, page], i) => { const d = el("span.dot"); d.style.background = state === "bad" ? "var(--bad)" : state === "warn" ? "var(--warn)" : state === "good" ? LIT[i] : "var(--s3)"; return el("li", d, el("b", name), el(`span.grow${state === "bad" ? ".bad" : ""}`, said), link("Open", () => go(page), `Open ${name}`)); })))));
     root.append(el("div.ways", WAYS.map(([name, items]) => el("section.panel", el("div.top", el("h2", name)), items.map(([image, label, more, to]) => el("button", { type: "button", onclick: () => (to.page ? go(to.page) : post(to)) }, icon((PAGES[image] || {}).icon || image), el("span", label, el("span", more))))))));

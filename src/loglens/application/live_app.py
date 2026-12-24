@@ -82,7 +82,7 @@ class LiveApp:
         self.changes.append(Change(what, name, now))
         self.tell("change", what=what, name=name)
 
-    def _before(self, about: str = "") -> Json | None:
+    def _before(self, about: str = "", box: bool = False) -> Json | None:
         """The change that came just before. ``about``: not that this one itself ended."""
         now = self.clock()
         # A saved file says more than the restart that came from it.
@@ -94,6 +94,11 @@ class LiveApp:
         if not recent:
             return None
         last = recent[-1]
+        if own := [c for c in self.changes if c.name == about and now - c.when <= 60]:
+            # A container that ends soon after its start does so because of what is in it.
+            if box and own[-1].what in ("started", "restarted", "ended"):
+                begun = [c for c in own if c.what != "ended"]
+                return {"what": begun[-1].what, "name": about, "seconds": round(now - begun[-1].when, 1)} if begun else None  # fmt: skip
         for c in reversed(recent):
             if c.what == "saved" and last.when - c.when <= 20:
                 last = c
@@ -203,7 +208,7 @@ class LiveApp:
                 before is None and c["state"] in ("exited", "dead")  # an old story
             ):  # fmt: skip
                 self.tell("problem", app=c["app"], source="container", level="ERROR", text=f"{c['name']}: {c['problem']}",
-                          why=[c["advice"]], places=[], after=self._before(c["name"]) if before is not None else None)  # fmt: skip
+                          why=[c["advice"]], places=[], after=self._before(c["name"], box=True) if before is not None else None)  # fmt: skip
         self.tell("containers", available=True, why="", containers=found)
 
     # -- web addresses --

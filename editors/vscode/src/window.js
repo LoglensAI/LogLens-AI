@@ -9,11 +9,12 @@ const plans = require("./plans");
 const { argumentsFor } = require("./load");
 const { reader } = require("./live");
 const { places } = require("./replay");
+const { Demo } = require("./demo");
 
-const SCRIPTS = ["app.js", ...["overview", "live", "containers", "load", "errors", "replay", "blame", "review"].map((p) => `pages/${p}.js`)];
+const SCRIPTS = ["app.js", ...["overview", "live", "containers", "load", "errors", "demo", "replay", "blame", "review"].map((p) => `pages/${p}.js`)];
 const BODY = `<div class="shell"><nav class="menu" id="menu" aria-label="Tools"></nav><main class="page" id="page"></main></div>`;
 /** Commands that a page may start by name. */
-const ALLOWED = new Set(["loglens.install", "loglens.replayFile", "loglens.replay.open", "loglens.explainLog", "loglens.dev", "loglens.rewind", "loglens.refresh", "loglens.undo", "loglens.live.start", "loglens.live.stop"]);
+const ALLOWED = new Set(["loglens.install", "loglens.replayFile", "loglens.replay.open", "loglens.explainLog", "loglens.dev", "loglens.rewind", "loglens.refresh", "loglens.undo", "loglens.live.start", "loglens.live.stop", "loglens.demo", "loglens.demo.stop"]);
 const TOOLS = {
   review: () => ["review", "--json"],
   ship: () => ["ship", "check", "--json"],
@@ -24,16 +25,18 @@ const TOOLS = {
 class Window {
   constructor(context, api) {
     Object.assign(this, { context, api, panel: null, side: null, running: {}, results: {}, load: null, wanted: "overview" });
+    this.demo = new Demo(context, (message) => this.both(message), api);
     context.subscriptions.push(
+      vscode.commands.registerCommand("loglens.demo", () => this.startDemo()), vscode.commands.registerCommand("loglens.demo.stop", () => this.stopDemo()),
       vscode.window.onDidChangeActiveTextEditor(() => this.context_()), vscode.workspace.onDidSaveTextDocument(() => this.context_()),
       vscode.window.registerWebviewViewProvider("loglens.home", { resolveWebviewView: (view) => this.sidebar(view) }, { webviewOptions: { retainContextWhenHidden: true } }),
       { dispose: () => { this.stopLoad(); for (const c of Object.values(this.running)) c.kill(); } });
   }
-  open(page = "overview") {
+  open(page = "overview", column) {
     this.wanted = page;
     if (this.panel) { this.panel.reveal(undefined, false); return void this.panel.webview.postMessage({ page }); }
     const editor = vscode.window.activeTextEditor;
-    this.panel = vscode.window.createWebviewPanel("loglens.window", "LogLens", { viewColumn: editor && page === "live" ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active }, { ...options(this.context), retainContextWhenHidden: true });
+    this.panel = vscode.window.createWebviewPanel("loglens.window", "LogLens", { viewColumn: column || (editor && page === "live" ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active) }, { ...options(this.context), retainContextWhenHidden: true });
     this.panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, "icon.png");
     this.panel.webview.onDidReceiveMessage((m) => this.heard(m, this.panel));
     this.panel.webview.html = html(this.panel.webview, this.context, "app", SCRIPTS, BODY);
@@ -56,13 +59,31 @@ class Window {
     return { ready: Boolean(this.api.command()), folder: this.api.folder() || "", project: path.basename(this.api.folder() || ""), file: doc ? doc.fileName : "", python, tests: python ? places(doc.getText(), doc.fileName) : [],
       testCommand: settings.get("testCommand") || this.api.guessTests(), addresses: settings.get("live.addresses") || [] };
   }
-  context_() { this.both({ context: this.about() }); }
+  context_() { if (!this.demo.on) this.both({ context: this.about() }); }
+  startDemo() {
+    this.context.globalState.update("demoSeen", true);
+    this.demo.start(); this.wanted = "live";
+    for (const target of [this.panel, this.side]) if (target) this.all(target);
+    this.open("live", vscode.ViewColumn.Active);
+  }
+  stopDemo() {
+    this.demo.stop(); this.wanted = "overview";
+    for (const target of [this.panel, this.side]) if (target) this.all(target);
+  }
   all(target) {
-    target.webview.postMessage({ plans: { SCOPE: plans.SCOPE, LIMITS: plans.LIMITS, PLANS: plans.PLANS, WHY: plans.WHY }, context: this.about(), errors: this.api.errors(), runs: this.api.runs.list(), ...this.api.live.snapshot() });
+    if (this.demo.on) {
+      target.webview.postMessage({ reset: true, plans: { SCOPE: plans.SCOPE, LIMITS: plans.LIMITS, PLANS: plans.PLANS, WHY: plans.WHY }, ...this.demo.all() });
+      for (const [tool, r] of Object.entries(this.demo.results)) target.webview.postMessage({ result: { tool, ...r } });
+      if (target === this.panel) target.webview.postMessage({ page: this.wanted });
+      return;
+    }
+    target.webview.postMessage({ reset: true, demo: null, seen: this.context.globalState.get("demoSeen", false), plans: { SCOPE: plans.SCOPE, LIMITS: plans.LIMITS, PLANS: plans.PLANS, WHY: plans.WHY }, context: this.about(), errors: this.api.errors(), runs: this.api.runs.list(), ...this.api.live.snapshot() });
     for (const [tool, r] of Object.entries(this.results)) target.webview.postMessage({ result: { tool, ...r } });
     if (target === this.panel) target.webview.postMessage({ page: this.wanted });
   }
   live(e) {
+    if (this.demo.on && e.type === "started") this.stopDemo(); // somebody started the real thing
+    if (this.demo.on) return undefined; // the project goes on; it is shown again after the demo
     if (["started", "ended", "hello"].includes(e.type)) return this.both(this.api.live.snapshot());
     if (e.type === "problem" || e.type === "error") {
       const { problems } = this.api.live.state;
@@ -74,17 +95,21 @@ class Window {
     return undefined;
   }
   /** The side bar gets the whole state, but not more often than once in two seconds. */
-  calm() { if (!this.timer) this.timer = setTimeout(() => { this.timer = null; if (this.side) this.side.webview.postMessage(this.api.live.snapshot(false)); }, 2000); }
-  errors() { this.both({ errors: this.api.errors() }); }
+  calm() { if (!this.timer && !this.demo.on) this.timer = setTimeout(() => { this.timer = null; if (this.side && !this.demo.on) this.side.webview.postMessage(this.api.live.snapshot(false)); }, 2000); }
+  errors() { if (!this.demo.on) this.both({ errors: this.api.errors() }); }
 
   async heard(m, from) {
     const { live, runs } = this.api;
     if (m.do === "ready") return this.all(from);
     if (m.do === "seen") { this.wanted = m.page; return undefined; }
     if (m.do === "page") return this.open(String(m.page));
+    if (m.do === "command" && ["loglens.demo", "loglens.demo.stop", "loglens.install"].includes(m.command)) { if (m.command === "loglens.install" && this.demo.on) this.stopDemo(); return vscode.commands.executeCommand(m.command); }
+    if (m.do === "own" && ALLOWED.has(m.command)) { this.stopDemo(); return vscode.commands.executeCommand(m.command); }
+    if (m.do === "demodebug") { this.stopDemo(); return this.demo.debug(); }
+    if (m.do === "link" && plans.LINKS[m.to]) return vscode.env.openExternal(vscode.Uri.parse(plans.LINKS[m.to]));
+    if (this.demo.on) return this.demo.heard(m);
     if (m.do === "command" && ALLOWED.has(m.command)) return vscode.commands.executeCommand(m.command);
     if (m.do === "open") return this.api.open({ file: String(m.file), line: Number(m.line) || 1 });
-    if (m.do === "link" && plans.LINKS[m.to]) return vscode.env.openExternal(vscode.Uri.parse(plans.LINKS[m.to]));
     if (m.do === "fixed") return vscode.commands.executeCommand("loglens.fixedInList", { app: String(m.app), fingerprint: String(m.fingerprint) });
     if (m.do === "address") return vscode.commands.executeCommand("loglens.live.address");
     if (m.do === "detail") return live.detail(Number(m.index));
@@ -99,7 +124,7 @@ class Window {
     return undefined;
   }
 
-  tell(tool, result) { this.results[tool] = result; this.both({ result: { tool, ...result } }); }
+  tell(tool, result) { this.results[tool] = result; if (!this.demo.on) this.both({ result: { tool, ...result } }); }
   async tool(tool, typed) {
     if (!this.api.command()) return this.api.install();
     if (this.running[tool]) return undefined;

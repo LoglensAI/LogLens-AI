@@ -5,6 +5,9 @@ It runs on your computer: no account, no cloud, no AI, nothing sent anywhere.
 
 ![The LogLens window: what is wrong right now, and every tool in the menu](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/window.png)
 
+**New here? Click *Try the demo*.** A small shop runs, somebody saves a mistake, and you find it with every tool. It takes five minutes
+and needs no setup: no Python, no project, no account.
+
 Every tool is one click away: in the side bar as a tile, in the window in the menu. The ring is lit when all is well, and red where
 something needs you.
 

@@ -7,9 +7,10 @@ const path = require("node:path");
 const { JSDOM } = require("jsdom");
 const Module = require("node:module");
 const load = Module._load;
-Module._load = (name, ...rest) => (name === "vscode" ? {} : load(name, ...rest));
+Module._load = (name, ...rest) => (name === "vscode" ? { workspace: { registerTextDocumentContentProvider: () => ({ dispose() {} }) }, window: { showInformationMessage: async () => undefined }, Uri: {} } : load(name, ...rest));
 const { SCRIPTS, ALLOWED, TOOLS } = require("../src/window");
 const plans = require("../src/plans");
+const { Demo, STEPS } = require("../src/demo");
 const EVIL = '<img src=x onerror="window.hacked=1">';
 
 function open(scripts, body) {
@@ -31,7 +32,7 @@ const RESULTS = {
   review: { files: [{ path: EVIL, added: 1, removed: 2, risk: 50, why: ["1 finding"], skim: "" }], findings: [{ severity: "high", message: EVIL, fix: EVIL, file: "a.py", line: 2 }] },
   ship: { go: false, rows: [{ state: "no", title: EVIL, detail: EVIL }, { state: "yes", title: "Review", detail: "" }] },
   blame: { verdict: "found", culprits: [{ what: EVIL, diff: `- a\n+ ${EVIL}` }], changes_considered: 4, adding_it_breaks: true, removing_it_fixes: true, error: EVIL, runs: 3, seconds: 1, compared_with: "the last good run", command: ["x"] },
-  tests: { verdict: "done", tested: [{ what: "a", diff: "+ a" }], untested: [{ what: EVIL, diff: "" }], runs: 4 },
+  tests: { verdict: "done", tested: ["prices.py line 5"], untested: [{ what: EVIL, diff: "" }], runs: 4 },
 };
 const shared = { plans: { SCOPE: plans.SCOPE, LIMITS: plans.LIMITS, PLANS: plans.PLANS, WHY: plans.WHY }, context };
 
@@ -91,5 +92,50 @@ test("the time line, before and during a run", () => {
   assert.equal(w.document.querySelectorAll(".chip").length, 2); assert.equal(w.document.querySelectorAll("img").length, 0);
   w.document.querySelectorAll(".chip")[1].click(); assert.deepEqual(sent.at(-1), { do: "go", step: 7 });
   tell({ ended: true }); assert(text().includes("Record and replay this file"));
+  w.close();
+});
+
+test("the demo goes from the first page to the last without the command", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
+  const pass = (seconds) => { for (let i = 0; i < seconds * 10; i++) t.mock.timers.tick(100); };
+  const { w, tell, text } = open(SCRIPTS, '<nav id="menu"></nav><main id="page"></main>');
+  const demo = new Demo({ subscriptions: [], extensionPath: path.join(__dirname, "..") }, tell, { command: () => "" });
+  const raw = fs.readFileSync(path.join(__dirname, "..", "media", "demo.json"), "utf8");
+  assert(!/\/(?:home|tmp|root|Users)\//.test(raw), "a folder of whoever recorded it is in the demo");
+  demo.start(); tell({ reset: true, ...shared, ...demo.all(), page: "live" });
+  assert(text().includes("All is well") && text().includes("1 of 10"));
+  pass(11); assert.equal(demo.state.problems.length, 0);
+  pass(9); assert.equal(demo.state.problems.length, 2);
+  assert.equal(demo.state.problems.find((p) => p.app === "web.py").after.name, "prices.py");
+  pass(60); assert(demo.state.apps["web.py"].history.length > 60, "it goes on after the recording ends"); assert.equal(demo.state.problems.length, 2);
+  const seen = [];
+  for (let i = 0; i < STEPS.length; i++) { // as a person does, with the buttons
+    const [page, title] = STEPS[i]; seen.push(page); assert(w.api.PAGES[page]); assert.equal(w.document.querySelector(".tour h2").textContent, title);
+    if (["blame", "review", "tests", "ship"].includes(page)) { demo.heard({ do: "tool", tool: page }); pass(2); assert(w.document.querySelectorAll("#body .panel").length > 1, page); }
+    if (page === "blame") { assert(text().includes("This change broke it")); demo.heard({ do: "command", command: "loglens.undo" }); assert(text().includes("The shop is well again")); assert(!demo.text("prices.py").includes("cuo")); const before = demo.state.problems[0].count; pass(30); assert.equal(demo.state.problems[0].count, before); }
+    if (page === "load") { for (const limit of [false, true]) { demo.heard({ do: "load", limit }); pass(20); } assert(text().includes("It takes about")); }
+    if (page === "replay") { const on = () => w.document.querySelector("#bars").getAttribute("aria-valuenow"), press = (name) => [...w.document.querySelectorAll("#body button")].find((b) => b.textContent === name).click(), first = on(); press("Step back"); assert.equal(Number(on()), first - 1); press("Go to the cause"); assert(w.document.querySelector(".code .here").textContent.includes("PRICES.get(name)")); }
+    if (i < STEPS.length - 1) demo.heard({ do: "demostep", step: i + 1 });
+  }
+  assert.deepEqual([...new Set(seen)].sort(), Object.keys(plans.SCOPE).sort(), "every tool is in the demo");
+  assert(text().includes("Install the command")); // there is none here
+  demo.stop(); const n = demo.state.lines.length; pass(30); assert.equal(demo.state.lines.length, n);
+  tell({ reset: true, demo: null, ...shared, errors: [] }); w.api.go("overview"); assert.equal(w.document.querySelector(".tour"), null);
+  w.close();
+});
+
+test("a click is not lost while the application goes on", async () => {
+  const { w, tell, sent } = open(SCRIPTS, '<nav id="menu"></nav><main id="page"></main>');
+  tell({ ...shared, state, errors: [error] }); w.api.go("containers");
+  const button = () => [...w.document.querySelectorAll("#body button")].find((b) => b.title === "Restart db"), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const first = button(), entry = w.document.querySelector(".menu button.go");
+  tell({ event: { type: "containers", available: true, why: "", containers: state.containers } }); await wait(900);
+  assert.equal(button(), first, "the same content is not drawn again"); assert.equal(w.document.querySelector(".menu button.go"), entry);
+  first.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+  tell({ event: { type: "containers", available: true, why: "", containers: [box({ memory: 5.9e7 })] } }); await wait(900);
+  assert.equal(button(), first, "nothing changes under a finger");
+  first.click(); assert(sent.some((m) => m.do === "container" && m.what === "restart"));
+  first.dispatchEvent(new w.Event("pointerup", { bubbles: true })); await wait(200);
+  assert.notEqual(button(), first); assert(w.document.querySelector("#body").textContent.includes("56 MB"));
   w.close();
 });

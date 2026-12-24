@@ -106,6 +106,17 @@ def test_the_whole_sentence_is_told():
     assert problems(told)[0]["text"] == "disk is full"
 
 
+def test_a_container_that_just_started_did_not_end_because_of_a_saved_file():
+    app, now, _ = live()
+    app.changed("started", "mail")
+    now[0] += 1
+    app.changed("saved", "/w/prices.py")
+    now[0] += 5
+    app.changed("ended", "mail")
+    assert app._before("mail", box=True) == {"what": "started", "name": "mail", "seconds": 6.0}
+    assert app._before("db", box=True)["what"] == "saved"
+
+
 def test_no_change_is_blamed_for_what_comes_much_later():
     app, now, told = live()
     app.changed("saved", "/w/cart.py")

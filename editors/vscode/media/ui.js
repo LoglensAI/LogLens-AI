@@ -13,7 +13,7 @@ function el(spec, ...rest) {
   return e;
 }
 const PATHS = {
-  home: "M4 11l8-7 8 7M6 9.5V20h12V9.5", replay: "M11 6l-7 6 7 6zM20 6l-7 6 7 6z", bug: "M8 9a4 4 0 018 0v5a4 4 0 01-8 0zM12 9v9M4 13h4m8 0h4M5 7l3 2m11-2l-3 2M5 19l3-2m11 2l-3-2", cut: "M12 3v5m0 8v5M8 8h8v8H8zM3 12h5m8 0h5",
+  cap: "M2.5 9L12 4.5 21.5 9 12 13.5zM6.5 11v4.5c3 2.4 8 2.4 11 0V11M21.5 9v5", home: "M4 11l8-7 8 7M6 9.5V20h12V9.5", replay: "M11 6l-7 6 7 6zM20 6l-7 6 7 6z", bug: "M8 9a4 4 0 018 0v5a4 4 0 01-8 0zM12 9v9M4 13h4m8 0h4M5 7l3 2m11-2l-3 2M5 19l3-2m11 2l-3-2", cut: "M12 3v5m0 8v5M8 8h8v8H8zM3 12h5m8 0h5",
   pulse: "M3 12h4l3-8 4 16 3-8h4", box: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", gauge: "M4 18a9 9 0 1116 0M12 15l4-5", check: "M5 12.5l4.5 4.5L19 7", list: "M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2",
   flask: "M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3M7.5 15h9", rocket: "M12 3c4 3 5 7 4 12H8C7 10 8 6 12 3zM8 12l-3 4 3 1m8-5l3 4-3 1M10.5 19.5L12 22l1.5-2.5", gem: "M7 4h10l4 6-9 10L3 10zM3 10h18M9.5 4L8 10l4 10 4-10-1.5-6",
   globe: "M3 12a9 9 0 1018 0 9 9 0 10-18 0M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18", file: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6", play: "M7 4.5l12 7.5-12 7.5z", stop: "M6.5 6.5h11v11h-11z", close: "M6 6l12 12M18 6L6 18", warn: "M12 4l9 16H3zM12 10v4M12 17.2v.1",
@@ -61,6 +61,13 @@ function tip(event, text) {
   t.style.left = `${Math.max(4, Math.min(event.clientX + 12, innerWidth - t.offsetWidth - 8))}px`;
   t.style.top = `${event.clientY + 16 + t.offsetHeight > innerHeight ? event.clientY - t.offsetHeight - 10 : event.clientY + 16}px`;
 }
+/** A button that is replaced between pressing and letting go never hears the click. So nothing is
+ *  redrawn while a button of the mouse is down, and nothing that looks the same as before. */
+let pressed = false, waiting = null;
+addEventListener("pointerdown", () => { pressed = true; }, true);
+for (const over of ["pointerup", "pointercancel", "blur"]) addEventListener(over, () => { pressed = false; setTimeout(() => { const f = waiting; waiting = null; if (f && !pressed) f(); }, 60); }, true);
+const calmly = (f) => () => { if (pressed) waiting = f; else f(); };
+function swap(old, ...nodes) { const next = old.cloneNode(false); next.append(...nodes); if (next.outerHTML !== old.outerHTML) old.replaceChildren(...next.childNodes); }
 const later = (f, wait) => { let timer = 0; return () => { if (!timer) timer = setTimeout(() => { timer = 0; f(); }, wait); }; };
 
 /** The sign of LogLens: a ring of six parts around a lens. Each part stands for one thing that is

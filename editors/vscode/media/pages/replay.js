@@ -1,8 +1,9 @@
 "use strict";
 PAGES.replay = {
   title: "Replay debugger", say: "Record a Python run once. Then start at the error and walk through it in both directions.", icon: "replay",
-  acts: () => [button("Open a run", () => post({ do: "command", command: "loglens.replay.open" }), { image: "file" })],
+  acts: (S) => S.demo ? [] : [button("Open a run", () => post({ do: "command", command: "loglens.replay.open" }), { image: "file" })],
   show(S, root) {
+    if (S.demo) return void demoReplay(S, root);
     const { file, python, tests } = S.context, runs = S.runs || [];
     root.append(el("div.split", el("div.stack",
       el("section.panel", el("div.top", el("h2", "Record a run")), python

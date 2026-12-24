@@ -7,6 +7,7 @@ function tool(S, root, name, { ask, start, wait, first, result }) {
   root.append(el("section.panel", el("form.in.row", { onsubmit: (e) => { e.preventDefault(); if (r.state === "running") post({ do: "cancel", tool: name }); else run(); } }, ask && el("label.dim", { for: `ask-${name}` }, ask), input, !ask && el("span.dim.grow", first), el(`button.btn${r.state === "running" ? "" : ".main"}`, { type: "submit" }, icon(r.state === "running" ? "stop" : "play"), r.state === "running" ? "Stop" : start))));
   if (r.state === "running") root.append(el("div.panel", el("div.wait", wait)));
   else if (r.state === "failed") root.append(el("div.panel", el("div.empty", el("h2", "It did not work"), el("p", r.text))));
+  else if (r.state === "undone") root.append(el("div.panel", el("div.empty", el("h2", "Taken out. The shop is well again."), el("p", "Only that one change is gone, the other two stay. Look at Live: no new errors."), button("Look at Live", () => go("live"), { image: "pulse" }))));
   else if (r.state === "done") result(r.data, root);
   else if (ask) root.append(el("div.panel", el("div.empty", first)));
 }
@@ -40,7 +41,7 @@ PAGES.tests = {
       ask: "How do your tests run?", start: "Check my edits", wait: "Running your tests many times in private copies.",
       first: [el("h2", "Do your tests really check this change?"), el("p", "Tests that pass prove little if they never look at what you edited. This finds the edits that could be wrong without anyone noticing.")],
       result(d, out) {
-        const row = (x, ok) => el("li", icon(ok ? "check" : "warn", ok ? "good" : "warn"), el("div.grow.stack", el("b", x.what), x.diff && diff(x.diff)));
+        const row = (x, ok) => el("li", icon(ok ? "check" : "warn", ok ? "good" : "warn"), el("div.grow.stack", el("b", typeof x === "string" ? x : x.what), x.diff && diff(x.diff)));
         const all = d.tested.length + d.untested.length;
         if (!all) return void out.append(el("div.panel", el("div.empty", ...(d.verdict === "fails" ? [el("h2", "Your tests fail right now"), el("p", "They have to pass first. Otherwise nobody can tell which edit they notice."), el("p.mono", d.error), button("Which change broke it?", () => go("blame"), { main: true })] : [el("h2", d.verdict === "no-change" ? "Nothing changed" : "There is nothing to check"), el("p", "No edit was found that a test could notice.")]))));
         out.append(el("dl.facts", el("div", el("dt", "Edits that a test notices"), el("dd", `${d.tested.length} `, el("small", `of ${all}`))), el("div", el("dt", "Edits that no test notices"), el(`dd${d.untested.length ? ".warn" : ".good"}`, String(d.untested.length))), el("div", el("dt", "Test runs"), el("dd", String(d.runs)))));

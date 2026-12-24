@@ -7,3 +7,4 @@ extension.js
 package-lock.json
 **/*.map
 *.vsix
+demo/**

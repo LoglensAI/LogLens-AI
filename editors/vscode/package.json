@@ -260,6 +260,17 @@
         "command": "loglens.showReplay",
         "title": "Show the Replay Debugger",
         "category": "LogLens"
+      },
+      {
+        "command": "loglens.demo",
+        "title": "Try the Demo",
+        "category": "LogLens",
+        "icon": "$(mortar-board)"
+      },
+      {
+        "command": "loglens.demo.stop",
+        "title": "End the Demo",
+        "category": "LogLens"
       }
     ],
     "viewsContainers": {
@@ -282,20 +293,9 @@
       "loglens": [
         {
           "id": "loglens.home",
-          "name": "LogLens",
+          "name": "Tools",
           "type": "webview",
           "contextualTitle": "LogLens"
-        },
-        {
-          "id": "loglens.errors",
-          "name": "Errors",
-          "contextualTitle": "LogLens Errors"
-        },
-        {
-          "id": "loglens.containers",
-          "name": "Containers",
-          "contextualTitle": "LogLens Containers",
-          "visibility": "collapsed"
         }
       ],
       "loglens-run": [
@@ -308,25 +308,13 @@
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "loglens.errors",
-        "contents": "No errors.\n[Run a command and find its error](command:loglens.debug)\nErrors of running programs show up here after `loglens.init()`: run `loglens setup` in a terminal.",
-        "when": "loglens.ready"
-      },
-      {
-        "view": "loglens.errors",
-        "contents": "The LogLens command is not installed.\n[Install it](command:loglens.install)",
-        "when": "!loglens.ready"
-      },
-      {
-        "view": "loglens.containers",
-        "contents": "State and memory of your containers, and why one ended.\n[Start](command:loglens.live.start)",
-        "when": "loglens.ready && !loglens.live"
-      }
-    ],
     "menus": {
       "view/title": [
+        {
+          "command": "loglens.demo",
+          "when": "view == loglens.home",
+          "group": "navigation@0"
+        },
         {
           "command": "loglens.open",
           "when": "view == loglens.home",
@@ -336,48 +324,6 @@
           "command": "loglens.plans",
           "when": "view == loglens.home",
           "group": "1"
-        },
-        {
-          "command": "loglens.showErrors",
-          "when": "view == loglens.errors",
-          "group": "navigation@1"
-        },
-        {
-          "command": "loglens.refresh",
-          "when": "view == loglens.errors",
-          "group": "navigation@3"
-        },
-        {
-          "command": "loglens.showContainers",
-          "when": "view == loglens.containers",
-          "group": "navigation@1"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "loglens.fixedInList",
-          "when": "viewItem == error",
-          "group": "inline"
-        },
-        {
-          "command": "loglens.container.logs",
-          "when": "viewItem =~ /^container/",
-          "group": "inline@1"
-        },
-        {
-          "command": "loglens.container.restart",
-          "when": "viewItem == container.running",
-          "group": "inline@2"
-        },
-        {
-          "command": "loglens.container.stop",
-          "when": "viewItem == container.running",
-          "group": "1"
-        },
-        {
-          "command": "loglens.container.start",
-          "when": "viewItem == container.stopped",
-          "group": "inline@2"
         }
       ],
       "editor/title/run": [
@@ -630,6 +576,17 @@
         "description": "From an error to its cause, and a view of your application while you work.",
         "steps": [
           {
+            "id": "demo",
+            "title": "Try it without setting anything up",
+            "description": "A small shop runs, somebody saves a mistake, and you find it with every tool. It takes about five minutes. Nothing runs on your computer.\n[Try the demo](command:loglens.demo)",
+            "media": {
+              "markdown": "media/demo.md"
+            },
+            "completionEvents": [
+              "onCommand:loglens.demo"
+            ]
+          },
+          {
             "id": "install",
             "title": "Install the command",
             "description": "Everything runs on your computer. No account.\n[Install](command:loglens.install)",
@@ -703,7 +660,8 @@
   "scripts": {
     "test": "node --test test/extension.test.js test/parts.test.js test/pages.test.js",
     "vscode:prepublish": "esbuild extension.js --bundle --platform=node --target=node18 --external:vscode --minify --outfile=dist/extension.js",
-    "package": "vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies",
+    "demo": "python demo/record.py"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

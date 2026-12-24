@@ -183,36 +183,15 @@ class Live {
   }
 }
 
-class ContainerTree {
-  constructor(live) { this.live = live; this.onDidChangeTreeData = live.changed.event; }
-  getChildren(item) {
-    const s = this.live.state;
-    if (item) return item.problem ? [{ text: item.problem }, { text: item.advice, icon: "lightbulb" }] : [];
-    if (!this.live.running) return [];
-    if (!s.docker.available) return s.docker.why ? [{ text: s.docker.why }] : [];
-    return s.containers;
-  }
-  getTreeItem(c) {
-    if (c.text !== undefined) { const t = new vscode.TreeItem(c.text, 0); t.tooltip = c.text; t.iconPath = new vscode.ThemeIcon(c.icon || "info"); return t; }
-    const t = new vscode.TreeItem(c.name, c.problem ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
-    const use = c.memory === undefined ? "" : `${c.cpu === undefined ? "" : `${c.cpu}% CPU, `}${size(c.memory)}`;
-    t.id = c.id; t.description = [c.state === "running" && !c.problem ? "" : c.health || c.state, use, c.ports.length ? `:${c.ports.join(" :")}` : ""].filter(Boolean).join("  ");
-    t.tooltip = [c.image, c.project && `Compose project ${c.project}`, c.problem, c.advice].filter(Boolean).join("\n");
-    t.iconPath = c.problem ? new vscode.ThemeIcon("error", new vscode.ThemeColor("list.errorForeground")) : new vscode.ThemeIcon(c.state === "running" ? "vm-running" : "vm-outline");
-    t.contextValue = c.state === "running" ? "container.running" : "container.stopped";
-    return t;
-  }
-}
-
 function docker(args) {
   return new Promise((resolve, reject) => execFile("docker", args, { timeout: 60000 }, (e, _o, err) => (e ? reject(new Error((err || e.message).trim())) : resolve())));
 }
 
 function register(context, api) {
-  const live = new Live(context, api), containers = new ContainerTree(live);
+  const live = new Live(context, api);
   const add = (name, f) => context.subscriptions.push(vscode.commands.registerCommand(name, f));
-  context.subscriptions.push(vscode.window.registerTreeDataProvider("loglens.containers", containers));
   add("loglens.live.start", async () => {
+    if (!api.command()) return api.install();
     const settings = vscode.workspace.getConfiguration("loglens"), known = settings.get("devCommand");
     const given = await vscode.window.showInputBox({ title: "LogLens Live", prompt: "How does your application start? Leave it empty if it runs already: its log files and containers are watched.", value: known || "", placeHolder: "npm run dev", ignoreFocusOut: true });
     if (given === undefined) return;
@@ -231,4 +210,4 @@ function register(context, api) {
   return live;
 }
 
-module.exports = { register, State, reader, after, size, Live, ContainerTree, KEEP };
+module.exports = { register, State, reader, after, size, Live, KEEP };

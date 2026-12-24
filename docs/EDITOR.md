@@ -9,6 +9,11 @@
 Install **LogLens AI** from the marketplace, or a file: `code --install-extension loglens.vsix`. It needs the command:
 `pip install loglensai` (1.0 or newer). The extension offers to install it.
 
+### Try it without setting anything up
+
+Click **Try the demo** in the side bar. A small shop runs, somebody saves a mistake, and ten steps show how each tool helps to find it.
+The answers were recorded from LogLens itself. Nothing runs on your computer, and nothing of the demo stays behind.
+
 ### One window for all tools
 
 ![The LogLens window: what is wrong right now, and every tool in the menu](../images/window.png)
@@ -84,6 +89,11 @@ local dap = require("dap")
 dap.adapters.loglens = { type = "executable", command = "loglens", args = { "replay", "--dap" } }
 dap.configurations.python = { { type = "loglens", request = "launch", name = "Replay this file", program = "${file}" } }
 ```
+
+## For maintainers: the demo
+
+The shop is in `editors/vscode/demo/shop`. `python editors/vscode/demo/record.py` runs LogLens on it and writes `media/demo.json`. Record
+it again when the answers of a tool change. It needs Docker, git and pytest; the first lines of the file say what else.
 
 ## For maintainers: publishing the extension
 

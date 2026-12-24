@@ -90,40 +90,18 @@ function debugFileCommand(file, language) {
   return ["node", file];
 }
 
+/** The known errors of this project. The window and the side bar show them. */
 class Errors {
-  constructor() {
-    this.items = [];
-    this.changed = new vscode.EventEmitter();
-    this.onDidChangeTreeData = this.changed.event;
-  }
+  constructor() { this.items = []; }
   async load() {
     if (command) {
       try { this.items = await ask(["errors", "--json"]); } catch { this.items = []; }
     }
-    this.changed.fire();
     if (home) { home.errors(); home.context_(); }
     const n = this.items.length;
     bar.text = n ? `$(bug) LogLens: ${n}` : "$(pass) LogLens";
     bar.tooltip = n ? `LogLens: ${n} known error${n === 1 ? " is" : "s are"} not fixed. Click to open.` : "LogLens: no known errors. Click to open.";
     bar.show();
-  }
-  getChildren(item) {
-    if (!item) return this.items;
-    return (item.steps || []).map((s) => ({ step: s, root: item.root }));
-  }
-  getTreeItem(item) {
-    const node = item.step || {};
-    const place = item.step ? node.place : item.cause || item.broke;
-    const where = place ? `${path.basename(place.file)}:${place.line}` : "";
-    const steps = !item.step && (item.steps || []).length > 0;
-    const out = new vscode.TreeItem(item.step ? node.what : item.error,
-      steps ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
-    out.description = item.step ? where : `${where}  ${item.count > 1 ? item.count + "×" : ""}${item.came_back ? "  came back" : ""}`;
-    out.tooltip = item.step ? undefined : [item.why, new Date(item.last * 1000).toLocaleString()].filter(Boolean).join("\n");
-    out.iconPath = new vscode.ThemeIcon(item.step ? "arrow-small-right" : "error");
-    out.contextValue = item.step ? "step" : "error";
-    if (place) out.command = { command: "loglens.openError", title: "Go to the line", arguments: [place] };
-    return out;
   }
 }
 
@@ -176,7 +154,7 @@ function activate(context) {
   bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1);
   bar.command = "loglens.open";
   const add = (name, action) => context.subscriptions.push(vscode.commands.registerCommand(name, action));
-  context.subscriptions.push(bar, vscode.window.registerTreeDataProvider("loglens.errors", errors));
+  context.subscriptions.push(bar);
   add("loglens.debugFile", async () => {
     const editor = vscode.window.activeTextEditor;
     if (!editor) return;
