@@ -49,6 +49,8 @@ LogLens, Grafana, the data sources for logs and metrics, and a dashboard:
 |---|---|
 | `latest`, or a version such as `1.0` | For nearly everybody |
 
+From version 1.0 the same images are also on GitHub, as `ghcr.io/loglensai/loglens`.
+
 For `linux/amd64` and `linux/arm64`. In production write a version, or better its digest. For `--deep`, which needs the
 neural model, build your own: `docker build --build-arg INSTALL_DEEP=1 -t loglens-deep .`
 
