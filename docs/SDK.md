@@ -111,5 +111,16 @@ It works in its own thread. `background=False` looks at each line at once, in th
 
 ## Analyzing logs from code
 
+```python
+from loglens import LiveDetector
+
+live = LiveDetector(model="shop")          # the model is optional; a new version is taken over by itself
+for line in lines:
+    for a in live.feed(line):
+        print(a.level, a.message, a.reasons)
+```
+
+Call `live.idle()` every second or so when nothing comes: a silence and the last line are only seen then.
+
 `loglens.analyze("app.log")`, `LiveDetector` and `LogLensHandler` are described in
 [DOCUMENTATION.md](DOCUMENTATION.md#using-loglens-in-python).

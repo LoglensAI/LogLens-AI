@@ -36,6 +36,16 @@ Tested on the last 30%: 1,853 lines, 18 problems, which it had not seen:
 loglens analyze new.log --model shop
 ```
 
+### Use it live
+
+```bash
+loglens watch "docker logs -f api" --model shop
+loglens agent start --docker --alert --model web=shop      # serve and agent: for all programs, or for one
+```
+
+While they run, they take over a new version, or the old one after a rollback, within ten seconds. In Python: `LiveDetector(model="shop")` or
+`LogLensHandler(model="shop")`. More: [AGENT.md](AGENT.md#your-trained-models).
+
 For a project, write `model = "shop"` under `[analyze]` in `.loglens.toml` ([PROJECT.md](PROJECT.md)).
 
 If your lines carry the id of a request, a job or a block, and whole sessions are good or bad, mark all their lines. LogLens notices
@@ -54,7 +64,9 @@ Labels inside the log work as well: `--format bgl` (the first word is `-` for no
   training, and marked as such.
 * **You choose what matters more.** `--min-precision 0.95` finds as much as possible while at least 95 of 100 alarms
   are right on the test lines. Then only what the model is sure of is reported, and new kinds of failures are not.
-* **It says when it is out of date.** If more than 20% of the lines are of kinds that the model never saw, `analyze` tells you to train again.
+* **It says when it is out of date.** If more than 20% of the lines are of kinds that the model never saw, `analyze`, `watch` and the agent tell you to train again.
+
+"Without training" is what `analyze` would show without the model, on the same lines.
 
 ## Versions
 

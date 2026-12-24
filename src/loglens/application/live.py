@@ -1,39 +1,38 @@
+"""Finds what is unusual in a stream of lines, one by one: ``loglens watch`` and the SDK."""
+
 from __future__ import annotations
 
 import logging
 import time
-from collections import OrderedDict, deque
-from dataclasses import dataclass
+from collections import deque
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
+from loglens.application.models import Follower
 from loglens.application.reporting import ask_about_anomalies, html_for_anomalies, rca_for_anomalies
-from loglens.detection.detector import HARD_FLAG_SEVERITY, get_severity
-from loglens.detection.parser import StreamParser
-from loglens.detection.run import RunConfig, run
+from loglens.detection.detector import get_severity
+from loglens.detection.judge import REMIND, Judge, Kind, base_score
+from loglens.detection.normal import Normal
+from loglens.detection.parser import StreamParser, parse_line
+from loglens.detection.run import RunConfig
 from loglens.detection.templates import template_key
-from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
+from loglens.domain.models import Anomaly, LogEntry
+
+if TYPE_CHECKING:
+    from loglens.detection.log_model import LogModel
 
 logger = logging.getLogger("loglens.application.live")
-
-MAX_KNOWN = 20_000  # kinds of lines that are remembered
-
-
-@dataclass(slots=True)
-class _Kind:
-    """What is known about one kind of line (its text without numbers and names)."""
-
-    count: int = 0
-    in_window: int = 0
-    usual: float = 0.0  # lines per window, on average
-    told: float | None = None  # when it was last reported
-    since: int = 0  # how often it came after that
 
 
 class LiveDetector:
     """Finds what is unusual in a stream, and says it once.
 
     A problem that repeats is reported when it begins. While it goes on, it is counted, and
-    reported again every ``remind`` seconds with that number. Ten thousand lines of one error
-    are one alert, not ten thousand.
+    reported again after five minutes, half an hour, three hours and a day (``remind``) with that
+    number. Ten thousand lines of one error are one alert, not ten thousand.
+
+    ``model``: a model from ``loglens train``, by name (then a new version or a rollback is taken
+    without a restart) or as an object. ``normal``: what was usual before.
     """
 
     def __init__(
@@ -49,7 +48,11 @@ class LiveDetector:
         fmt: str | None = None,
         suppress_info: bool = True,
         config: RunConfig | None = None,
-        remind: float = 300.0,
+        remind: float | Sequence[float] = REMIND,
+        model: LogModel | Follower | str | None = None,
+        app: str = "",
+        normal: Normal | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.window = window
         self.rescore_every = max(1, rescore_every)
@@ -57,17 +60,26 @@ class LiveDetector:
         self.min_window = min_window
         self.suppress_info = suppress_info
         self.config = config or RunConfig(mode=mode, sensitivity=sensitivity, threshold=threshold)
-        self.remind = remind
-        self._parser = StreamParser(fmt=fmt)
-        self._kinds: OrderedDict[str, _Kind] = OrderedDict()
-        self._news = False  # something came that the last look at the window did not know
-        self.repeats = 0  # lines that were only counted
-        self._win: deque[tuple[int, LogEntry, str]] = deque()
-        self._reported: set[int] = set()
-        self._seq = 0
+        self.clock = clock
+        waits = (remind,) if isinstance(remind, (int, float)) else tuple(remind)
+        self.judge = Judge(clock, remind=waits, normal=normal)
+        self._parser = StreamParser(fmt=fmt, learn_layout=True)
+        if normal is not None:
+            self._parser.layout = normal.layout
+        # A name follows the version in use; a model that is given stays as it is.
+        self.app, self.models = app, None  # type: str, Follower | None
+        if isinstance(model, str):
+            self.models = Follower([model], by_name=False)
+            self.models.check()
+        elif isinstance(model, Follower):
+            self.models = model
+        else:
+            self.judge.use(model)
+        self._follow()
+        self._win: deque[tuple[LogEntry, Kind]] = deque(maxlen=max(1, window))
         self._since = 0
-        self._last = time.monotonic()
-        # cumulative stream stats
+        self._news = False
+        self._last, self._took = clock(), 0.0
         self._total = 0
         self._levels: dict[str, int] = {}
         self._hits = 0
@@ -76,50 +88,57 @@ class LiveDetector:
         self.anomalies: list[Anomaly] = []
         self.max_kept = 5000
 
+    @property
+    def repeats(self) -> int:
+        """Lines that were only counted, because their problem was told already."""
+        return self.judge.repeats + self.judge.folded
+
+    def compare_with(self, normal: Normal) -> None:
+        """Take this as what is usual, as if it had been a moment ago."""
+        self._parser.layout = normal.layout
+        self.judge.learn(normal, same_moment=True)
+
+    def normal(self, name: str = "") -> Normal:
+        """What is usual, from all that was seen: to keep, and to compare with later."""
+        out = Normal.of(self.judge, name)
+        out.layout = self._parser.layout
+        return out
+
+    def _follow(self) -> None:
+        if self.models is not None:
+            model = self.models.get(self.app)
+            if model is not self.judge.model:
+                self.judge.use(model)
+
     def feed(self, line: str) -> list[Anomaly]:
+        before = self._parser.layout
         e = self._parser.feed(line)
+        if self._parser.layout is not before:
+            self.judge.read_again(lambda raw: parse_line(raw, "GENERIC", self._parser.layout))
         return self.feed_entry(e) if e is not None else []
 
     def feed_entry(self, entry: LogEntry) -> list[Anomaly]:
-        seq = self._seq
-        self._seq += 1
-        key = template_key(entry.message)
-        kind = self._kinds.get(key)
-        if kind is None:
-            kind = self._kinds[key] = _Kind()
-            self._news = True
-            if len(self._kinds) > MAX_KNOWN:
-                self._kinds.popitem(last=False)
-        else:
-            self._kinds.move_to_end(key)
-        kind.count += 1
-        kind.in_window += 1
-        if kind.in_window == max(10, int(4 * kind.usual)):
-            self._news = True  # many more than usual
-        self._win.append((seq, entry, key))
-        while len(self._win) > self.window:
-            old_seq, _, old_key = self._win.popleft()
-            self._reported.discard(old_seq)
-            old = self._kinds.get(old_key)
-            if old is not None:
-                old.in_window -= 1
-                old.usual += 0.02 * (old.in_window - old.usual)
-
+        self._follow()
         self._total += 1
         lvl = entry.level.upper()
         self._levels[lvl] = self._levels.get(lvl, 0) + 1
-
+        now, judge = self.clock(), self.judge
         out: list[Anomaly] = []
-
-        sev = get_severity(entry.level)
-        if sev <= 2:
-            score = 1.0 if sev <= HARD_FLAG_SEVERITY else 0.95
-            self._tell(out, entry, score, [f"level {lvl}"], seq, key)
-
+        template = template_key(entry.message)
+        kind = judge.kind(entry, template)
+        self._news |= not kind.count
+        judge.count(kind, 1, entry, now, out)
+        judge.measure(kind, entry, now, out)
+        if judge.sessions is not None and not judge.sessions.skips():
+            weight = base_score(kind.severity) if kind.severity <= 3 or kind.failing else 0.0
+            judge.sessions.add(entry, template, now, weight)
+        self._win.append((entry, kind))
         self._since += 1
-        if self._due():
-            out.extend(self._rescore())
-        return out
+        if self._due(now):
+            self._rescore(now, out)
+        judge.look_at_sessions(now, out)
+        judge.tick(now, out)
+        return self._told(out)
 
     def idle(self) -> list[Anomaly]:
         """Call when the stream has gone quiet for a moment.
@@ -130,101 +149,58 @@ class LiveDetector:
         more output came or the stream ended. This releases it, and runs a
         rescore that is due by time.
         """
+        self._follow()
         tail = self._parser.flush()
-        if tail is not None:
-            return self.feed_entry(tail)
-        if self._since and self._due():
-            return self._rescore()
-        return []
+        out = self.feed_entry(tail) if tail is not None else []
+        now, more = self.clock(), []  # type: float, list[Anomaly]
+        if self._since and self._due(now):
+            self._rescore(now, more)
+        self.judge.look_at_sessions(now, more)
+        self.judge.tick(now, more)
+        return out + self._told(more)
 
     def flush(self) -> list[Anomaly]:
         tail = self._parser.flush()
-        out: list[Anomaly] = []
-        if tail is not None:
-            out.extend(self.feed_entry(tail))
-        out.extend(self._rescore(force=True))
-        return out
+        out = self.feed_entry(tail) if tail is not None else []
+        now, more = self.clock(), []  # type: float, list[Anomaly]
+        self.judge.settle(now, more, force=True)
+        if self._since:
+            self._rescore(now, more)
+        self.judge.look_at_sessions(now, more, force=True)
+        return out + self._told(more)
 
-    def _due(self) -> bool:
+    def _due(self, now: float) -> bool:
         if len(self._win) < self.min_window:
             return False
         if self._since >= self.window // 2:  # every line is looked at together with others
             return True
+        if self._took > 0.1 and now - self._last < 20 * self._took:
+            return False  # all lines are different: looking again and again takes too long
         return self._news and (
-            self._since >= self.rescore_every
-            or (time.monotonic() - self._last) >= self.rescore_seconds
+            self._since >= self.rescore_every or now - self._last >= self.rescore_seconds
         )
 
-    def _rescore(self, force: bool = False) -> list[Anomaly]:
-        self._since = 0
-        self._news = False
-        self._last = time.monotonic()
-        if not self._win or (not force and len(self._win) < self.min_window):
-            return []
-        seqs = [s for s, _, _ in self._win]
-        entries = [e for _, e, _ in self._win]
-        keys = [k for _, _, k in self._win]
+    def _rescore(self, now: float, out: list[Anomaly]) -> None:
+        fresh, self._since, self._news, self._last = self._since, 0, False, now
+        entries, began = [e for e, _k in self._win], time.perf_counter()
         try:
-            det = run(entries, self.config)
-        except Exception as exc:
+            self.judge.look(
+                entries, [k for _e, k in self._win], min(fresh, len(entries)), self.config, now, out
+            )
+        except Exception as exc:  # noqa: BLE001 - one odd line must not end the watching
             self._rescore_errors += 1
             logger.debug("rescore failed (%s: %s)", type(exc).__name__, exc)
-            return []
-        new: list[Anomaly] = []
-        for i in range(len(entries)):
-            if not det.flagged[i] or seqs[i] in self._reported:
-                continue
-            if self.suppress_info and self._benign_info(entries[i]):
-                self._reported.add(seqs[i])
-                continue
-            self._tell(new, entries[i], det.scores[i], det.reasons[i], seqs[i], keys[i])
-        new.sort(key=lambda a: -a.score)
-        return new
+        self._took = time.perf_counter() - began
 
-    _FAILURE_WORDS = (
-        "error",
-        "fail",
-        "timeout",
-        "refused",
-        "crash",
-        "panic",
-        "oom",
-        "kill",
-        "exception",
-        "denied",
-        "unavailable",
-        "corrupt",
-        "fatal",
-    )
-
-    def _benign_info(self, e: LogEntry) -> bool:
-        if get_severity(e.level) < 5:  # NOTICE and worse pass through
-            return False
-        low = e.message.lower()
-        return not any(w in low for w in self._FAILURE_WORDS)
-
-    def _tell(
-        self, out: list[Anomaly], entry: LogEntry, score: float, reasons: list[str], seq: int, key: str
-    ) -> None:  # fmt: skip
-        self._reported.add(seq)
-        kind, now = self._kinds.setdefault(key, _Kind()), time.monotonic()
-        if kind.told is not None and now - kind.told < self.remind:
-            kind.since += 1
-            self.repeats += 1
-            return
-        if kind.since:
-            reasons = [f"{kind.since:,} more times since the last alert", *reasons]
-        kind.told, kind.since = now, 0
-        a = _to_anomaly(entry, score, reasons, seq)
-        self._mark(a)
-        out.append(a)
-
-    def _mark(self, a: Anomaly) -> None:
-        self._hits += 1
-        if len(self.anomalies) < self.max_kept:
-            self.anomalies.append(a)
-        lvl = a.level.upper()
-        self._hit_levels[lvl] = self._hit_levels.get(lvl, 0) + 1
+    def _told(self, found: list[Anomaly]) -> list[Anomaly]:
+        for a in found:
+            a.index = self._hits
+            self._hits += 1
+            if len(self.anomalies) < self.max_kept:
+                self.anomalies.append(a)
+            lvl = a.level.upper()
+            self._hit_levels[lvl] = self._hit_levels.get(lvl, 0) + 1
+        return found
 
     @property
     def total(self) -> int:

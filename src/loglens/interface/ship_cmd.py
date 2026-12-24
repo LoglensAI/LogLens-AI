@@ -308,7 +308,8 @@ def ship_watch(
 ) -> None:
     """Run this right after a deployment: is the new version worse than the one before?
 
-    Compares errors, failed requests and how long requests take with the time before. New errors,
+    Compares errors, failed requests and how long requests take with the time before, and takes in
+    what the live detection sees in the logs that `loglens agent` follows. New errors,
     or clearly worse numbers, end the watch at once with exit code 1, and run --rollback if given.
     Reads the metrics of this computer, or of the server in LOGLENS_URL.
     """
@@ -327,6 +328,8 @@ def ship_watch(
     slow = f"histogram_quantile(0.95, sum by (le) (increase(http_request_duration_seconds_bucket{{job={job}}}[%s])))"
     was_failing = _one(ask(fails % (span, span), started))
     was_slow = _one(ask(slow % span, started))
+    told = f"sum by (why) (last_over_time(loglens_anomalies_total{{job={job}}}[%s]))"
+    was_told = {m.get("why", ""): v for m, v in ask(told % "10m", started)}
     ui.out.print(f"Watching {escape(app)} for {minutes:g} minutes. Before: {len(base_errors)} kinds of errors"
                  + (f", {was_failing:.2%} failed requests" if was_failing is not None else "")
                  + (f", 95% within {was_slow * 1000:.0f} ms" if was_slow is not None else ""))  # fmt: skip
@@ -344,6 +347,17 @@ def ship_watch(
             labels = new[0][0]
             problem = f"new error {labels.get('error', '?')} at {labels.get('where', '?')}" + (
                 f" and {len(new) - 1} more" if len(new) > 1 else ""
+            )
+            break
+        # What the live detection saw in the logs, when `loglens agent` or `serve` follows them.
+        signs = {
+            m.get("why", ""): v - was_told.get(m.get("why", ""), 0)
+            for m, v in ask(told % since, now)
+        }
+        worse = [_SIGNS[w] for w, n in signs.items() if n > 0 and w in _SIGNS]
+        if worse:
+            problem = (
+                f"the logs show {' and '.join(worse)} (loglens logs --app {app} --since {since})"
             )
             break
         total = _one(ask(f"sum(increase(http_requests_total{{job={job}}}[{since}]))", now)) or 0
@@ -377,6 +391,14 @@ def ship_watch(
             else f"The rollback failed with exit code {code}."
         )
     raise typer.Exit(1)
+
+
+_SIGNS = {
+    "new": "a new kind of error", "more": "far more errors than usual",
+    "slower": "steps that take longer", "stopped": "that something stopped",
+    "back": "an error that had gone", "session": "requests that went another way",
+    "model": "a problem that the trained model knows",
+}  # fmt: skip
 
 
 def _key(labels: dict[str, str]) -> tuple:

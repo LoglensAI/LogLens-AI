@@ -30,6 +30,7 @@ from loglens.detection.benchmark import Metrics, build_feature_matrix, score_prf
 from loglens.detection.boost import Trees, fit_boost
 from loglens.detection.run import RunConfig, run
 from loglens.detection.sequence import extract_session_key
+from loglens.detection.shown import is_shown
 from loglens.detection.templates import template_key
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import threshold_for
@@ -112,6 +113,7 @@ class LogModel:
         self.words = np.zeros(SLOTS + 1)
         self.trees: Trees | None = None
         self.steps: list[str] = []
+        self._known: set[int] | None = None
 
     # -- learning -------------------------------------------------------------- #
 
@@ -200,11 +202,17 @@ class LogModel:
         if not data.groups:
             words = _apply_words(self.words, [data.templates[i] for i in rows])
             return np.column_stack([words, data.plain[rows]]).astype(np.float32)
+        groups = [data.groups[g] for g in rows.tolist()]
+        return self._session_features(
+            [[data.templates[i] for i in lines] for lines in groups],
+            [float(data.plain[lines, 0].max()) for lines in groups],
+        )
+
+    def _session_features(self, sessions: Sequence[Sequence[str]], most: Sequence[float]) -> np.ndarray:  # fmt: skip
+        """``most``: the highest score that a line of the session has without a model."""
         place = {t: i for i, t in enumerate(self.steps)}
-        X = np.zeros((len(rows), len(self.steps) + 5), dtype=np.float32)
-        for at, g in enumerate(rows.tolist()):
-            lines = data.groups[g]
-            texts = [data.templates[i] for i in lines]
+        X = np.zeros((len(sessions), len(self.steps) + 5), dtype=np.float32)
+        for at, texts in enumerate(sessions):
             unknown = 0
             for t in texts:
                 j = place.get(t)
@@ -213,7 +221,7 @@ class LogModel:
                 else:
                     X[at, j] += 1
             words = _apply_words(self.words, texts)
-            X[at, -5:] = (unknown, len(lines), words.max(), words.mean(), data.plain[lines, 0].max())  # fmt: skip
+            X[at, -5:] = (unknown, len(texts), words.max(), words.mean(), most[at])
         return X
 
     def _score(self, data: _Data, rows: np.ndarray) -> np.ndarray:
@@ -246,6 +254,23 @@ class LogModel:
             flagged = flagged | found
             sure = np.where(found, data.plain[:, 0], sure)
         return flagged, sure, found
+
+    def judge_sessions(self, sessions: Sequence[Sequence[str]], most: Sequence[float]) -> np.ndarray:  # fmt: skip
+        """How sure it is that these sessions, given by the kinds of their lines, are bad."""
+        assert self.trees is not None
+        return self.trees.sure(self._session_features(sessions, most))
+
+    def knows(self, template: str) -> bool:
+        if self._known is None:
+            self._known = set(self.info.known)
+        return zlib.crc32(template.encode()) in self._known
+
+    def verdict(self, entry: LogEntry, score: float) -> bool | None:
+        """Is this one line a problem? None: it never saw such a line."""
+        if not self.knows(template_key(entry.message or entry.raw or "")):
+            return None
+        flagged, _sure, _new = self.predict([entry], np.array([score]))
+        return bool(flagged[0])
 
     def strange(self, entries: Sequence[LogEntry]) -> float:
         """Share of lines of kinds that the model never saw. A high one means: train again."""
@@ -298,6 +323,8 @@ class _Data:
             scores, self.flagged = np.asarray(found.scores), np.asarray(found.flagged, dtype=bool)
         else:
             self.flagged = np.asarray(scores) >= threshold_for("normal")
+        # Only what `analyze` shows counts as found without training.
+        self.flagged = self.flagged & np.array([is_shown(e) for e in entries], dtype=bool)
         self.plain = build_feature_matrix(entries, np.asarray(scores, dtype=np.float64))
         self.line_labels = labels if labels is not None else np.zeros(len(entries), int)
         self.groups: list[list[int]] | None = None

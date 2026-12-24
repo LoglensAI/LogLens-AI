@@ -21,6 +21,8 @@ from rich.markup import escape
 from loglens.interface import ui
 
 DEFAULT_PORT = 9464
+# Early signs come in harmless lines too: these reasons are told whatever the level is.
+TOLD = ("new", "back", "more", "slower", "stopped", "session", "model")
 
 
 def serve(
@@ -68,6 +70,16 @@ def serve(
     cert: str = typer.Option("", "--cert", help="Certificate file, for https."),
     key: str = typer.Option("", "--key", help="Key file of the certificate."),
     db: str = typer.Option("", "--db", help="Metrics file (default: ~/.loglens/metrics.db)."),
+    model: list[str] = typer.Option(
+        [],
+        "--model",
+        help="Use this trained model (`loglens train`): NAME for all programs, or APP=NAME for one. "
+        "Repeat for more. A model with the name of a program is used without this.",
+    ),
+    no_model: bool = typer.Option(False, "--no-model", help="Use no trained models."),
+    forget: bool = typer.Option(
+        False, "--forget", help="Do not remember what is usual over a restart."
+    ),
     alert: bool = typer.Option(
         False, "--alert", help="Tell the channels of the LOGLENS_* settings what is unusual."
     ),
@@ -120,7 +132,19 @@ def serve(
     on_error, on_anomaly = _alerting(alert, alert_to) if alert or alert_to else (None, None)
     store = MetricsStore(db or None)
     logs = None if no_logs else LogStore()
-    collector = Collector(store, on_error, logs, on_anomaly)
+    if model and no_model:
+        ui.stop("--model and --no-model together make no sense.", 2)
+    if model:
+        from loglens.application.models import Follower
+
+        try:
+            Follower(model).check()
+        except FileNotFoundError as exc:
+            ui.stop(f"There is no model or file {str(exc)!r}. See: loglens models list", 2)
+    collector = Collector(
+        store, on_error, logs, on_anomaly, model, by_name=not no_model, remember=not forget,
+        on_note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False),
+    )  # fmt: skip
     try:
         server = make_server(
             collector, host, port, os.environ.get("LOGLENS_TOKEN", ""), tuple(allow_origin), cert,
@@ -234,6 +258,7 @@ def _portions(lines: list[bytes], many: int = 5_000, large: int = 4_000_000) -> 
 
 
 def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any]:
+    from loglens.detection.judge import sort_of
     from loglens.domain.models import Anomaly
     from loglens.domain.severity import get_severity
     from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env, channel
@@ -261,7 +286,7 @@ def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any]:
         ).start()
 
     def unusual(app: str, a: Anomaly) -> None:
-        if get_severity(a.level) <= 4:
+        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD:
             threading.Thread(target=dispatcher.dispatch, args=(a, None, app), daemon=True).start()
 
     return tell, unusual

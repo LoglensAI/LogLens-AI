@@ -24,7 +24,7 @@ import re
 import threading
 import time
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -35,11 +35,12 @@ from loglens import _net
 from loglens._version import __version__
 from loglens.application import log_api
 from loglens.application.events import EventStore, apps
-from loglens.application.helper import Helper, look
+from loglens.application.helper import Helper, Looker
 from loglens.application.live import LiveDetector
-from loglens.application.stream import StreamWatch
+from loglens.application.models import Follower
 from loglens.application.telemetry import Metrics, Sample, read_text
 from loglens.detection import otlp
+from loglens.detection.judge import sort_of
 from loglens.detection.promql import Engine, PromQLError, _Parser
 from loglens.detection.snappy import unpack
 from loglens.detection.templates import template_key
@@ -65,6 +66,7 @@ SENDING = (
 )  # fmt: skip
 _BULK = re.compile(r"(?:/([\w.*-]{1,100}))?/_bulk")
 _JSON = re.compile(r"/api/[\w.-]{1,100}/([\w.-]{1,100})/_(json|multi|bulk)")  # OpenObserve's form
+IDLE_EVERY = 5.0  # seconds
 WAITING = 100  # batches of lines that may wait for the detector
 
 
@@ -153,16 +155,24 @@ class Collector:
     def __init__(
         self, store: MetricsStore, on_error: Callable[[str, dict], None] | None = None,
         logs: LogStore | None = None, on_anomaly: Callable[[str, Anomaly], None] | None = None,
+        models: Sequence[str] = (), by_name: bool = False, remember: bool = False,
+        on_note: Callable[[str], None] | None = None,
     ):  # fmt: skip
+        """``models``: trained models, as in :class:`Follower`; ``by_name``: a program uses the
+        one that has its name. ``remember``: know what was usual after a restart."""
         self.store, self.logs = store, logs
         self.on_error, self.on_anomaly = on_error, on_anomaly
+        self.on_note = on_note or (lambda text: logger.warning("%s", text))
+        self._how = {"models": list(models), "by_name": by_name, "remember": remember}
+        self._looker = Looker(list(models), by_name, remember)
+        self._models = Follower(models, by_name=by_name) if models or by_name else None
+        self._looked = time.monotonic()
         self._waiting: queue.Queue[tuple[str, bytes] | None] = queue.Queue(maxsize=WAITING)
         self.skipped = 0  # lines that were stored but not looked at, because too many came
         self.metrics = Metrics(job="loglens")
         self.per_app: dict[str, Metrics] = {}
         self._otlp = otlp.MetricsReader()
         self._detectors: dict[str, LiveDetector] = {}
-        self._streams: dict[str, StreamWatch] = {}
         self._lock = threading.Lock()
 
     def app(self, name: str) -> tuple[str, Metrics]:
@@ -189,15 +199,20 @@ class Collector:
         metrics.count("log_lines", level=level)
         stamp = datetime.fromtimestamp(when).astimezone().isoformat()
         with self._lock:
-            detector = self._detectors.setdefault(name, LiveDetector())
-            found = detector.feed_entry(
+            found = self._detector(name, name).feed_entry(
                 LogEntry(timestamp=stamp, level=level, service=name, message=message[:20_000])
             )
         self._tell(name, metrics, found)
 
+    def _detector(self, key: str, app: str) -> LiveDetector:
+        detector = self._detectors.get(key)
+        if detector is None:
+            detector = self._detectors[key] = LiveDetector(model=self._models, app=app)
+        return detector
+
     def _tell(self, name: str, metrics: Metrics, found: list[Anomaly]) -> None:
         for a in found:
-            metrics.count("loglens_anomalies", level=a.level.upper())
+            metrics.count("loglens_anomalies", level=a.level.upper(), why=sort_of(a.reasons))
             if self.on_anomaly is not None:
                 self.on_anomaly(name, a)
 
@@ -222,7 +237,7 @@ class Collector:
         """Runs in a thread of its own: finds what is unusual, and packs full journals.
 
         The computing happens in a second process, so that taking lines in stays quick."""
-        pool = Helper() if process else None
+        pool = Helper(**self._how) if process else None
         try:
             while not stop.is_set() or not self._waiting.empty():
                 try:
@@ -234,6 +249,8 @@ class Collector:
                         self.look(*job, pool)
                     else:
                         self._quiet()
+                    if time.monotonic() - self._looked >= IDLE_EVERY:
+                        self._idle(pool)
                     if self.logs is not None:
                         self.logs.seal(pool.seal if pool else None)
                 except Exception:  # noqa: BLE001 — the next batch may be fine
@@ -241,13 +258,37 @@ class Collector:
         finally:
             if pool:
                 pool.close()
+            else:
+                self._looker.save()
 
     def look(self, name: str, blob: bytes, pool: Helper | None = None) -> None:
         metrics = self.app(name)[1]
-        levels, found = pool.look(name, blob) if pool else look(name, blob, self._streams)
+        levels, found = (pool or self._looker).look(name, blob)
         for level, n in levels.items():
             metrics.count("log_lines", n, level=LEVELS[level].upper() or "NONE")
         self._tell(name, metrics, found)
+        self._note(pool)
+
+    def _note(self, pool: Helper | None) -> None:
+        for text in (pool or self._looker).take_notes():
+            self.on_note(text)
+        if self._models is not None:
+            notes, self._models.notes = self._models.notes, []
+            for text in notes:
+                self.on_note(text)
+
+    def _idle(self, pool: Helper | None) -> None:
+        """Silence, delays and other models show also when no line comes."""
+        self._looked = time.monotonic()
+        if pool is not None:
+            found, strange = pool.idle()
+        else:
+            found, strange = self._looker.idle(), self._looker.strange()
+        for name, some in found.items():
+            self._tell(name, self.app(name)[1], some)
+        for name, share in strange.items():
+            self.app(name)[1].gauge("loglens_model_unknown_share", round(share, 4))
+        self._note(pool)
 
     def _quiet(self) -> None:
         with self._lock:
@@ -259,7 +300,7 @@ class Collector:
     def line(self, app: str, line: str) -> None:
         """A raw line of a log file."""
         with self._lock:
-            detector = self._detectors.setdefault(f"file {app}", LiveDetector())
+            detector = self._detector(f"file {app}", app)
             before = dict(detector._levels)
             found = detector.feed(line)
             after = dict(detector._levels)

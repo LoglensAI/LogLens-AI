@@ -34,9 +34,25 @@ moment can be there twice.
 
 ## Alerts
 
-It learns in a short time what is normal for each program and tells you about errors of a new kind, errors that come much more often than
-before, and errors that are back after a pause. The same problem comes once, then again after 5 minutes at the earliest, with the number of
-lines since then; at most 30 messages an hour.
+It learns what is normal for each program and tells you when that changes: errors of a new kind, errors that come far more often or are back,
+steps that take longer, a line or a whole program that has stopped, and requests that take another way than the rest. [What is told, and when](DOCUMENTATION.md#watch).
+The same problem comes once, then again after 5 minutes, half an hour, three hours and each day, with the number of lines since then; at most 30
+messages an hour.
+
+What is normal is kept over a restart (encrypted, in `~/.loglens/usual`), so an update of LogLens does not bring all known errors again.
+`--forget` starts from nothing each time.
+
+## Your trained models
+
+```bash
+loglens agent start --docker --alert --model shop               # one model for all programs
+loglens agent start --docker --alert --model web=shop --model db=postgres
+```
+
+A model that has the name of a program is used without the option, if it did better in its test than no model. `--no-model` uses none. A new training, an import or
+`loglens models rollback` is taken over within ten seconds, without a restart, and `agent.log` says so. If a file can't be read, the version before stays.
+When more than 20% of the newest lines are of kinds that the model never saw, `agent.log` says that it should be trained again, and the metric
+`loglens_model_unknown_share` shows it ([TRAINING.md](TRAINING.md)).
 
 | Channel | `--alert-to` | or as a setting |
 |---|---|---|

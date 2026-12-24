@@ -58,6 +58,7 @@ Then go on from there:
 ```bash
 loglens watch "docker logs -f api"             # problems as they happen
 loglens agent start --docker --alert           # all containers, in the background, with alerts
+loglens watch "docker logs -f api" --compare good --for 10m --fail     # is the new version worse?
 loglens analyze build.log --fail-on error      # stop a pipeline when the log shows an error
 loglens analyze app.log --html report.html     # a report to share
 ```
@@ -97,7 +98,7 @@ loglens logs timeout --since 2h
 ```
 
 The agent follows files, containers, pods and the system journal in the background. It keeps every line, compressed and encrypted, makes it
-searchable, and tells you about new and unusual errors through Slack, Microsoft Teams, Discord, Google Chat, Telegram, PagerDuty, Opsgenie, email or a
+searchable, and tells you early about new errors, steps that get slower and jobs that stopped, through Slack, Microsoft Teams, Discord, Google Chat, Telegram, PagerDuty, Opsgenie, email or a
 webhook. One problem is one message, not five hundred.
 
 It runs next to your containers as [one service in your compose file or a DaemonSet in Kubernetes](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AGENT.md), and your applications
@@ -124,6 +125,7 @@ LogLens takes in OpenTelemetry, Prometheus (scraping and remote write), Promtail
 ```bash
 loglens train app.log --problems problems.txt --name shop
 loglens analyze new.log --model shop
+loglens agent start --docker --alert --model web=shop      # live; new versions are taken over without a restart
 ```
 
 Every model is tested on lines it has not seen, kept as a version, encrypted, and can be rolled back. [Training guide](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/TRAINING.md)

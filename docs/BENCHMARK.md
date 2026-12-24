@@ -53,6 +53,44 @@ training, so nothing is missed, but some false alarms come back:
 | BGL, lines 1 to 50,000, tested on 35,000 | 0.993 | 1.000 | **0.996** | 0.902 |
 | BGL, all 100,000 lines, tested on 70,000 | 0.794 | 1.000 | **0.885** | 0.718 |
 
+## Live detection
+
+The same labelled logs, replayed line by line in their own time, as `loglens watch` sees them. *Right* is the share of alerts that are about a problem, *found* the
+share of problems that were told. "Before" is the last state without these rules.
+
+| | Alerts | before | Right | before | Found | before |
+|---|---:|---:|---:|---:|---:|---:|
+| BGL, lines 1 to 50,000 (1.7 days) | **25** | 148 | **52%** | 12% | **91%** | 82% |
+| BGL, lines 50,001 to 100,000 | **10** | 192 | **60%** | 6% | **100%** | 100% |
+| HDFS, 7,940 blocks | **25** | 11 | **87%** | 100% | **47%** | 2% |
+
+A made-up web program with day and night, rare errors, a worker and jobs, about 217,000 lines in three days:
+
+| | Now | Before |
+|---|---:|---:|
+| Alerts in three healthy days | **6** | 497 |
+| A new error in one request of five | at once | at once |
+| Failures that are only said in INFO lines | after 0.3 minutes | not told |
+| The API and its database take three times as long | after 3 minutes | not told |
+| A known error, 25 times as often | after 6 minutes | after 1.5 minutes, among 60 other alerts |
+| Three retries for each request | after 0.1 minutes | after 1.7 minutes, among 53 |
+| A worker stops | after 6 minutes | not told |
+| Everything stops | after 6 minutes | not told |
+
+`serve` and `agent` give nearly the same (within two alerts, and one minute). They look at 150,000 to 230,000 lines a second of a stream, `watch` at 17,000.
+
+```bash
+python scripts/live_accuracy.py              # and with --serve; fails if a result gets worse
+```
+
+What to know about it:
+
+* Most of the alerts in BGL that count as wrong are failures too, such as "Login ... failed: No such file or directory" and "Error loading ...". The labels follow the
+  operators' list, and errors of the users are not on it.
+* The rules were made with the first half of BGL and HDFS. The second half of BGL was looked at once in between, and one rule (lines of state after a crash) was changed
+  after that. The made-up program was written by us, so it shows what kinds of faults are seen, not how your program will do.
+* In 138 of the 313 bad HDFS blocks nothing is different, so 56% is the most that can be found without training.
+
 ## Speed and size
 
 | | 0.13.1 | Now |

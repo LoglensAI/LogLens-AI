@@ -39,9 +39,16 @@ A model of `loglens train` (`log_model.py`, `boost.py`: word weights, then decis
 
 ## Live detection
 
-`application/stream.py` judges lines as they come, by form, so it does not get slower with time. `live.py` looks at the last few
-hundred lines more closely. `collector.py` is the server, `followers.py` follows files, containers, pods and the journal and remembers how far it
-got. The SDK (`interface/handler.py`) puts a line into a queue and returns; a thread does the rest.
+`detection/judge.py` decides what of a running stream is told. `application/live.py` feeds it line by line (`watch`, the SDK), `application/stream.py` in
+batches by form (`serve`, `agent`), so that it does not get slower with time. Every line belongs to a *kind*, its form without names. For each kind the judge knows
+how often it comes in a minute, over ten minutes and over hours, when it came last, and how long it takes (`spans.py`). Sessions are kept until they are old
+(`live_sessions.py`) and compared by the same rules as in `sequence.py`. A closer look at the newest lines with the detector above finds odd numbers and asks the trained model.
+
+What a judge knows can be saved and loaded (`normal.py`, stored by `application/usual.py`): that is `--save-as`, `--compare`, and what the agent still knows after a
+restart. `models.Follower` looks every ten seconds which version of a model is in use.
+
+`collector.py` is the server, `helper.py` its second process for this work, `followers.py` follows files, containers, pods and the journal and remembers how
+far it got. The SDK (`interface/handler.py`) puts a line into a queue and returns; a thread does the rest.
 
 ## Log storage
 

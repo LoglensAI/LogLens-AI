@@ -376,6 +376,8 @@ class SynonymLearner:
             top = sorted(self.word_freq, key=lambda t: (-self.word_freq[t], t))[:vocab_cap]
             rare_candidates = top
             common_candidates = top
+        place = {t: i for i, t in enumerate(common_candidates)}
+        beside: dict[str, list[tuple[str, int]]] = {}  # word -> its neighbours that count
         for rare in rare_candidates:
             if rare in known or rare in STOPWORDS:
                 continue
@@ -384,7 +386,17 @@ class SynonymLearner:
             rare_chars = set(rare)
             best: str | None = None
             best_sim = 0.0
-            for common in common_candidates:
+            total = sum(rare_ctx.values()) or 1
+            # How often both stand next to the same words. "a next to b" is counted for both, so
+            # going through the neighbours finds all words with one in common.
+            both: dict[str, int] = defaultdict(int)
+            for w, c in rare_ctx.items():
+                if w not in beside:
+                    beside[w] = [x for x in self.cooccurrence[w].items() if x[0] in place]
+                for other, n in beside[w]:
+                    both[other] += c if c < n else n
+            enough = [c for c, n in both.items() if n >= min_cooc]
+            for common in sorted(enough, key=place.__getitem__):
                 if (
                     common == rare
                     or common in STOPWORDS
@@ -395,12 +407,7 @@ class SynonymLearner:
                 overlap = len(rare_chars & set(common)) / len(rare_chars)
                 if overlap < 0.6:
                     continue
-                common_ctx = self.cooccurrence[common]
-                shared = sum(min(c, common_ctx.get(w, 0)) for w, c in rare_ctx.items())
-                if shared < min_cooc:
-                    continue
-                total = sum(rare_ctx.values()) or 1
-                sim = shared / total
+                sim = both[common] / total
                 if sim >= self.similarity_threshold and sim > best_sim:
                     best, best_sim = common, sim
             if best:

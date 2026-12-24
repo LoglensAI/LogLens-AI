@@ -33,7 +33,8 @@ means wait.
 **`loglens ship watch --app NAME`**, right after a deployment, compares new errors, failed requests and response times with the hour
 before (`--before`). If it gets clearly worse within 10 minutes (`--minutes`), it runs `--rollback "<command>"` and exits 1. It reads the
 metrics of this computer or of the server in `LOGLENS_URL`, so the program has to report there ([SDK.md](SDK.md)). With little traffic
-it can only see new errors.
+it can only see new errors. If `loglens agent` or `serve` follows the logs of the program under the same name, what the live detection
+tells counts too: a new kind of error, far more errors, slower steps, something that stopped. Then the program itself needs no change.
 
 ---
 
@@ -141,21 +142,67 @@ loglens watch "Get-Content app.log -Wait"       # Windows: the command runs in P
 ```
 
 ```
-14:30:00  ERROR api-gateway  connection reset by peer during checkout
-          comes in bursts
+14:30:00  ERROR api  payment gateway timed out after 7381 ms
+          new: this error did not come before
+14:52:10  INFO  api  GET /api/items 200 163 ms
+          slower: 140 ms, usually 51 ms
 ```
 
-Fatal lines are shown at once, others after a moment. Ctrl-C (or `kill`) ends it, stops the command, and prints a summary.
+What it tells, each problem once:
+
+| | Told |
+|---|---|
+| An error of a new kind, or a failure that is only said in a harmless line | at once |
+| A known error that comes far more often, measured against the traffic | after 20 lines in a minute, or 10 in ten minutes |
+| An error that is back after a long silence | at once |
+| A step that takes longer than usual, from times in the lines such as `120 ms` | after 40 lines |
+| A line that always came and stopped, or no lines at all | after five minutes |
+| A request, job or block (lines with an id) that took other steps than the rest | when it is clear, after 200 of them |
+| What your trained model calls a problem (`--model`) | at once or after a few seconds |
+
+If it goes on, it is told again after 5 minutes, half an hour, three hours, and then once a day, with the number of lines since. Lines that a crash prints
+about its state belong to the crash. How right it is: [BENCHMARK.md](BENCHMARK.md#live-detection).
+
+Ctrl-C (or `kill`) ends it, stops the command, and prints a summary.
 
 | Option | |
 |---|---|
 | `--alert-to ADDRESS` | Also tell a channel ([list](AGENT.md#alerts)) |
+| `--model shop` | Use [your trained model](TRAINING.md#use-it-live). A new version or a rollback is taken over while it runs |
+| `--save-as good`, `--compare good` | Is it worse than before? See below |
+| `--for 10m`, `--fail` | Stop after this time; exit with 1 if something got worse |
 | `--sensitivity high` | `low`, `normal` or `high`; or a limit of your own with `--threshold 0.85` |
 | `--window 500` | Lines that are looked at together |
 | `--quiet` | Only the problems |
 | `--html-report day.html` | One page about the whole time, written at the end |
 | `--rca`, `--rca-out f.md` | At the end a language model explains what happened |
 | `--mode deep` | With the neural model |
+
+### Is the new version worse?
+
+Keep what is usual while all is well. After the change, compare with it:
+
+```bash
+loglens watch "docker logs -f api" --for 1h --save-as good
+# deploy, then:
+loglens watch "docker logs -f api" --for 10m --compare good --fail
+```
+
+```
+Worse than good (3,049 lines now, 8,845 then)
+new      33 times, before never                    TypeError: total is undefined in order 9145
+slower   85 ms, before 36 ms                       GET /api/items 200 73 ms
+missing  never, before 276 times in as many lines  receipt sent to customer <num>
+```
+
+It finds new errors, known errors that come more often, slower steps, and lines that are missing: the last ones are the bugs that write no error.
+Errors that are gone are shown too, and are no reason to fail. The first problem is shown the moment it comes, not after the ten minutes.
+
+It works with any command, so also with a test run in a pipeline: `loglens watch "npm test" --compare good --fail`. Compare what is alike: ten minutes of
+night with an hour of day has other lines missing. `--compare good --save-as good` adds what was seen to it, unless it is worse. What is kept are the forms of
+the lines without numbers and names, how often they came and how long they took; no line itself. It is in `~/.loglens/usual`, encrypted.
+
+For services that run all the time, [the agent](AGENT.md) does this by itself, and [`ship watch`](#ship) can take the new version back.
 
 A line of over 1 MB is cut there and marked. Notices of `tail -F` about rotated files are shown as notes, not as problems.
 

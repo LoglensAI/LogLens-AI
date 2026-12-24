@@ -23,7 +23,8 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from itertools import pairwise
 
 import numpy as np
@@ -77,7 +78,7 @@ def _bucket(count: int) -> int:
 Shape = frozenset  # of (step, how often)
 
 
-def _shapes(steps: dict[str, list[tuple[int, str]]], with_counts: bool) -> dict[str, Shape]:
+def _shapes(steps: Mapping[str, Sequence[tuple[int, str]]], with_counts: bool) -> dict[str, Shape]:
     out = {}
     for key, events in steps.items():
         counts = Counter(t for _i, t in events)
@@ -174,18 +175,151 @@ def _judge(
     return "", False, 0.0
 
 
+@dataclass(frozen=True)
+class Limits:
+    """What counts as rare, usual or odd among the sessions of one program."""
+
+    rare_share: float = 0.01
+    usual_share: float = 0.85
+    odd_share: float = 0.08
+    failing_share: float = 0.10
+    min_regular: float = 0.6
+    min_pair: int = 15
+    # How long to wait for the next step: this percentile of the usual waits, times that.
+    patience: float = 90.0
+    stretch: float = 1.0
+    # Sessions needed before a rare step without a failure in it, or an unusual order, says much.
+    min_rare: int = 1
+    min_order: int = 15
+
+
+@dataclass(frozen=True)
+class OddSession:
+    key: str
+    why: str
+    score: float
+
+
+def odd_sessions(
+    sessions: Mapping[str, Sequence[tuple[int, str]]],
+    begin: int,
+    end: int,
+    limits: Limits | None = None,
+) -> tuple[list[OddSession], str]:
+    """The sessions that did not go like the others, and a note ("" if they can be compared).
+
+    ``sessions`` has (number of the line, step) for each session, in order. Lines from ``begin``
+    to ``end`` were seen: what is close to these may have begun before or may still go on.
+    """
+    at = limits or Limits()
+    ns = len(sessions)
+    # "Rare" is 1% of the sessions; of a few dozen sessions, up to three are still rare.
+    limit = max(1, min(3, ns // 20), int(ns * at.rare_share))
+    shapes = _shapes(sessions, True)
+    sizes, regular = _usual_shapes(shapes, limit)
+    if regular < at.min_regular:  # how often a step repeats may just vary with the work
+        shapes = _shapes(sessions, False)
+        sizes, regular = _usual_shapes(shapes, limit)
+    if regular < at.min_regular:
+        return [], "too different from each other to compare"
+
+    seen_in: Counter = Counter(t for shape in shapes.values() for t, _c in shape)
+    # How many lines pass after (before) a step until the next (previous) one: a session
+    # that ends closer than that to the end of the log may still be going on.
+    after: dict[str, list[int]] = defaultdict(list)
+    before: dict[str, list[int]] = defaultdict(list)
+    for key, ev in sessions.items():
+        if sizes[shapes[key]] > limit:
+            for (i, a), (j, b) in pairwise(ev):
+                after[a].append(j - i)
+                before[b].append(j - i)
+    wait_after = {t: int(at.stretch * np.percentile(g, at.patience)) for t, g in after.items()}
+    wait_before = {t: int(at.stretch * np.percentile(g, at.patience)) for t, g in before.items()}
+
+    orders: dict[str, tuple[str, ...]] = {
+        key: tuple(dict.fromkeys(t for _i, t in ev))[:_MAX_STEPS] for key, ev in sessions.items()
+    }
+    fixed = _fixed_steps(shapes, seen_in, ns, at.usual_share)
+    odd: dict[str, Counter] = {t: Counter() for t in fixed}
+    repeats: dict[str, Counter] = defaultdict(Counter)
+    for shape, times in sizes.items():
+        counts = dict(shape)
+        for t in fixed:
+            odd[t][counts.get(t, 0)] += times
+        for t, c in shape:
+            repeats[t][c] += times
+    # Two steps on the scale of _bucket are four times as often.
+    most = {}
+    for t, by_count in repeats.items():
+        seen, total = 0, sum(by_count.values())
+        for c in sorted(by_count):
+            seen += by_count[c]
+            if seen >= 0.98 * total:
+                most[t] = max(c, 3) + 2
+                break
+    partners = _belong_together(sizes, seen_in, max(at.min_pair, limit + 1), at.rare_share)
+    failing = {t for t, c in seen_in.items() if c <= at.failing_share * ns and has_failure(t)}
+    pairs = _precedence(Counter(orders.values()))
+    never = {}  # (first, second) -> share of sessions that do it the other way round
+    for (a, b), (ab, ba) in pairs.items():
+        total = ab + ba
+        if total < at.min_order:
+            continue
+        few, wrong = (ba, (b, a)) if ba < ab else (ab, (a, b))
+        if 0 < few <= max(1, min(3, total // 20), int(total * at.rare_share)):
+            never[wrong] = 1.0 - few / total
+
+    found: list[OddSession] = []
+    judged: dict[Shape, tuple[str, bool, float]] = {}
+    for key, events in sessions.items():
+        shape = shapes[key]
+        if shape not in judged:
+            judged[shape] = _judge(
+                dict(shape), seen_in, ns, limit, fixed, odd, at.odd_share * ns, partners, most
+            )
+        why, incomplete, score = judged[shape]
+        if (
+            why.startswith("only ")
+            and ns < at.min_rare
+            and not any(has_failure(t) for t, _c in shape)
+        ):
+            why = ""
+        if incomplete:
+            first, last = events[0][0], events[-1][0]
+            if last + wait_after.get(events[-1][1], 0) >= end or begin < first <= (
+                begin + wait_before.get(events[0][1], 0)
+            ):
+                why = ""  # it may have begun before this log, or go on after it
+        if not why and failing:
+            odd_step = next((t for _i, t in events if t in failing), None)
+            if odd_step is not None:
+                share = seen_in[odd_step] / ns
+                why = f"only {share:.1%} of sessions have the step '{_short(odd_step)}'"
+                score = 0.9
+        if not why and never:
+            order = orders[key]
+            for i, a in enumerate(order):
+                hit = next((b for b in order[i + 1 :] if (a, b) in never), None)
+                if hit is not None:
+                    share = never[(a, hit)]
+                    why = (
+                        f"'{_short(a)}' came before '{_short(hit)}'; "
+                        f"in {share:.0%} of sessions it is the other way round"
+                    )
+                    score = share
+                    break
+        if why:
+            found.append(OddSession(key, why, score))
+    return found, ""
+
+
 def sequence_anomaly_scores(
     entries: Sequence[LogEntry],
     *,
     min_sessions: int = 5,
     min_coverage: float = 0.5,
-    rare_share: float = 0.01,
-    usual_share: float = 0.85,
-    odd_share: float = 0.08,
-    failing_share: float = 0.10,
-    min_regular: float = 0.6,
-    min_pair: int = 15,
     flag_at: float = 0.70,
+    limits: Limits | None = None,
     template_keys: Sequence[str] | None = None,
 ) -> tuple[np.ndarray, list[list[str]], str]:
     n = len(entries)
@@ -216,101 +350,13 @@ def sequence_anomaly_scores(
             ),
         )
 
-    # "Rare" is 1% of the sessions; of a few dozen sessions, up to three are still rare.
-    limit = max(1, min(3, ns // 20), int(ns * rare_share))
-    shapes = _shapes(sessions, True)
-    sizes, regular = _usual_shapes(shapes, limit)
-    if regular < min_regular:  # how often a step repeats may just vary with the work
-        shapes = _shapes(sessions, False)
-        sizes, regular = _usual_shapes(shapes, limit)
+    odd, note = odd_sessions(sessions, 0, n - 1, limits)
     head = f"sequence: {ns} sessions ({coverage:.0%} of lines keyed)"
-    if regular < min_regular:
-        return scores, reasons, f"{head}, too different from each other to compare"
-
-    seen_in: Counter = Counter(t for shape in shapes.values() for t, _c in shape)
-    # How many lines pass after (before) a step until the next (previous) one: a session
-    # that ends closer than that to the end of the log may still be going on.
-    after: dict[str, list[int]] = defaultdict(list)
-    before: dict[str, list[int]] = defaultdict(list)
-    for key, ev in sessions.items():
-        if sizes[shapes[key]] > limit:
-            for (i, a), (j, b) in pairwise(ev):
-                after[a].append(j - i)
-                before[b].append(j - i)
-    wait_after = {t: int(np.percentile(g, 90)) for t, g in after.items()}
-    wait_before = {t: int(np.percentile(g, 90)) for t, g in before.items()}
-
-    orders: dict[str, tuple[str, ...]] = {
-        key: tuple(dict.fromkeys(t for _i, t in ev))[:_MAX_STEPS] for key, ev in sessions.items()
-    }
-    fixed = _fixed_steps(shapes, seen_in, ns, usual_share)
-    odd: dict[str, Counter] = {t: Counter() for t in fixed}
-    repeats: dict[str, Counter] = defaultdict(Counter)
-    for shape, times in sizes.items():
-        counts = dict(shape)
-        for t in fixed:
-            odd[t][counts.get(t, 0)] += times
-        for t, c in shape:
-            repeats[t][c] += times
-    # Two steps on the scale of _bucket are four times as often.
-    most = {}
-    for t, by_count in repeats.items():
-        seen, total = 0, sum(by_count.values())
-        for c in sorted(by_count):
-            seen += by_count[c]
-            if seen >= 0.98 * total:
-                most[t] = max(c, 3) + 2
-                break
-    partners = _belong_together(sizes, seen_in, max(min_pair, limit + 1), rare_share)
-    failing = {t for t, c in seen_in.items() if c <= failing_share * ns and has_failure(t)}
-    pairs = _precedence(Counter(orders.values()))
-    never = {}  # (first, second) -> share of sessions that do it the other way round
-    for (a, b), (ab, ba) in pairs.items():
-        total = ab + ba
-        if total < min_pair:
-            continue
-        few, wrong = (ba, (b, a)) if ba < ab else (ab, (a, b))
-        if 0 < few <= max(1, min(3, total // 20), int(total * rare_share)):
-            never[wrong] = 1.0 - few / total
-
-    flagged = 0
-    judged: dict[Shape, tuple[str, bool, float]] = {}
-    for key, events in sessions.items():
-        shape = shapes[key]
-        if shape not in judged:
-            judged[shape] = _judge(
-                dict(shape), seen_in, ns, limit, fixed, odd, odd_share * ns, partners, most
-            )
-        why, incomplete, score = judged[shape]
-        if incomplete:
-            first, last = events[0][0], events[-1][0]
-            if last + wait_after.get(events[-1][1], 0) >= n - 1 or 0 < first <= wait_before.get(
-                events[0][1], 0
-            ):
-                why = ""  # it may have begun before this log, or go on after it
-        if not why and failing:
-            odd_step = next((t for _i, t in events if t in failing), None)
-            if odd_step is not None:
-                share = seen_in[odd_step] / ns
-                why = f"only {share:.1%} of sessions have the step '{_short(odd_step)}'"
-                score = 0.9
-        if not why and never:
-            order = orders[key]
-            for i, a in enumerate(order):
-                hit = next((b for b in order[i + 1 :] if (a, b) in never), None)
-                if hit is not None:
-                    share = never[(a, hit)]
-                    why = (
-                        f"'{_short(a)}' came before '{_short(hit)}'; "
-                        f"in {share:.0%} of sessions it is the other way round"
-                    )
-                    score = share
-                    break
-        if not why:
-            continue
-        flagged += 1
+    if note:
+        return scores, reasons, f"{head}, {note}"
+    for one in odd:
+        events = sessions[one.key]
         for i, _t in events:
-            scores[i] = max(scores[i], score, flag_at)
-        reasons[events[0][0]].append(f"anomalous session {key}: {why}")
-
-    return scores, reasons, f"{head}, {flagged} with an anomalous order"
+            scores[i] = max(scores[i], one.score, flag_at)
+        reasons[events[0][0]].append(f"anomalous session {one.key}: {one.why}")
+    return scores, reasons, f"{head}, {len(odd)} with an anomalous order"

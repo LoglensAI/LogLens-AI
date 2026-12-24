@@ -39,6 +39,8 @@ def stored() -> Iterator[Stored]:
         yield _describe(path, "training rows" if path.name.endswith(".buffer.npz") else "model")
     for path in sorted(models_folder().glob("*/v*.model")):
         yield _describe(path, "model")
+    for path in sorted((_vault.home() / "usual").glob("*/*.usual")):
+        yield _describe(path, "usual")
     for path in sorted((_vault.home() / "logs").glob("*/*-*.*")):
         if path.suffix in (".journal", ".block"):
             info = path.stat()

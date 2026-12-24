@@ -103,7 +103,7 @@ def test_ship_check(project):
     assert done.returncode == 1 and "db.py:2" in done.stdout
 
 
-def fill(store, start, end, errors=(), failing=0, slow=0.05):
+def fill(store, start, end, errors=(), failing=0, slow=0.05, signs=()):
     """A minute of traffic every second: 10 requests, some of them failing."""
     for i, t in enumerate(range(int(start), int(end) + 1)):
         rows = [("http_requests_total", {"job": "api", "status": "200"}, t, i * (10 - failing)),
@@ -124,6 +124,10 @@ def fill(store, start, end, errors=(), failing=0, slow=0.05):
             ("loglens_errors_total", {"job": "api", "error": e, "where": w}, t, 1)
             for e, w in errors
         ]
+        rows += [
+            ("loglens_anomalies_total", {"job": "api", "level": "ERROR", "why": w}, t, n)
+            for w, n in signs
+        ]
         store.append(rows)
 
 
@@ -134,12 +138,15 @@ def fill(store, start, end, errors=(), failing=0, slow=0.05):
         ({"errors": [("KeyError", "b.py:1")]}, "new error KeyError at b.py:1", 1),
         ({"failing": 3}, "of the requests fail", 1),
         ({"slow": 3.0}, "requests take", 1),
+        ({"signs": [("new", 2), ("on", 9)]}, "No worse than before", 0),  # as many as before
+        ({"signs": [("new", 3), ("on", 9)]}, "a new kind of error", 1),
+        ({"signs": [("new", 2), ("stopped", 1)]}, "something stopped", 1),
     ],
 )
 def test_ship_watch(tmp_path, monkeypatch, after, said, code):
     monkeypatch.setenv("LOGLENS_STATE_DIR", str(tmp_path / "state"))
     store, now = MetricsStore(), time.time()
-    fill(store, now - 600, now - 1, errors=[("KeyError", "a.py:5")])
+    fill(store, now - 600, now - 1, errors=[("KeyError", "a.py:5")], signs=[("new", 2), ("on", 5)])  # fmt: skip
     # Traffic of the new version is written ahead, so that the test need not wait for it.
     fill(store, now + 1, now + 60, **after)
     monkeypatch.setattr("loglens.interface.ship_cmd.time.sleep", lambda s: None)

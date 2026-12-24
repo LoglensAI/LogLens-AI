@@ -44,7 +44,8 @@ labels of your own, and calculations with their values.
 ## What it adds to Prometheus
 
 * **Logs and errors become metrics by themselves.** `loglens_errors_total{error,where}` counts each mistake with the line
-  that caused it, `loglens_anomalies_total` counts unusual log lines. In Prometheus you would write an exporter.
+  that caused it, `loglens_anomalies_total{level,why}` counts what the live
+  detection tells, with `why` as `new`, `back`, `more`, `slower`, `stopped`, `session`, `model` or `on` (it goes on). In Prometheus you would write an exporter.
 * **The cause of an error**, not only its number: `loglens errors`, or VS Code.
 * **"Is the new version worse?"** `loglens ship watch --app shop --rollback "<command>"` compares the time after a
   deployment with the time before and can take it back.

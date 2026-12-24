@@ -213,6 +213,99 @@ def newest() -> str:
     return max(named)[1] if named else ""
 
 
+_NONE = (None, None, None)
+
+
+class Follower:
+    """The trained models of programs that run for a long time, always in the version in use.
+
+    ``choice``: names or files, for all programs, or ``app=name`` for one. A program without a
+    choice uses the model that has its own name, if there is one. ``get`` looks every few seconds
+    whether another version is in use (after a training, a rollback or an import) and takes it
+    without a restart. What can't be read changes nothing: the version before stays.
+    """
+
+    def __init__(self, choice: Sequence[str] = (), *, by_name: bool = True, every: float = 10.0):
+        self.every, self.by_name = every, by_name
+        self.for_all, self.for_one = "", {}  # type: str, dict[str, str]
+        for one in choice:
+            app, found, name = one.partition("=")
+            if found and not os.path.isfile(one):
+                self.for_one[app] = name
+            else:
+                self.for_all = one
+        self.notes: list[str] = []  # what happened, for the user; the caller empties it
+        # name -> (state when we last looked, the model, state of that model)
+        self._models: dict[str, tuple[object, LogModel | None, object]] = {}
+        self._looked: dict[str, float] = {}
+        self._used: dict[str, tuple[str, object]] = {}  # app -> (name, state)
+
+    def check(self) -> None:
+        """Say now what can't be used, and not when the first line comes."""
+        for name in {self.for_all, *self.for_one.values()} - {""}:
+            find(name)
+
+    def name_for(self, app: str) -> str:
+        name = self.for_one.get(app) or self.for_all
+        if name:
+            return newest() if name == "auto" else name
+        own = self.by_name and _NAME.fullmatch(app) and Registry().current(app)
+        return app if own else ""
+
+    @staticmethod
+    def _state(name: str) -> object:
+        """Changes when another version is in use, or the file is another one."""
+        if os.path.isfile(name):
+            info = os.stat(name)
+            return info.st_mtime_ns, info.st_size
+        plain, _, version = name.partition("@")
+        return int(version) if version.isdigit() else Registry().current(plain)
+
+    def get(self, app: str) -> LogModel | None:
+        now = time.monotonic()
+        if app in self._used and now - self._looked.get(app, -1e9) < self.every:
+            return self._models.get(self._used[app][0], _NONE)[1]
+        self._looked[app] = now
+        try:
+            name = self.name_for(app)
+            state = self._state(name) if name else None
+        except (OSError, LogLensError):
+            name, state = self._used.get(app, ("", None))
+        if name:
+            self._take(name, state)
+        model = self._models.get(name, _NONE)[1]
+        chosen = self.for_one.get(app) or self.for_all
+        if model is not None and not chosen and (model.info.f1 or 0) < (model.info.before or 0):
+            if app not in self._used:
+                self.notes.append(f"{app}: its model did worse in the test than no model, so it is not used. --model {app}={name} uses it")  # fmt: skip
+            name, model = "", None
+        have = self._models[name][2] if model is not None else None
+        if self._used.get(app, ("", None)) != (name, have):
+            before = self._used.get(app)
+            if model is not None:
+                of = f"version {have}" if isinstance(have, int) else "the new file"
+                self.notes.append(f"{app}: the model {name} is used" if before is None and not isinstance(have, int)
+                                  else f"{app}: {of} of the model {name} is used")  # fmt: skip
+            elif before and before[0]:
+                self.notes.append(f"{app}: no model is used any more")
+        self._used[app] = (name, have)
+        return model
+
+    def _take(self, name: str, state: object) -> None:
+        known = self._models.get(name)
+        if known is not None and known[0] == state:
+            return
+        try:
+            self._models[name] = (state, find(name), state)
+        except (OSError, LogLensError, _vault.VaultError) as exc:
+            if known is None or known[1] is None:
+                self._models[name] = (state, None, None)
+            else:  # do not try again before the state changes once more
+                self._models[name] = (state, *known[1:])
+            stays = "the version before stays" if known and known[1] else "it works without"
+            self.notes.append(f"the model {name} can't be read ({exc}); {stays}")
+
+
 def find(name_or_path: str) -> LogModel:
     """What ``--model`` means: a file, or the name of a trained model (``name@3``: version 3),
     or ``auto``: the one trained last."""

@@ -684,6 +684,7 @@ _CONTINUATION_RE = re.compile(
 )
 
 _MAX_CONTINUATION = 200
+LAYOUT_LINES = 30  # of a stream, before it is clear which word is the program
 
 
 def is_continuation(line: str) -> bool:
@@ -701,8 +702,12 @@ def attach_continuation(entry: LogEntry, line: str, *, into_message: bool = True
 
 
 class StreamParser:
-    def __init__(self, fmt: str | None = None):
+    def __init__(self, fmt: str | None = None, learn_layout: bool = False):
+        """``learn_layout``: after some lines, tell the column of the program from the text, as
+        the analysis of a whole file does. ``layout`` is None until then."""
         self.forced_fmt = fmt
+        self.layout: dict | None = None
+        self._first: list[str] | None = [] if learn_layout else None
         self.sticky: str | None = fmt
         self.first_format: str | None = None
         self._pending: LogEntry | None = None
@@ -764,7 +769,11 @@ class StreamParser:
         fmt = self._format_for(line)
         if self.first_format is None:
             self.first_format = fmt
-        entry = parse_line(line, fmt)
+        if fmt == "GENERIC" and self._first is not None and self.layout is None:
+            self._first.append(line.strip())
+            if len(self._first) >= LAYOUT_LINES:
+                self.layout, self._first = _sniff_generic_layout(self._first), None
+        entry = parse_line(line, fmt, self.layout)
         if entry is not None and not entry.parsed:
             self.stats["fallback"] += 1
 

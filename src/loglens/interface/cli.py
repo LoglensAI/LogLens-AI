@@ -3,6 +3,7 @@ import errno
 import functools
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -26,6 +27,7 @@ from loglens.application.problems import Problem, left_out, problems_of, remembe
 from loglens.application.stored_data import keep_policy
 from loglens.detection.filetype import InvalidSourceError
 from loglens.detection.grouping import program
+from loglens.detection.shown import is_shown as _keep_info_anomaly
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import LogEntry
 from loglens.domain.severity import (
@@ -176,9 +178,6 @@ def _detail(*what: object, **how: Any) -> None:
         console.print(*what, **how)
 
 
-INFO_KEYWORDS = {"error", "fail", "timeout", "refused", "crash", "panic", "oom", "kill"}
-
-
 def _esc(value: object, limit: int | None = None) -> str:
     """Log-derived text made safe for Rich markup, optionally clipped.
 
@@ -192,32 +191,10 @@ def _esc(value: object, limit: int | None = None) -> str:
     return escape_markup(text)
 
 
-# Detectors built to find problems in INFO-level lines: rate bursts (B),
-# parameter outliers (P) and session/sequence anomalies (S). Their findings are
-# kept even without an error keyword.
-_INFO_DETECTORS = ("B", "P", "S")
-
 # `watch`: after this many seconds without output, analyse the line the parser
 # is holding back (see LiveDetector.idle), so the last line before a silence
 # is reported now rather than when the next line arrives.
 _WATCH_IDLE_S = 0.5
-
-
-def _keep_info_anomaly(entry, flag_at: float = 0.70) -> bool:
-    """Whether to show an anomaly, given the INFO false-positive filter.
-
-    Non-INFO anomalies are always kept. An INFO anomaly is kept when its text has
-    an error keyword, or when a specific detector flagged it on its own. The
-    keyword-only filter used to drop every INFO finding of those detectors, e.g.
-    a storm of "reconnecting to database" lines, so `analyze` reported nothing on
-    files where `bench-suite` (which has no such filter) scored 1.000.
-    """
-    if entry.level.upper() != "INFO":
-        return True
-    if any(kw in entry.message.lower() for kw in INFO_KEYWORDS):
-        return True
-    comps = (getattr(entry, "metadata", None) or {}).get("scores") or {}
-    return any(float(comps.get(k, 0.0)) >= flag_at for k in _INFO_DETECTORS)
 
 
 # --- CI/CD helpers: machine-readable output + build gating -------------------- #
@@ -2639,6 +2616,21 @@ def watch(
         help="Also tell this channel: a webhook address (Slack, Teams, Discord, ...), "
         "telegram:TOKEN:CHAT, pagerduty:KEY or opsgenie:KEY. Repeat for more.",
     ),
+    model: str = typer.Option(
+        None,
+        "--model",
+        help="Use this trained model (`loglens train`). A new version is taken over while watching.",
+    ),
+    save_as: str = typer.Option(
+        None, "--save-as", help="Keep what is usual now under this name, to compare with later."
+    ),
+    compare: str = typer.Option(
+        None, "--compare", help="Tell what is different from what was kept under this name."
+    ),
+    for_: str = typer.Option(None, "--for", help="Stop after this time: 90s, 10m or 2h."),
+    fail: bool = typer.Option(
+        False, "--fail", help="Exit with 1 if something got worse (for pipelines)."
+    ),
     rca: bool = typer.Option(
         False, "--rca", help="After stopping, run AI root-cause analysis on everything caught"
     ),
@@ -2651,13 +2643,35 @@ def watch(
 ):
     """Watch a running command or a log file, and tell what is unusual as it happens.
 
+    Is a new version worse? Keep what is usual with [cyan]--save-as good[/cyan] while all is well,
+    and after the change run it with [cyan]--compare good --for 10m --fail[/cyan].
+
     Without a terminal that stays open: loglens agent start --help
     """
+    from loglens.interface import compare as cmp
+
     mode = _choice(mode, _MODE_CHOICES, "--mode")
     sensitivity = _choice(sensitivity, _SENSITIVITY_CHOICES, "--sensitivity")
     _load()
 
-    det = LiveDetector(window=window, mode=mode, sensitivity=sensitivity, threshold=threshold)
+    left = cmp.seconds(for_) if for_ else None
+    before = None
+    if compare:
+        from loglens.application import usual
+
+        before = usual.load(compare)
+    if save_as:
+        from loglens.application import usual
+
+        usual.check_name(save_as)
+    try:
+        det = LiveDetector(window=window, mode=mode, sensitivity=sensitivity, threshold=threshold, model=model)  # fmt: skip
+    except FileNotFoundError:
+        console.print(f"[bold red][LogLens][/bold red] There is no model or file {_esc(model)!r}. See: loglens models list")  # fmt: skip
+        raise typer.Exit(code=2) from None
+    if before is not None:
+        det.compare_with(before)
+    told: list = []
     tell = None
     if alert_to:
         from loglens.infrastructure.alerts import AlertDispatcher, channel
@@ -2668,9 +2682,24 @@ def watch(
             raise typer.BadParameter(str(exc), param_hint="--alert-to") from None
 
     def show(a):
+        told.append(a)
         show_alert(console, a)
         if tell is not None:
             tell.dispatch(a)
+
+    warned = False
+
+    def _notes() -> None:
+        """Another version of the model, or a model that has become too old."""
+        nonlocal warned
+        if det.models is None:
+            return
+        for text in det.models.notes:
+            console.print(f"[dim]  {_esc(text.lstrip(': '), 300)}[/dim]")
+        det.models.notes.clear()
+        if not warned and det.judge.strange > 0.2:
+            warned = True
+            console.print(f"[yellow]  {det.judge.strange:.0%} of the lines are of kinds that this model never saw.[/yellow] Train it again with newer lines.")  # fmt: skip
 
     stopped_by: list[str] = []
     notices: list[str] = []  # `tail -F` rotation/truncation notes, not log lines
@@ -2705,13 +2734,15 @@ def watch(
             console.print(f"[dim]Watching {_esc(cmd)}. Ctrl-C ends it.[/dim]")
         lines = reader.__aiter__()
         nxt: asyncio.Future | None = None
+        end = loop.time() + left if left is not None else math.inf
         try:
-            while True:
+            while loop.time() < end:
+                _notes()
                 if nxt is None:
                     nxt = asyncio.ensure_future(lines.__anext__())
                 # Wait without cancelling the read, so a quiet stream can be
                 # handled (det.idle) and the same read resumed.
-                done, _ = await asyncio.wait({nxt}, timeout=_WATCH_IDLE_S)
+                done, _ = await asyncio.wait({nxt}, timeout=min(_WATCH_IDLE_S, max(0.01, end - loop.time())))  # fmt: skip
                 if not done:
                     for a in det.idle():
                         show(a)
@@ -2753,13 +2784,22 @@ def watch(
     levels = ", ".join(
         f"{n} {k.lower()}" for k, n in sorted(s["by_level"].items(), key=lambda kv: -kv[1])
     )
-    text = f"\n{s['entries']:,} lines, "
+    text = f"\n{s['entries']:,} line{'' if s['entries'] == 1 else 's'}, "
     text += f"{s['anomalies']} told ({levels})" if s["anomalies"] else "nothing unusual"
     if s["repeats"]:
         text += f", {s['repeats']:,} more lines of the same"
     if notices:
         text += f"; the file was rotated or cut {len(notices)} times"
     console.print(text + ".", highlight=False)
+    bad = cmp.show(det.judge, compare) if compare else []
+    if save_as:
+        if bad:
+            console.print(f"[yellow]Not kept as {_esc(save_as)}[/yellow], because it is worse.")
+        elif not s["entries"]:
+            console.print(f"[yellow]Not kept as {_esc(save_as)}[/yellow]: no lines came.")
+        else:
+            usual.save(det.normal(save_as), save_as)
+            console.print(f"Kept as [bold]{_esc(save_as)}[/bold]. Compare later: loglens watch ... --compare {_esc(save_as)}")  # fmt: skip
 
     rca_result = None
     if rca or rca_out:
@@ -2786,6 +2826,8 @@ def watch(
     if html_report:
         det.save_html(html_report, rca=rca_result, source_name=cmd)
         console.print(f"HTML report saved to [bold]{html_report}[/bold]")
+    if fail and cmp.worse(bad, told):
+        raise typer.Exit(code=1)
 
 
 @app.command("analyze-multi")

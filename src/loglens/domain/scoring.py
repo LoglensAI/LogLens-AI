@@ -61,7 +61,7 @@ CATASTROPHE_PATTERNS = [
 _CATASTROPHE_RE = re.compile("|".join(CATASTROPHE_PATTERNS))
 
 FAILURE_PATTERNS = [
-    r"fail(?:ed|ure|ing)?\b",
+    r"fail(?:ed|ures?|ing|s)?\b",
     r"error",
     r"exception",
     r"timed?[ _-]?out",
@@ -98,6 +98,18 @@ def has_catastrophe(message: str) -> bool:
 
 def has_failure(message: str) -> bool:
     return bool(_FAILURE_RE.search(message.lower()))
+
+
+_NONE_RE = re.compile(
+    r"\b(?:0|no|zero|without|free of)\s+(?:\w+\s+)?(?:errors?|failures?|failed|failing|exceptions?|problems?)\b"
+    r"|\b(?:errors?|failures?|failed|exceptions?)[\w.]{0,40}[\"']?\s?[:=]\s?[\"']?(?:0\b(?![.:]\d)|none\b|null\b|false\b)"
+)
+
+
+def tells_of_none(message: str) -> bool:
+    """ "12 passed, 0 failed", "errors=0", "finished without errors": all is well."""
+    text = message.lower()
+    return bool(_NONE_RE.search(text)) and not _FAILURE_RE.search(_NONE_RE.sub(" ", text))
 
 
 _SETTLED_RE = re.compile(

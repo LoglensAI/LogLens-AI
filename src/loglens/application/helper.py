@@ -8,20 +8,27 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import signal
 import subprocess
 import sys
+import time
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from loglens import _me
+from loglens import _me, _vault
+from loglens.application import usual
+from loglens.application.models import STRANGE, Follower
 from loglens.application.stream import StreamWatch
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.infrastructure.log_block import levels_of
 from loglens.infrastructure.log_store import seal_file
 
 logger = logging.getLogger("loglens.helper")
+SAVE_EVERY = 600.0  # seconds; what is usual is also saved at the end
 
 
 def small(again: bool = False) -> None:
@@ -42,10 +49,102 @@ def small(again: bool = False) -> None:
         pass
 
 
-def look(name: str, blob: bytes, streams: dict[str, StreamWatch]) -> tuple[dict[int, int], list[Anomaly]]:  # fmt: skip
-    """How many lines there are of each level, and what is unusual."""
-    watch = streams.setdefault(name, StreamWatch())
-    return dict(Counter(levels_of(blob))), watch.feed(blob)
+class Looker:
+    """Watches the lines of many programs: with what was usual before, and with their models."""
+
+    def __init__(
+        self, models: Sequence[str] = (), by_name: bool = False, remember: bool = False,
+    ):  # fmt: skip
+        self.models = Follower(models, by_name=by_name) if models or by_name else None
+        self.remember = remember
+        self.streams: dict[str, StreamWatch] = {}
+        self._saved = time.monotonic()
+        self._told: dict[str, float] = {}  # app -> when it was said that its model is too old
+        self.notes: list[str] = []
+
+    def _stream(self, name: str) -> StreamWatch:
+        watch = self.streams.get(name)
+        if watch is None:
+            normal = usual.recall(name) if self.remember else None
+            watch = self.streams[name] = StreamWatch(normal=normal)
+        if self.models is not None:
+            model = self.models.get(name)
+            if model is not watch.judge.model:
+                watch.judge.use(model)
+        return watch
+
+    def look(self, name: str, blob: bytes) -> tuple[dict[int, int], list[Anomaly]]:
+        """How many lines there are of each level, and what is unusual."""
+        return dict(Counter(levels_of(blob))), self._stream(name).feed(blob)
+
+    def idle(self) -> dict[str, list[Anomaly]]:
+        """Every few seconds: what can only be seen when nothing comes, and other models."""
+        found = {name: self._stream(name).idle() for name in list(self.streams)}
+        for name, share in self.strange().items():
+            if share > STRANGE and time.monotonic() - self._told.get(name, -math.inf) > 86_400:
+                self._told[name] = time.monotonic()
+                self.notes.append(old_model(name, share))
+        if self.remember and time.monotonic() - self._saved > SAVE_EVERY:
+            self.save()
+        return {name: some for name, some in found.items() if some}
+
+    def strange(self) -> dict[str, float]:
+        """For programs with a model: the share of lines of kinds that it never saw."""
+        return {n: w.judge.strange for n, w in self.streams.items() if w.judge.model is not None}
+
+    def take_notes(self) -> list[str]:
+        notes, self.notes = self.notes, []
+        if self.models is not None:
+            notes += self.models.notes
+            self.models.notes = []
+        return notes
+
+    def save(self) -> None:
+        self._saved = time.monotonic()
+        if not self.remember:
+            return
+        for name, watch in self.streams.items():
+            try:
+                usual.remember(watch.normal(name), name)
+            except (OSError, _vault.VaultError) as exc:
+                self.notes.append(f"what is usual for {name} can't be saved: {exc}")
+                return
+
+
+def old_model(name: str, share: float) -> str:
+    return (
+        f"{name}: {share:.0%} of the newest lines are of kinds that its model never saw. "
+        "Train it again with newer lines: loglens train"
+    )
+
+
+def _rows(found: list[Anomaly]) -> list[list[Any]]:
+    return [[a.level, a.score, a.message, a.service, a.timestamp, a.reasons] for a in found]
+
+
+def _back(rows: list[list[Any]]) -> list[Anomaly]:
+    return [
+        Anomaly(
+            level=level, score=score, message=message, service=service, timestamp=when,
+            reasons=reasons, entry=LogEntry(level=level, service=service, message=message, raw=message),
+        )
+        for level, score, message, service, when, reasons in rows
+    ]  # fmt: skip
+
+
+def _do(job: dict[str, Any], blob: bytes, looker: Looker) -> dict[str, Any]:
+    if job["do"] == "seal":
+        seal_file(Path(job["path"]))
+        small(again=True)
+        return {}
+    if job["do"] == "idle":
+        found = looker.idle()
+        return {
+            "found": {name: _rows(some) for name, some in found.items()},
+            "strange": looker.strange(), "notes": looker.take_notes(),
+        }  # fmt: skip
+    levels, some = looker.look(job["name"], blob)
+    return {"levels": list(levels.items()), "found": _rows(some), "notes": looker.take_notes()}
 
 
 def main() -> None:
@@ -54,39 +153,39 @@ def main() -> None:
     os.dup2(2, 1)  # nothing else may write into the answers
     if hasattr(os, "nice"):
         os.nice(5)
+    for name in ("SIGINT", "SIGTERM"):  # the server says when it is over: its pipe closes
+        signal.signal(getattr(signal, name), signal.SIG_IGN)
     small()
-    streams: dict[str, StreamWatch] = {}
+    looker = Looker()
     while line := source.readline():
         job = json.loads(line)
         blob = source.read(job["size"])
         try:
-            if job["do"] == "seal":
-                seal_file(Path(job["path"]))
-                small(again=True)
+            if job["do"] == "begin":
+                looker = Looker(**job["how"])
                 answer: dict[str, Any] = {}
             else:
-                levels, found = look(job["name"], blob, streams)
-                answer = {
-                    "levels": list(levels.items()),
-                    "found": [
-                        [a.level, a.score, a.message, a.service, a.timestamp, a.reasons]
-                        for a in found
-                    ],
-                }
+                answer = _do(job, blob, looker)
         except Exception as exc:  # noqa: BLE001 — the other side says it
             answer = {"error": f"{type(exc).__name__}: {exc}"}
         try:
             sink.write(json.dumps(answer).encode() + b"\n")
             sink.flush()
         except BrokenPipeError:  # the server is gone
-            os._exit(0)
+            break
+    looker.save()
+    sys.stdout.flush()
+    os._exit(0)
 
 
 class Helper:
     """The other side. Starts the process again when it ends, for example for lack of memory."""
 
-    def __init__(self) -> None:
+    def __init__(self, **how: Any) -> None:
+        """``how``: what :class:`Looker` is made with."""
         self._p: subprocess.Popen[bytes] | None = None
+        self.how = how
+        self.notes: list[str] = []
 
     def _start(self) -> subprocess.Popen[bytes]:
         if self._p is None or self._p.poll() is not None:
@@ -95,22 +194,29 @@ class Helper:
             self._p = subprocess.Popen(
                 _me.command("__helper__"), stdin=subprocess.PIPE, stdout=subprocess.PIPE
             )
+            if self.how:
+                self._send(self._p, b"", {"do": "begin", "how": self.how})
         return self._p
+
+    @staticmethod
+    def _send(p: subprocess.Popen[bytes], blob: bytes, job: dict[str, Any]) -> bytes:
+        assert p.stdin is not None and p.stdout is not None
+        try:
+            p.stdin.write(json.dumps({**job, "size": len(blob)}).encode() + b"\n" + blob)
+            p.stdin.flush()
+            return p.stdout.readline()
+        except OSError:
+            return b""
 
     def _ask(self, blob: bytes = b"", **job: Any) -> dict[str, Any]:
         for again in (True, False):
             p = self._start()
-            assert p.stdin is not None and p.stdout is not None
-            try:
-                p.stdin.write(json.dumps({**job, "size": len(blob)}).encode() + b"\n" + blob)
-                p.stdin.flush()
-                line = p.stdout.readline()
-            except OSError:
-                line = b""
+            line = self._send(p, blob, job)
             if line:
                 answer = json.loads(line)
                 if "error" in answer:
                     raise RuntimeError(answer["error"])
+                self.notes += answer.get("notes", [])
                 return answer
             p.kill()
             p.wait()
@@ -120,14 +226,16 @@ class Helper:
 
     def look(self, name: str, blob: bytes) -> tuple[dict[int, int], list[Anomaly]]:
         answer = self._ask(blob, do="look", name=name)
-        found = [
-            Anomaly(
-                level=level, score=score, message=message, service=service, timestamp=when,
-                reasons=reasons, entry=LogEntry(level=level, service=service, message=message, raw=message),
-            )
-            for level, score, message, service, when, reasons in answer["found"]
-        ]  # fmt: skip
-        return {int(k): n for k, n in answer["levels"]}, found
+        return {int(k): n for k, n in answer["levels"]}, _back(answer["found"])
+
+    def idle(self) -> tuple[dict[str, list[Anomaly]], dict[str, float]]:
+        """What can only be seen when nothing comes, and how strange the lines are to the models."""
+        answer = self._ask(do="idle")
+        return {k: _back(v) for k, v in answer["found"].items()}, answer["strange"]
+
+    def take_notes(self) -> list[str]:
+        notes, self.notes = self.notes, []
+        return notes
 
     def seal(self, path: Path) -> None:
         self._ask(do="seal", path=str(path))
