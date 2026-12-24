@@ -9,25 +9,33 @@ const path = require("node:path");
 const Module = require("node:module");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "loglens-"));
-const registered = {}, terminals = [], contexts = {}, requests = [];
-let tree = null, configured = {};
+const registered = {}, terminals = [], contexts = {}, requests = [], trees = {}, debug = {};
+let configured = {};
+const nothing = () => ({ dispose() {} });
 const vscode = {
   workspace: {
     workspaceFolders: [{ uri: { fsPath: root } }], getWorkspaceFolder: () => undefined,
     getConfiguration: () => ({ get: (k) => configured[k], update: async (k, v) => { configured[k] = v; } }),
-    onDidChangeConfiguration: () => ({ dispose() {} }),
+    onDidChangeConfiguration: nothing, registerTextDocumentContentProvider: nothing, onDidSaveTextDocument: nothing,
   },
   window: {
     state: { focused: false }, terminals, activeTextEditor: undefined,
-    createStatusBarItem: () => ({ show() {} }), registerTreeDataProvider: (_id, t) => { tree = t; return {}; },
+    createStatusBarItem: () => ({ show() {} }), registerTreeDataProvider: (id, t) => { trees[id] = t; return {}; },
+    createTextEditorDecorationType: nothing, visibleTextEditors: [], onDidChangeVisibleTextEditors: nothing, onDidChangeActiveTextEditor: nothing,
+    registerWebviewViewProvider: (id, v) => { trees[id] = v; return {}; },
     createTerminal: (o) => { const t = { name: o.name, sent: [], show() {}, sendText(x) { this.sent.push(x); } }; terminals.push(t); return t; },
     showInputBox: async (o) => o.value, showWarningMessage: () => {}, showInformationMessage: async () => undefined,
   },
   commands: { registerCommand: (n, f) => { assert(!registered[n], n); registered[n] = f; return {}; }, executeCommand: async (n, k, v) => { contexts[k] = v; } },
-  EventEmitter: class { constructor() { this.event = () => {}; } fire() {} },
+  debug: { onDidReceiveDebugSessionCustomEvent: nothing, onDidTerminateDebugSession: nothing,
+    registerDebugAdapterDescriptorFactory: (t, f) => { debug[t] = f; return {}; }, registerDebugConfigurationProvider: (t, p) => { debug.provider = p; return {}; } },
+  languages: { registerInlineValuesProvider: nothing, registerCodeLensProvider: nothing },
+  DebugAdapterExecutable: class { constructor(command, args) { Object.assign(this, { command, args }); } }, ThemeColor: class {},
+  Uri: { joinPath: (...p) => p.join("/"), file: (f) => ({ fsPath: f }) }, ViewColumn: { Beside: -2, Active: -1 },
+  EventEmitter: class { constructor() { this.event = () => {}; } fire() {} dispose() {} },
   TreeItem: class { constructor(label, state) { this.label = label; this.collapsibleState = state; } },
   ThemeIcon: class { constructor(id) { this.id = id; } },
-  TreeItemCollapsibleState: { None: 0, Collapsed: 1 }, StatusBarAlignment: { Left: 1 }, ConfigurationTarget: { Workspace: 2 },
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 }, StatusBarAlignment: { Left: 1 }, ConfigurationTarget: { Workspace: 2 },
 };
 const languageclient = {
   TransportKind: { stdio: 0 },
@@ -45,19 +53,21 @@ test("starts, lists errors and runs commands", { skip: process.platform === "win
   const bin = path.join(root, ".venv", "bin");
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, "loglens"), `#!/bin/sh\necho '${JSON.stringify([ERROR])}'\n`, { mode: 0o755 });
-  const context = { subscriptions: [] };
+  const context = { subscriptions: [], extensionUri: "/x" };
   await extension.activate(context);
   try {
     assert.equal(contexts["loglens.ready"], true);
     for (const c of manifest.contributes.commands) assert(registered[c.command], `${c.command} has no code`);
-    const [item] = tree.getChildren();
-    const shown = tree.getTreeItem(item);
-    assert.equal(shown.description, "shop.py:14  3×  came back");
-    assert.equal(tree.getTreeItem(tree.getChildren(item)[0]).description, "shop.py:14");
+    for (const name of Object.keys(registered)) assert(manifest.contributes.commands.some((c) => c.command === name), `${name} is not in the manifest`);
+    for (const v of Object.values(manifest.contributes.views).flat()) assert(trees[v.id], `${v.id} has no code`);
+    for (const name of require("../src/window").ALLOWED) assert(registered[name], `${name}, which a page may start, does not exist`);
+    const adapter = debug.loglens.createDebugAdapterDescriptor({});
+    assert.deepEqual([adapter.command, adapter.args], [path.join(bin, "loglens"), ["replay", "--dap"]]);
+    const item = ERROR;
     await registered["loglens.fixedInList"](item);
     assert.deepEqual(requests[0][1].arguments, ["shop", "f1"]);
-    await registered["loglens.blame"]();
-    assert.equal(terminals[0].sent[0], `${path.join(bin, "loglens")} blame python -m pytest -q`);
+    registered["loglens.undo"]();
+    assert.equal(terminals[0].sent[0], `${path.join(bin, "loglens")} undo`);
   } finally {
     context.subscriptions.forEach((s) => s.dispose && s.dispose());
   }

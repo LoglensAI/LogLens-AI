@@ -39,6 +39,7 @@ from loglens.infrastructure.log_block import (
 
 BLOCK_LINES = 65_536
 BLOCK_BYTES = 16 * 1024 * 1024
+MAX_BEHIND = 128 * 1024 * 1024  # bytes of full journals that may wait to be made blocks
 MAX_LINE = 1024 * 1024
 _SAFE = re.compile(r"[^\w.-]+", re.ASCII)
 _FRAME = struct.Struct("<II")  # length, checksum of the length
@@ -381,7 +382,12 @@ class LogStore:
             self._journals[app] = _Journal(folder / f"new-{number:010d}.journal")
         return self._journals[app]
 
-    def seal(self, how: Callable[[Path], None] | None = None) -> int:
+    def behind(self) -> int:
+        """How many bytes wait to be made blocks. They are on disk, and in memory for searching."""
+        with self._lock:
+            return sum(j.bytes for j in self._waiting.values())
+
+    def seal(self, how: Callable[[Path], None] | None = None, most: int = 1 << 30) -> int:
         """Turn full journals into blocks: the slow part of storing. ``how`` does it for one
         file, for example in another process; the default is :func:`seal_file`, here."""
         how = how or seal_file
@@ -393,7 +399,7 @@ class LogStore:
         while True:
             with self._lock:
                 job = next(iter(self._waiting.items()), None)
-            if job is None:
+            if job is None or done >= most:
                 return done
             path, _journal = job
             how(path)

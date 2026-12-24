@@ -16,7 +16,7 @@ def _install(out):
     import threading
     from collections import deque
 
-    state = {"module": None}
+    state = {"module": None, "recorder": None}
     history = deque(maxlen=400)
 
     def culprit():
@@ -41,12 +41,15 @@ def _install(out):
         except Exception:  # loglens: ok
             pass
         tracer = sys.gettrace()
-        if tracer is watch:
+        ours = tracer is watch or state["recorder"] is not None
+        if ours:
             sys.settrace(None)
         try:
             found = culprit().diagnose(exc).as_dict()
             found["how"] = how
             found["history"] = list(history)[-30:]
+            if state["recorder"] is not None:
+                state["recorder"].mark(found)
             line = (json.dumps(found, default=str) + "\n").encode("utf-8", "replace")
             fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             try:
@@ -57,8 +60,8 @@ def _install(out):
             if os.environ.get("LOGLENS_DEBUG"):
                 raise
         finally:
-            if tracer is watch:
-                sys.settrace(watch)
+            if ours:
+                sys.settrace(tracer)
 
     # -- the last lines that ran, with what they changed (`loglens debug --steps`) --
 
@@ -135,7 +138,17 @@ def _install(out):
 
     on_logging(logging)
     sys.modules["_loglens_report"] = report  # for the pytest part
-    if root:
+    record = os.environ.get("LOGLENS_RECORD", "")
+    if root and record:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "_loglens_recorder", os.path.join(_HERE, "loglens_recorder.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        state["recorder"] = module.start(record, is_ours, culprit)
+    elif root:
         sys.settrace(watch)
         threading.settrace(watch)
 

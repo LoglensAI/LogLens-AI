@@ -50,7 +50,7 @@ from loglens.domain.pattern import TooMuchWork
 from loglens.domain.redact import redact
 from loglens.domain.severity import canonical_level
 from loglens.infrastructure.log_block import LEVELS
-from loglens.infrastructure.log_store import LogStore, Query
+from loglens.infrastructure.log_store import MAX_BEHIND, LogStore, Query
 from loglens.infrastructure.metrics_store import MetricsStore
 
 logger = logging.getLogger("loglens.collector")
@@ -68,6 +68,10 @@ _BULK = re.compile(r"(?:/([\w.*-]{1,100}))?/_bulk")
 _JSON = re.compile(r"/api/[\w.-]{1,100}/([\w.-]{1,100})/_(json|multi|bulk)")  # OpenObserve's form
 IDLE_EVERY = 5.0  # seconds
 WAITING = 100  # batches of lines that may wait for the detector
+
+
+class Busy(ConnectionError):
+    """More comes in than can be stored right now. Whoever sends should wait and send again."""
 
 
 class BadRequest(Exception):
@@ -220,6 +224,11 @@ class Collector:
 
     def lines(self, app: str, lines: list[bytes], times: list[float]) -> int:
         """Store lines at once; look at them a moment later, in :meth:`work`."""
+        self.check_room()
+        return self.keep(app, lines, times)
+
+    def keep(self, app: str, lines: list[bytes], times: list[float]) -> int:
+        """The same for a part of what was sent together, after :meth:`check_room`."""
         name, metrics = self.app(app)
         if not lines:
             return 0
@@ -233,15 +242,27 @@ class Collector:
             metrics.count("log_lines_not_checked", len(lines))
         return len(lines)
 
+    def check_room(self) -> None:
+        """Without this limit the memory would fill up when lines come faster than they can be
+        packed, and in the end all of them would be lost."""
+        if self.logs is not None and self.logs.behind() > MAX_BEHIND:
+            raise Busy("LogLens is behind with storing. Send this again in a moment.")
+
     def work(self, stop: threading.Event, process: bool = True) -> None:
         """Runs in a thread of its own: finds what is unusual, and packs full journals.
 
         The computing happens in a second process, so that taking lines in stays quick."""
         pool = Helper(**self._how) if process else None
+        seal_at, end = 0.0, 0.0
         try:
             while not stop.is_set() or not self._waiting.empty():
+                if stop.is_set():
+                    end = end or time.monotonic() + 5
+                    if time.monotonic() > end:  # they are stored, only not all were looked at
+                        break
+                behind = self.logs.behind() if self.logs is not None else 0
                 try:
-                    job = self._waiting.get(timeout=0.5)
+                    job = self._waiting.get(timeout=0.01 if behind else 0.5)
                 except queue.Empty:
                     job = None
                 try:
@@ -251,8 +272,13 @@ class Collector:
                         self._quiet()
                     if time.monotonic() - self._looked >= IDLE_EVERY:
                         self._idle(pool)
-                    if self.logs is not None:
-                        self.logs.seal(pool.seal if pool else None)
+                    # Packing and looking share one process: half of the time for each, unless
+                    # storing is far behind. What is not packed at the end is packed next time.
+                    began = time.monotonic()
+                    urgent = behind > MAX_BEHIND // 2
+                    if self.logs is not None and not end and (urgent or began >= seal_at):
+                        self.logs.seal(pool.seal if pool else None, most=1)
+                        seal_at = 2 * time.monotonic() - began
                 except Exception:  # noqa: BLE001 — the next batch may be fine
                     logger.exception("looking at log lines failed")
         finally:
@@ -315,6 +341,7 @@ class Collector:
         if kind == "metrics":
             self.store.append(s for s in self._otlp.samples(data, now) if s[3] == s[3])
         elif kind == "logs":
+            self.check_room()
             batches: dict[str, tuple[list[bytes], list[float]]] = {}
             for r in otlp.log_records(data, now):
                 trace = r["attributes"].get("exception.stacktrace")
@@ -331,7 +358,7 @@ class Collector:
                 else:
                     self.log(r["app"], r["level"], r["message"], r["time"])
             for app, (lines, times) in batches.items():
-                self.lines(app, lines, times)
+                self.keep(app, lines, times)
         else:
             for s in otlp.spans(data):
                 self._span(s)
@@ -536,6 +563,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("X-Content-Type-Options", "nosniff")
+        if code in (429, 503):
+            self.send_header("Retry-After", "2")
         if self.headers.get("Origin") and (allowed := self._allowed_origin()):
             self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
@@ -658,6 +687,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "error", "errorType": "bad_data", "error": str(exc)})
         except BadRequest as exc:
             self._json(exc.code, {"status": "error", "errorType": exc.kind, "error": str(exc)})
+        except Busy as exc:
+            self._json(429, {"status": "error", "errorType": "busy", "error": str(exc)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except RecursionError:
@@ -785,7 +816,8 @@ class _Handler(BaseHTTPRequestHandler):
         return answer is not None
 
     def _take(self, batches: log_api.Batches) -> int:
-        return sum(self.collector.lines(app, *batch) for app, batch in batches.items())
+        self.collector.check_room()  # before the first: all are taken or none
+        return sum(self.collector.keep(app, *batch) for app, batch in batches.items())
 
     def _load(self) -> dict[str, Any]:
         try:

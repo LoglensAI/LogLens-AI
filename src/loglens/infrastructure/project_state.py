@@ -221,7 +221,10 @@ class Project:
 
     def _init(self) -> None:
         if (self.gitdir / "HEAD").exists():
-            return
+            if self._healthy():
+                return
+            # A full disk or a power cut can leave it broken. It holds only copies for comparing.
+            shutil.rmtree(self.gitdir, ignore_errors=True)
         self.dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.dir, 0o700)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -236,8 +239,26 @@ class Project:
         (self.gitdir / "info").mkdir(exist_ok=True)
         (self.gitdir / "info" / "exclude").write_text(_EXCLUDE, encoding="utf-8")
 
+    def _healthy(self) -> bool:
+        try:
+            head = (self.gitdir / "HEAD").read_bytes()[:5]
+            config = (self.gitdir / "config").read_bytes()
+        except OSError:
+            return False
+        return head == b"ref: " and b"[core]" in config and b"\0" not in config
+
     def store_files(self) -> str:
         """Store the working files as a tree and return its id."""
+        try:
+            return self._store_files()
+        except (StateError, OSError):
+            if not (self.gitdir / "index").exists():
+                raise
+            # The list of files is damaged. It only saves time, so make it again.
+            (self.gitdir / "index").unlink()
+            return self._store_files()
+
+    def _store_files(self) -> str:
         self._init()
         main = self.gitdir / "index"
         mine = self.gitdir / f"index.{os.getpid()}.{threading.get_ident()}"

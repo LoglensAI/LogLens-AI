@@ -43,6 +43,10 @@ class VaultError(Exception):
     """An encrypted file could not be read or written."""
 
 
+class KeyFileError(VaultError):
+    """The key that LogLens made for itself cannot be read any more."""
+
+
 class DamagedError(VaultError):
     """The key is right, but the content is not what LogLens wrote."""
 
@@ -155,9 +159,20 @@ def _keys() -> list[bytes]:
 
 def _make_or_read(path: Path) -> str:
     try:
-        return path.read_text(encoding="ascii")
+        text = path.read_text(encoding="ascii")
+        if any(line.strip() for line in text.splitlines()):
+            for line in text.splitlines():
+                if line.strip():
+                    _to_key(line)
+            return text
+        raise UnicodeError
     except FileNotFoundError:
         pass
+    except (UnicodeError, VaultError):
+        raise KeyFileError(
+            f"The key in {path} is damaged, so what LogLens has stored cannot be read. Put the "
+            "file back from a backup, or start again without the old data: loglens vault purge --older-than 0d"
+        ) from None
     except OSError as exc:
         raise VaultError(f"{path}: {exc.strerror}") from None
     private_dir(path.parent)
@@ -180,6 +195,19 @@ def _make_or_read(path: Path) -> str:
 
 def new_key() -> str:
     return base64.b64encode(secrets.token_bytes(32)).decode()
+
+
+def drop_damaged_key() -> bool:
+    """Take away the key that LogLens made, if it cannot be read any more. True if it was so."""
+    path = _own_key_file()
+    if key_source() != str(path) or not path.is_file():
+        return False
+    try:
+        _make_or_read(path)
+    except KeyFileError:
+        path.unlink()
+        return True
+    return False
 
 
 def rotate_own_key() -> None:

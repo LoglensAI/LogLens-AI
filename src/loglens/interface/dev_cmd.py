@@ -258,7 +258,7 @@ def audit_command(
         ui.stop(f"Entry {result.broken_at} does not fit: {result.reason}.")
     signed = "signed" if os.environ.get("LOGLENS_AUDIT_KEY") else "not signed"
     ui.out.print(
-        f"\n[green]✓[/green] {len(entries)} entries, unbroken, {signed}. Last hash: {result.last_hash}"
+        f"\n[green]✓[/green] {len(entries)} {'entry' if len(entries) == 1 else 'entries'}, unbroken, {signed}. Last hash: {result.last_hash}"
     )
 
 

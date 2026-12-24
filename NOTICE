@@ -17,3 +17,6 @@ Versions up to and including 0.13.1 were released under the MIT License and stay
 contributions by others that were made to those versions, among them by Dibya, Rustaman1280,
 Sayan Debnath (sayandebnath-creator) and qiaobochi040726-source. The MIT License and its copyright
 notice are in the file LICENSES/MIT.txt.
+
+The extension for VS Code contains the font Hanken Grotesk, Copyright 2021 The Hanken Grotesk
+Project Authors, under the SIL Open Font License 1.1 (editors/vscode/media/fonts/OFL.txt).

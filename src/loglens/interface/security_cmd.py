@@ -106,6 +106,12 @@ def purge(
         ui.stop("Say how many days, for example --older-than 30d.", 2)
     days = int(match[1])
     found = [i for i in data.stored() if i.age >= days * data.DAY]
+    if days == 0 and ui.confirm("Delete all that LogLens learned from your logs?", yes):
+        yes = True
+        if _vault.drop_damaged_key():
+            ui.out.print("The damaged key is gone. LogLens makes a new one when it needs it.")
+    elif days == 0:
+        raise typer.Exit(1)
     if not found:
         ui.out.print("There is nothing that old.")
         return

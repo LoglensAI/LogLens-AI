@@ -55,6 +55,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: System :: Logging",
     "Topic :: System :: Monitoring",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -99,6 +100,7 @@ packages = ["src/loglens"]
 artifacts = ["src/loglens/assets/*.log", "src/loglens/assets/*.js"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 asyncio_mode = "auto"
 
 # Architectural fitness function: the layered dependency rule is enforced in CI,

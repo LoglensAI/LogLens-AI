@@ -1,7 +1,7 @@
 {
   "name": "loglens",
-  "displayName": "LogLens: errors at the line that caused them",
-  "description": "See real errors of your programs in your code, with the line they come from. Find the change that broke it, undo it, and check changes before you push.",
+  "displayName": "LogLens: replay debugger, live app and container monitor",
+  "description": "Step backwards from an error to its cause. Watch your app, logs and containers while you code, and see which change broke it. Load checks, reviews, no account.",
   "version": "1.0.0",
   "publisher": "LoglensAI",
   "license": "SEE LICENSE IN LICENSE",
@@ -16,23 +16,26 @@
     "url": "https://github.com/LoglensAI/LogLens-AI/issues"
   },
   "engines": {
-    "vscode": "^1.82.0"
+    "vscode": "^1.90.0"
   },
   "categories": [
     "Debuggers",
-    "Linters",
     "Testing",
+    "Linters",
+    "Visualization",
     "Other"
   ],
   "keywords": [
-    "debug",
-    "error",
+    "debugger",
+    "time travel",
     "root cause",
+    "docker",
+    "monitoring",
+    "load test",
+    "log",
+    "error",
     "code review",
-    "ai code",
-    "python",
-    "javascript",
-    "monitoring"
+    "python"
   ],
   "galleryBanner": {
     "color": "#0f172a",
@@ -91,7 +94,7 @@
       },
       {
         "command": "loglens.prove",
-        "title": "Which of My Changes Do the Tests Check?…",
+        "title": "Which of My Changes Do the Tests Check?",
         "category": "LogLens"
       },
       {
@@ -121,6 +124,153 @@
         "command": "loglens.install",
         "title": "Install or Update the LogLens Command",
         "category": "LogLens"
+      },
+      {
+        "command": "loglens.replayFile",
+        "title": "Record and Replay This File",
+        "category": "LogLens",
+        "icon": "$(history)"
+      },
+      {
+        "command": "loglens.replayAt",
+        "title": "Record and Replay",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.replay.open",
+        "title": "Open a Recorded Run…",
+        "category": "LogLens",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "loglens.replay.save",
+        "title": "Save This Run…",
+        "category": "LogLens",
+        "icon": "$(save)",
+        "enablement": "debugType == loglens"
+      },
+      {
+        "command": "loglens.replay.cause",
+        "title": "Go to the Line That Caused the Error",
+        "category": "LogLens",
+        "icon": "$(flag)",
+        "enablement": "debugType == loglens"
+      },
+      {
+        "command": "loglens.replay.follow",
+        "title": "Show Every Value It Had",
+        "category": "LogLens",
+        "icon": "$(history)",
+        "enablement": "debugType == loglens"
+      },
+      {
+        "command": "loglens.live.start",
+        "title": "Watch My Application…",
+        "category": "LogLens",
+        "icon": "$(play)"
+      },
+      {
+        "command": "loglens.live.stop",
+        "title": "Stop Watching",
+        "category": "LogLens",
+        "icon": "$(debug-stop)",
+        "enablement": "loglens.live"
+      },
+      {
+        "command": "loglens.live.show",
+        "title": "Show Live",
+        "category": "LogLens",
+        "icon": "$(graph-line)"
+      },
+      {
+        "command": "loglens.live.address",
+        "title": "Watch a Web Address…",
+        "category": "LogLens",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "loglens.load",
+        "title": "How Much Load Does It Take?",
+        "category": "LogLens",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "loglens.container.logs",
+        "title": "Show the Log",
+        "category": "LogLens",
+        "icon": "$(output)"
+      },
+      {
+        "command": "loglens.container.restart",
+        "title": "Restart",
+        "category": "LogLens",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "loglens.container.stop",
+        "title": "Stop",
+        "category": "LogLens",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "loglens.container.start",
+        "title": "Start",
+        "category": "LogLens",
+        "icon": "$(play)"
+      },
+      {
+        "command": "loglens.rewind",
+        "title": "Go Back to a State That Worked",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.logcheck",
+        "title": "Does This Code Write Good Logs?",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.explainLog",
+        "title": "Explain This Log File",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.plans",
+        "title": "See Premium",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.open",
+        "title": "Open LogLens",
+        "category": "LogLens",
+        "icon": "$(home)"
+      },
+      {
+        "command": "loglens.showErrors",
+        "title": "Show All Errors",
+        "category": "LogLens",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "loglens.showContainers",
+        "title": "Show Containers",
+        "category": "LogLens",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "loglens.showReplay",
+        "title": "Show the Replay Debugger",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.demo",
+        "title": "Try the Demo",
+        "category": "LogLens",
+        "icon": "$(mortar-board)"
+      },
+      {
+        "command": "loglens.demo.stop",
+        "title": "End the Demo",
+        "category": "LogLens"
       }
     ],
     "viewsContainers": {
@@ -130,58 +280,60 @@
           "title": "LogLens",
           "icon": "icon.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "loglens-run",
+          "title": "Recorded Run",
+          "icon": "icon.svg"
+        }
       ]
     },
     "views": {
       "loglens": [
         {
-          "id": "loglens.errors",
-          "name": "Errors",
+          "id": "loglens.home",
+          "name": "Tools",
+          "type": "webview",
+          "contextualTitle": "LogLens"
+        }
+      ],
+      "loglens-run": [
+        {
+          "id": "loglens.timeline",
+          "name": "Time Line",
+          "type": "webview",
+          "when": "debugType == loglens",
           "contextualTitle": "LogLens"
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "loglens.errors",
-        "contents": "No errors.\n[Run a command and find its error](command:loglens.debug)\nErrors of running programs show up here after `loglens.init()`: run `loglens setup` in a terminal.",
-        "when": "loglens.ready"
-      },
-      {
-        "view": "loglens.errors",
-        "contents": "The LogLens command is not installed.\n[Install it](command:loglens.install)",
-        "when": "!loglens.ready"
-      }
-    ],
     "menus": {
       "view/title": [
         {
-          "command": "loglens.review",
-          "when": "view == loglens.errors",
+          "command": "loglens.demo",
+          "when": "view == loglens.home",
+          "group": "navigation@0"
+        },
+        {
+          "command": "loglens.open",
+          "when": "view == loglens.home",
           "group": "navigation@1"
         },
         {
-          "command": "loglens.shipCheck",
-          "when": "view == loglens.errors",
-          "group": "navigation@2"
-        },
-        {
-          "command": "loglens.refresh",
-          "when": "view == loglens.errors",
-          "group": "navigation@3"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "loglens.fixedInList",
-          "when": "viewItem == error",
-          "group": "inline"
+          "command": "loglens.plans",
+          "when": "view == loglens.home",
+          "group": "1"
         }
       ],
       "editor/title/run": [
         {
           "command": "loglens.debugFile",
           "when": "editorLangId =~ /^(python|javascript|typescript)$/"
+        },
+        {
+          "command": "loglens.replayFile",
+          "when": "editorLangId == python"
         }
       ],
       "commandPalette": [
@@ -192,6 +344,47 @@
         {
           "command": "loglens.fixedInList",
           "when": "false"
+        },
+        {
+          "command": "loglens.replayAt",
+          "when": "false"
+        },
+        {
+          "command": "loglens.container.logs",
+          "when": "false"
+        },
+        {
+          "command": "loglens.container.restart",
+          "when": "false"
+        },
+        {
+          "command": "loglens.container.stop",
+          "when": "false"
+        },
+        {
+          "command": "loglens.container.start",
+          "when": "false"
+        }
+      ],
+      "debug/toolBar": [
+        {
+          "command": "loglens.replay.cause",
+          "when": "debugType == loglens",
+          "group": "navigation@100"
+        }
+      ],
+      "debug/variables/context": [
+        {
+          "command": "loglens.replay.follow",
+          "when": "debugType == loglens",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "loglens.explainLog",
+          "when": "resourceExtname =~ /^\\.(log|out|err)$/",
+          "group": "navigation@9"
         }
       ]
     },
@@ -215,21 +408,268 @@
           "default": "",
           "scope": "resource",
           "description": "How the dev server starts, for example: npm run dev"
+        },
+        "loglens.live.addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Web addresses that Live asks every five seconds, such as http://localhost:8000/health"
+        },
+        "loglens.live.logs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Log files or patterns to follow. Empty: the *.log files where projects keep them."
+        },
+        "loglens.live.containers": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Live also shows the containers of this computer."
+        },
+        "loglens.live.notify": {
+          "type": "string",
+          "enum": [
+            "after my changes",
+            "all errors",
+            "never"
+          ],
+          "default": "after my changes",
+          "enumDescriptions": [
+            "When an error begins within a minute after you saved a file.",
+            "For every new error.",
+            "Only show them on the page."
+          ],
+          "description": "When a problem of the running application comes up as a message."
+        },
+        "loglens.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show \"Record and replay\" above Python tests."
         }
       }
-    }
+    },
+    "breakpoints": [
+      {
+        "language": "python"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "loglens",
+        "label": "LogLens: Record and Replay",
+        "languages": [
+          "python"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "Python file to run.",
+                "default": "${file}"
+              },
+              "command": {
+                "type": [
+                  "string",
+                  "array"
+                ],
+                "description": "Or a command, such as: python -m pytest -q"
+              },
+              "args": {
+                "type": [
+                  "array",
+                  "string"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments of the program."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Folder to run in.",
+                "default": "${workspaceFolder}"
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": "Environment variables."
+              },
+              "python": {
+                "type": "string",
+                "description": "Python to run it with. Empty: the one of the project."
+              },
+              "maxSteps": {
+                "type": "number",
+                "default": 100000,
+                "description": "How many lines before the end are kept."
+              },
+              "save": {
+                "type": "string",
+                "description": "Also write the run to this file."
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "recording"
+            ],
+            "properties": {
+              "recording": {
+                "type": "string",
+                "description": "A run that was saved, or made by: loglens debug --record"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "loglens",
+            "request": "launch",
+            "name": "Replay the open file",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "LogLens: Replay the open file",
+            "description": "Run it once, then step forwards and backwards",
+            "body": {
+              "type": "loglens",
+              "request": "launch",
+              "name": "Replay the open file",
+              "program": "^\"\\${file}\"",
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          },
+          {
+            "label": "LogLens: Replay the tests",
+            "description": "Run the tests once and stand at the first error",
+            "body": {
+              "type": "loglens",
+              "request": "launch",
+              "name": "Replay the tests",
+              "command": "python -m pytest -q",
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          }
+        ]
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "start",
+        "title": "Start with LogLens",
+        "description": "From an error to its cause, and a view of your application while you work.",
+        "steps": [
+          {
+            "id": "demo",
+            "title": "Try it without setting anything up",
+            "description": "A small shop runs, somebody saves a mistake, and you find it with every tool. It takes about five minutes. Nothing runs on your computer.\n[Try the demo](command:loglens.demo)",
+            "media": {
+              "markdown": "media/demo.md"
+            },
+            "completionEvents": [
+              "onCommand:loglens.demo"
+            ]
+          },
+          {
+            "id": "install",
+            "title": "Install the command",
+            "description": "Everything runs on your computer. No account.\n[Install](command:loglens.install)",
+            "media": {
+              "markdown": "media/start.md"
+            },
+            "completionEvents": [
+              "onContext:loglens.ready"
+            ]
+          },
+          {
+            "id": "open",
+            "title": "See all tools in one window",
+            "description": "Every tool is one click away, with what is wrong right now in the middle.\n[Open LogLens](command:loglens.open)",
+            "media": {
+              "markdown": "media/open.md"
+            },
+            "completionEvents": [
+              "onCommand:loglens.open"
+            ]
+          },
+          {
+            "id": "replay",
+            "title": "Walk backwards from an error",
+            "description": "Record a Python run once. You stand at the error, step back, and see where the wrong value comes from.\n[Record and replay the open file](command:loglens.replayFile)",
+            "media": {
+              "markdown": "media/replay.md"
+            },
+            "completionEvents": [
+              "onCommand:loglens.replayFile",
+              "onCommand:loglens.replayAt"
+            ]
+          },
+          {
+            "id": "live",
+            "title": "Watch your application while you change it",
+            "description": "Program, log files, containers and web addresses together. A new problem comes with the file you saved just before it.\n[Watch my application](command:loglens.live.start)",
+            "media": {
+              "markdown": "media/live.md"
+            },
+            "completionEvents": [
+              "onCommand:loglens.live.start"
+            ]
+          },
+          {
+            "id": "load",
+            "title": "Find out how much it takes",
+            "description": "More and more users, until it gets slow.\n[Load check](command:loglens.load)",
+            "media": {
+              "markdown": "media/load.md"
+            },
+            "completionEvents": [
+              "onCommand:loglens.load"
+            ]
+          },
+          {
+            "id": "push",
+            "title": "Before you push",
+            "description": "What to read first in your change, and one answer whether it can go out.\n[Review my change](command:loglens.review)",
+            "media": {
+              "markdown": "media/push.md"
+            },
+            "completionEvents": [
+              "onCommand:loglens.review"
+            ]
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
-    "test": "node --test test/extension.test.js",
+    "test": "node --test test/extension.test.js test/parts.test.js test/pages.test.js",
     "vscode:prepublish": "esbuild extension.js --bundle --platform=node --target=node18 --external:vscode --minify --outfile=dist/extension.js",
-    "package": "vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies",
+    "demo": "python demo/record.py"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
     "@vscode/vsce": "^4.1.1",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0"
   },
   "overrides": {
     "@vscode/vsce": {

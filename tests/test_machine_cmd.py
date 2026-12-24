@@ -84,7 +84,7 @@ def test_guard_does_not_guess(tmp_path, service_log):
     service_log.write_text("\n".join(lines) + "\n")
     result = loglens("guard", str(service_log))
     assert result.exit_code == 3
-    assert "would be a guess" in result.output
+    assert "would be a guess" in " ".join(result.output.split())
 
 
 def test_guard_warns_once_on_a_growing_file(service_log, monkeypatch):

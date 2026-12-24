@@ -22,7 +22,7 @@ from rich.table import Table
 
 from loglens import __version__
 from loglens._policy import PolicyError
-from loglens._vault import VaultError
+from loglens._vault import DamagedError, KeyFileError, VaultError
 from loglens.application.problems import Problem, left_out, problems_of, remember, same_text
 from loglens.application.stored_data import keep_policy
 from loglens.detection.filetype import InvalidSourceError
@@ -37,7 +37,9 @@ from loglens.interface import (
     agent_cmd,
     debug_cmd,
     dev_cmd,
+    doctor_cmd,
     fleet_cmd,
+    live_cmd,
     machine_cmd,
     mcp_cmd,
     models_cmd,
@@ -56,13 +58,36 @@ from loglens.interface.report import show as show_report
 from loglens.interface.settings_group import SettingsGroup, arrange
 
 
-def _reset_sigpipe() -> None:
+class _Pipe(io.FileIO):
+    """`loglens ... | head`: end quietly when the other program has seen enough.
 
+    The signal SIGPIPE would do that as well, but it also comes when somebody hangs up on a
+    network connection: one client that lost its line in the middle of a request ended the server.
+    """
+
+    def write(self, data: Any) -> int:
+        try:
+            return super().write(data)
+        except BrokenPipeError:
+            os._exit(0)
+
+
+def _end_with_the_reader() -> None:
+    out = sys.stdout
+    if os.name != "posix" or not isinstance(out, io.TextIOWrapper) or out.isatty():
+        return
     try:
-        import signal
-
-        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    except (ImportError, AttributeError, ValueError):
+        out.flush()
+        raw = _Pipe(out.fileno(), "wb", closefd=False)
+        # Two names, as Python does it: one that nobody refers to any more closes the output.
+        sys.stdout = sys.__stdout__ = io.TextIOWrapper(  # type: ignore[misc]
+            io.BufferedWriter(raw),
+            encoding=out.encoding,
+            errors=out.errors,
+            line_buffering=out.line_buffering,
+            write_through=out.write_through,
+        )
+    except (OSError, ValueError):  # it is closed, or no real file
         pass
 
 
@@ -1492,7 +1517,7 @@ def analyze(
 
         _bkey = _bstore.baseline_key(source, profile)
         _sdir = state_dir or None
-        _baseline = _bstore.load_baseline(_bkey, _sdir) if learn else None
+        _baseline, learning = _what_was_learned(_bkey, _sdir) if learn else (None, False)
 
         # --- anomaly detection ---
         from loglens.detection.run import RunConfig, run
@@ -1506,7 +1531,7 @@ def analyze(
         _detail(f"Unique templates: [bold]{_det.meta.get('unique_templates', 0):,}[/bold]")
         summary = cluster_summary(labels)
 
-        if learn:
+        if learning:
             _anom_ids = {id(a) for a in anomalies}
             _flagged_mask = [id(e) in _anom_ids for e in entries]
             _updated = _bstore.update_baseline(_baseline, entries, _flagged_mask)
@@ -1821,7 +1846,7 @@ def explain(
     _sdir = state_dir or None
     _baseline = None
     if not no_learn:
-        _baseline = _bstore.load_baseline(_bstore.baseline_key(source, profile), _sdir)
+        _baseline, _ = _what_was_learned(_bstore.baseline_key(source, profile), _sdir)
 
     # Use the same ingestion as `analyze` (sniffs format + recovers the service
     # column) so cards show real services, then score via the shared engine.
@@ -2604,7 +2629,9 @@ def _bench_routineness_eval(
 
 @app.command()
 def watch(
-    cmd: str = typer.Argument(..., help='Command to run and watch, e.g. "docker logs -f my-api"'),
+    cmd: str = typer.Argument(
+        ..., help='Log file to follow, or a command to run and watch, e.g. "docker logs -f my-api"'
+    ),  # fmt: skip
     window: int = typer.Option(500, "--window", min=10, help="Lines that are looked at together."),
     mode: str = typer.Option("fast", "--mode", help="fast or deep"),
     sensitivity: str = typer.Option("normal", "--sensitivity", help="low, normal, or high"),
@@ -2729,7 +2756,7 @@ def watch(
             if not quiet:
                 console.print(f"[dim]  ↻ {_esc(line, 300)}[/dim]")
 
-        reader = AsyncCommandReader(cmd, on_notice=_notice)
+        reader = AsyncCommandReader(_follow_file(cmd) or cmd, on_notice=_notice)
         if not quiet:
             console.print(f"[dim]Watching {_esc(cmd)}. Ctrl-C ends it.[/dim]")
         lines = reader.__aiter__()
@@ -3134,6 +3161,8 @@ app.add_typer(daemon_app, name="daemon")
 for _module in (
     run_cmd,
     debug_cmd,
+    doctor_cmd,
+    live_cmd,
     dev_cmd,
     ship_cmd,
     mcp_cmd,
@@ -3327,6 +3356,36 @@ def _any_letter() -> None:
             stream.reconfigure(errors="replace")
 
 
+def _what_was_learned(key: str, folder: str | None) -> tuple[dict | None, bool]:
+    """What earlier runs learned, and whether this run can add to it. A damaged store is no reason
+    not to look at the log: the lines are judged without it, and the person is told."""
+    from loglens.application import baseline_store
+
+    try:
+        learned = baseline_store.load_baseline(key, folder)
+        baseline_store.check_key()
+        return learned, True
+    except (KeyFileError, DamagedError) as exc:
+        sys.stderr.write(f"[LogLens] {exc}\nThis time the earlier runs are not used.\n\n")
+        return None, False
+
+
+def _follow_file(cmd: str) -> list[str] | None:
+    """`loglens watch app.log`: the command that follows this file. None if it is a command."""
+    path = os.path.expanduser(cmd)
+    if not os.path.isfile(path):
+        return None
+    if os.name == "nt":
+        if path.lower().endswith((".exe", ".bat", ".cmd", ".com")):
+            return None
+        shown = path.replace("'", "''")
+        get = f"Get-Content -LiteralPath '{shown}' -Tail 0 -Wait -Encoding UTF8"
+        return ["powershell", "-NoProfile", "-Command", get]
+    if os.access(path, os.X_OK):
+        return None
+    return ["tail", "-n", "0", "-F", "--", path]
+
+
 def _nobody_reads(exc: OSError) -> bool:
     """`loglens ... | head`: the other program has seen enough. Windows calls it another name."""
     return exc.filename is None and (
@@ -3351,8 +3410,8 @@ def main() -> None:
 
         helper_main()
         raise SystemExit(0)
-    _reset_sigpipe()
     _any_letter()
+    _end_with_the_reader()
     if _should_forward(argv):
         try:
             from loglens.application import daemon as d
@@ -3388,6 +3447,10 @@ def main() -> None:
         # demo/end user; set LOGLENS_DEBUG=1 to see the full trace while developing.
         if os.environ.get("LOGLENS_DEBUG"):
             raise
+        if isinstance(exc, OSError) and exc.strerror:
+            where = f" ({exc.filename})" if exc.filename else ""
+            _print_clean_error(f"{exc.strerror}{where}.")
+            raise SystemExit(1) from None
         _print_clean_error(
             f"unexpected error: {type(exc).__name__}: {exc}\n"
             "Re-run with LOGLENS_DEBUG=1 for details, or report this at "

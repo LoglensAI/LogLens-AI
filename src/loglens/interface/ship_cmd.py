@@ -217,14 +217,16 @@ def ship_check(
     where = (
         f"{high[0].file}:{high[0].line} {high[0].message}"
         if high
-        else f"{len(result_review.findings)} smaller findings"
+        else f"{len(result_review.findings)} smaller finding{'s' if len(result_review.findings) != 1 else ''}"
         if result_review.findings
         else ""
     )
     rows.append(
         (
             "no" if high else "yes",
-            f"Review: {len(high)} serious findings" if high else "Review",
+            f"Review: {len(high)} serious finding{'s' if len(high) != 1 else ''}"
+            if high
+            else "Review",
             where,
         )
     )
@@ -261,7 +263,9 @@ def ship_check(
         rows.append(
             (
                 "maybe",
-                f"{len(open_errors)} known errors are not fixed",
+                "1 known error is not fixed"
+                if len(open_errors) == 1
+                else f"{len(open_errors)} known errors are not fixed",
                 open_errors[0]["error"][:80],
             )
         )
