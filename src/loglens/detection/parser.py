@@ -155,6 +155,26 @@ _CRASH_RE = re.compile(
 )
 
 
+# A line that begins with the name of an exception: "KeyError: 'id'", "java.sql.SQLException: ...".
+# Every repeat has a limit, so that a hostile line cannot make this slow.
+_EXCEPTION_RE = re.compile(
+    r"\s{0,40}(?:Caused by: |Uncaught |Unhandled |E {3}|Exception in thread \"[^\"]{0,80}\" )?"
+    r"(?P<name>[\w.$:]{0,160}(?:Error|Exception|Warning|Fault))(?::\s|\s?$|\s\[)"
+)
+# What programs write when something did not work, without the word "error" in it.
+_FAULT_RE = re.compile(
+    r"\bpermission denied\b|: command not found\b|\bbad interpreter\b|\bread-only file system\b"
+    r"|\bcould not resolve host\b|\btemporary failure in name resolution\b|\bcannot connect to\b"
+    r"|\baddress already in use\b|\bport is already allocated\b|\bconnection to the server\b.{0,80}\bwas refused\b"
+    r"|\bconnect to (?:host )?\S+(?: port \S+)?: connection (?:timed out|refused)|\bcontext deadline exceeded\b"
+    r"|\btask timed out after\b|\bstart request repeated too quickly\b|\bnot in the sudoers file\b"
+    r"|\bblocked by cors policy\b|\bthis request has been blocked\b|\bnet::err_[a-z_]+"
+    r"|\bunable to persist to disk\b|\bcluster_block_exception\b|unwrap\(\)` on an? `"
+    r"|^\s*http/[\d.]+ 5\d\d\b|^[\w.]{1,120}\.exceptions?\.[A-Z]\w{1,80}: |\bcurl: \(\S{1,4}\) |^\s*conflict \([^)]*\): |^\s*! \[(?:remote )?rejected\]|\bwas removed on \w+ \S+, \S+",
+    re.IGNORECASE,
+)
+
+
 def infer_level(text: str) -> str:
     return _level_by_words(shape(text))
 
@@ -178,6 +198,11 @@ def _level_by_words(text: str) -> str:
         return found
     if _CRASH_RE.search(text):
         return "CRITICAL"
+    named = _EXCEPTION_RE.match(text)
+    if named and re.split(r"[.:$]", named["name"])[-1][:1].isupper():
+        return "WARN" if named["name"].endswith("Warning") else "ERROR"
+    if _FAULT_RE.search(text):
+        return "ERROR"
     return "INFO"
 
 

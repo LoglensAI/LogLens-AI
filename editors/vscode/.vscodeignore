@@ -1,7 +1,9 @@
 node_modules/**
 test/**
+src/**
 extension.js
 .vscodeignore
 .gitignore
 package-lock.json
 **/*.map
+*.vsix

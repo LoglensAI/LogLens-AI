@@ -329,3 +329,34 @@ def test_a_token_that_may_only_send(tmp_path, monkeypatch):
 def test_program_names_stay_in_their_folder(tmp_path):
     for name in ("..", "../../x", ".", "/etc"):
         assert EventStore(name, tmp_path).folder.resolve().parent == tmp_path.resolve()
+
+
+def test_a_sender_is_told_to_wait_when_storing_is_behind(server, tmp_path, monkeypatch):
+    from loglens.application import collector as c
+    from loglens.infrastructure import log_store
+
+    monkeypatch.setattr(log_store, "BLOCK_LINES", 10)
+    monkeypatch.setattr(c, "MAX_BEHIND", 300)
+    logs = server.collector.logs = log_store.LogStore(tmp_path / "logs")
+    lines = [[str(time.time_ns()), f"INFO line {i} of a program"] for i in range(20)]
+    body = {"streams": [{"stream": {"app": "a"}, "values": lines}]}
+    assert ask(server, "POST", "/loki/api/v1/push", body)[0] == 204
+    status, answer = ask(server, "POST", "/loki/api/v1/push", body)
+    assert status == 429 and b"Send this again" in answer
+    with pytest.raises(ConnectionError):  # followers of files and containers wait as well
+        server.collector.lines("a", [b"x"], [time.time()])
+    logs.seal()
+    assert ask(server, "POST", "/loki/api/v1/push", body)[0] == 204
+    assert sum(logs.count(app="a").values()) == 40
+
+
+def test_the_server_ends_soon_although_much_is_waiting(tmp_path):
+    collector = Collector(MetricsStore(tmp_path / "m.db"))
+    collector.look = lambda *_a: time.sleep(0.2)
+    for _ in range(100):
+        collector.lines("a", [b"INFO x"], [time.time()])
+    stop = threading.Event()
+    stop.set()
+    began = time.monotonic()
+    collector.work(stop, process=False)
+    assert time.monotonic() - began < 10

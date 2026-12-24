@@ -47,6 +47,10 @@ jobs:
         continue-on-error: true
         run: pytest tests/test_logs.py tests/test_channels.py tests/test_models.py tests/test_report.py tests/test_info_findings.py -q
 
+      - name: Verify replay, live and load checks
+        continue-on-error: true
+        run: pytest tests/test_replay.py tests/test_live_app.py tests/test_broken_surroundings.py -q
+
   install-ps1-lint:
     name: Lint install.ps1 (PSScriptAnalyzer)
     runs-on: windows-latest

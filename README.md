@@ -134,14 +134,25 @@ Every model is tested on lines it has not seen, kept as a version, encrypted, an
 
 ```bash
 loglens debug pytest -q          # the line that caused the error, not only the line where it broke
+loglens debug --record run.json pytest -q    # record a run, then walk back from the error: loglens replay run.json
 loglens blame pytest -q          # the change that broke it, with proof
 loglens undo                     # take out only that change
 loglens review                   # mistakes and security holes in what you are about to push
 ```
 
-Also in the editor, with the [extension for VS Code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md):
+### Watch it while you change it
 
-![An error in VS Code: the line that caused it and the line where it broke](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/editor.png)
+```bash
+loglens live "npm run dev" --url http://localhost:3000/    # program, logs, containers: what began after which change?
+loglens load http://localhost:3000/ --find-limit           # how many users does it take?
+```
+
+### In VS Code
+
+A debugger that goes backwards from the error to its cause, and Live, with the
+[extension for VS Code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md):
+
+![The recorded run in VS Code: the time line, the cause and every value of a variable](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/replay.png)
 
 ## Accuracy and speed
 
@@ -188,7 +199,7 @@ Read [what is protected and what is not](https://github.com/LoglensAI/LogLens-AI
 |---|---|
 | **Start** | [Installation](https://github.com/LoglensAI/LogLens-AI/blob/main/INSTALL.md) · [All commands](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/DOCUMENTATION.md) · [Docker](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/DOCKER.md) |
 | **Monitor** | [Agent, containers, alerts](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AGENT.md) · [SDK](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/SDK.md) · [Grafana and metrics](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/METRICS.md) · [Training](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/TRAINING.md) |
-| **Develop** | [Debugging](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/DEBUGGING.md) · [Blame and undo](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BLAME.md) · [Review](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/REVIEW.md) · [AI-written code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AI_CODE.md) · [VS Code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md) |
+| **Develop** | [Debugging](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/DEBUGGING.md) · [Live and load checks](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/LIVE.md) · [Blame and undo](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BLAME.md) · [Review](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/REVIEW.md) · [AI-written code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AI_CODE.md) · [VS Code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md) |
 | **Operate** | [Companies](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/ENTERPRISE.md) · [Security](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/SECURITY_MODEL.md) · [Automation](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AUTOMATION.md) · [Benchmarks](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BENCHMARK.md) |
 
 ## Reviews

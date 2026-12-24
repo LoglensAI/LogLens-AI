@@ -53,6 +53,8 @@ def stored() -> Iterator[Stored]:
         yield _describe(path, "review index")
     for path in sorted((_vault.home() / "cache").glob("synonyms.json")):
         yield _describe(path, "synonyms")
+    for path in (_vault.home() / "cache").glob("load.json"):
+        yield _describe(path, "load checks")
 
 
 def _describe(path: Path, name: str) -> Stored:

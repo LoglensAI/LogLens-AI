@@ -177,7 +177,7 @@ def test_every_kind_of_file_is_rotated_and_deleted(tmp_path, monkeypatch):
     places = {
         "baseline x": "s/x.json", "model": "s/trained/shop/v0001.model", "training rows": "s/models/a.buffer.npz",
         "results": "r/a.loglens.json", "event": "s/events/shop/a.event",
-        "review index": "s/review/a.index", "synonyms": "s/cache/synonyms.json",
+        "review index": "s/review/a.index", "synonyms": "s/cache/synonyms.json", "load checks": "s/cache/load.json",
         "usual": "s/usual/apps/a-shop-1.usual",
     }  # fmt: skip
     # Whoever adds a kind of file to the code has to add it here and to stored_data.py.
@@ -198,7 +198,7 @@ def test_every_kind_of_file_is_rotated_and_deleted(tmp_path, monkeypatch):
     monkeypatch.setenv("LOGLENS_KEY", "second key, long enough")
     for name, place in places.items():
         assert _vault.load(tmp_path / place, name) == name.encode()
-    assert "8 files, 8 encrypted" in loglens("vault", "status").output
+    assert "9 files, 9 encrypted" in loglens("vault", "status").output
     assert loglens("vault", "purge", "--older-than", "0d", "--yes").exit_code == 0
     assert not any((tmp_path / p).exists() for p in places.values())
 

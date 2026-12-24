@@ -45,6 +45,11 @@ def load_baseline(key: str, state_dir: str | None = None) -> dict | None:
     return None
 
 
+def check_key() -> None:
+    """Raises KeyFileError when nothing could be saved with the key that is there."""
+    _vault.encrypt(b"", "check")
+
+
 def save_baseline(key: str, baseline: dict, state_dir: str | None = None) -> str:
     directory = state_dir or default_state_dir()
     path = os.path.join(directory, f"{key}.json")

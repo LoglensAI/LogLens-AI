@@ -15,8 +15,10 @@ import io
 import lzma
 import os
 import shutil
+import sys
 import tempfile
-from typing import IO
+import zlib
+from typing import IO, Any
 
 _COMPRESSORS = (
     (b"\x1f\x8b", "gzip", gzip.open),
@@ -44,10 +46,45 @@ def _compression(path: str) -> tuple[str | None, object | None]:
     return None, None
 
 
+_told: set[str] = set()
+
+
+class _Compressed(io.RawIOBase):
+    """A compressed file. When it is cut off or damaged, everything before that is still read."""
+
+    def __init__(self, path: str, raw: IO[bytes]):
+        self._path, self._raw, self._got = path, raw, False
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        try:
+            data = self._raw.read1(len(buffer))  # type: ignore[attr-defined]
+        except (EOFError, zlib.error, lzma.LZMAError, OSError) as exc:
+            if not self._got:
+                raise OSError(f"compressed file is damaged from its beginning: {exc}") from exc
+            if self._path not in _told:
+                _told.add(self._path)
+                print(
+                    f"[LogLens] {self._path} is cut off or damaged. "
+                    "Everything before that place was read.",
+                    file=sys.stderr,
+                )
+            return 0
+        self._got = self._got or bool(data)
+        buffer[: len(data)] = data
+        return len(data)
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
+
+
 def _open_raw(path: str) -> IO[bytes]:
     _name, opener = _compression(path)
     if opener is not None:
-        return opener(path, "rb")  # type: ignore[operator]
+        return io.BufferedReader(_Compressed(path, opener(path, "rb")), 1 << 16)  # type: ignore[operator]
     return open(path, "rb")
 
 

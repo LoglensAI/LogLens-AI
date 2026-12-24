@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import glob
 import http.client
+import io
 import json
 import logging
 import os
@@ -277,6 +278,9 @@ class FileFollower:
 # --------------------------------------------------------------------------- #
 
 
+DOCKER = "npipe:////./pipe/docker_engine" if os.name == "nt" else "unix:///var/run/docker.sock"
+
+
 class _UnixConnection(http.client.HTTPConnection):
     def __init__(self, path: str, timeout: float | None):
         super().__init__("localhost", timeout=timeout)
@@ -288,6 +292,42 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock.connect(self._path)
 
 
+class _Pipe:
+    """The named pipe of Docker on Windows, with as much of a socket as HTTP needs."""
+
+    def __init__(self, path: str):
+        for tries in range(20):
+            try:
+                self._fh = open(path, "r+b", buffering=0)  # noqa: SIM115 — lives as long as the answer
+                return
+            except OSError as exc:
+                if (
+                    getattr(exc, "winerror", 0) != 231 or tries == 19
+                ):  # all ends of the pipe are busy
+                    raise
+                time.sleep(0.05)
+
+    def sendall(self, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            view = view[self._fh.write(view) or 0 :]
+
+    def makefile(self, *_a: Any, **_k: Any) -> io.BufferedReader:
+        return io.BufferedReader(self._fh)
+
+    def close(self) -> None:
+        """The answer still reads from it; it is closed together with that."""
+
+
+class _PipeConnection(http.client.HTTPConnection):
+    def __init__(self, path: str):
+        super().__init__("localhost")
+        self._path = path
+
+    def connect(self) -> None:
+        self.sock = _Pipe(self._path)
+
+
 class DockerFollower:
     """Follows the output of every container on this computer, also of ones that start later.
 
@@ -295,7 +335,7 @@ class DockerFollower:
     """
 
     def __init__(self, places: Places, address: str = "", only: list[str] | None = None):
-        self.address = address or os.environ.get("DOCKER_HOST") or "unix:///var/run/docker.sock"
+        self.address = address or os.environ.get("DOCKER_HOST") or DOCKER
         self.places, self.only = places, only or []
         self._running: dict[str, threading.Thread] = {}
         self._began = time.time()
@@ -303,8 +343,11 @@ class DockerFollower:
 
     def _ask(self, path: str, timeout: float | None = 10) -> http.client.HTTPResponse:
         where = urlsplit(self.address)
+        c: http.client.HTTPConnection
         if where.scheme == "unix":
-            c: http.client.HTTPConnection = _UnixConnection(where.path, timeout)
+            c = _UnixConnection(where.path, timeout)
+        elif where.scheme == "npipe":
+            c = _PipeConnection(where.path.replace("/", "\\"))
         elif where.scheme in ("tcp", "http") and where.hostname:
             c = http.client.HTTPConnection(where.hostname, where.port or 2375, timeout=timeout)
         else:

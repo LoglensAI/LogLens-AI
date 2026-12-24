@@ -4,6 +4,7 @@ const vscode = require("vscode");
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
+const { Tools } = require("./src/tools");
 
 let client = null;
 let command = "";
@@ -219,6 +220,20 @@ function activate(context) {
   });
   add("loglens.review", review);
   add("loglens.shipCheck", () => run(["ship", "check"]));
+  add("loglens.rewind", () => run(["rewind"]));
+  add("loglens.logcheck", () => run(["logcheck", "."]));
+  add("loglens.explainLog", async (uri) => {
+    const [file] = uri && uri.fsPath ? [uri] : await vscode.window.showOpenDialog({ title: "Which log?", defaultUri: folder() ? vscode.Uri.file(folder()) : undefined }) || [];
+    if (file) run(["analyze", file.fsPath]);
+  });
+  const api = { command: () => command, folder, install, open: openError };
+  const live = require("./src/live").register(context, api);
+  require("./src/replay").register(context, api);
+  require("./src/load").register(context, api, live);
+  require("./src/plans").register(context);
+  let soon = null;
+  live.listeners.add((e) => { if (e.type === "error" && !soon) soon = setTimeout(() => { soon = null; errors.load(); }, 3000); });
+  context.subscriptions.push(vscode.window.registerTreeDataProvider("loglens.tools", new Tools()));
   add("loglens.refresh", () => errors.load());
   add("loglens.openError", openError);
   add("loglens.install", install);

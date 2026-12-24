@@ -22,7 +22,7 @@ from loglens.interface.run_cmd import _ago, _split, execute, seal_or_stop
 _SHIM = Path(__file__).resolve().parents[1] / "shim"
 
 
-def debug_env(out: str, steps_in: str = "") -> dict[str, str]:
+def debug_env(out: str, steps_in: str = "", record: str = "") -> dict[str, str]:
     """The environment in which a Python program tells us about its exceptions."""
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(_SHIM), env.get("PYTHONPATH")) if p)
@@ -32,6 +32,8 @@ def debug_env(out: str, steps_in: str = "") -> dict[str, str]:
     env["LOGLENS_DEBUG_CULPRIT"] = str(_SHIM.parent / "detection" / "culprit.py")
     if steps_in:
         env["LOGLENS_DEBUG_STEPS"] = steps_in
+    if record:
+        env["LOGLENS_RECORD"] = record
     return env
 
 
@@ -100,6 +102,9 @@ def debug(
     ),
     open_editor: bool = typer.Option(False, "--open", help="Open the line in your editor."),
     as_json: bool = typer.Option(False, "--json", help="Print the findings as JSON at the end."),
+    record: Path = typer.Option(
+        None, "--record", help="Write the whole run to this file, for `loglens replay` (slower)."
+    ),
 ) -> None:
     """Run a command and find the line that caused its error.
 
@@ -121,7 +126,7 @@ def debug(
     root = git_root(os.getcwd()) or os.getcwd()
     with tempfile.TemporaryDirectory(prefix="loglens-debug-") as folder:
         out = os.path.join(folder, "found.jsonl")
-        env = debug_env(out, root if steps else "")
+        env = debug_env(out, root if steps or record else "", folder if record else "")
         if sealed or ui.must_seal():
             from loglens.infrastructure.seal import clean_env
 
@@ -132,6 +137,8 @@ def debug(
             env = {**clean_env(env), **wanted}
         code, lines, _seconds = execute(argv, shell, env)
         found = read_findings(out)
+        if record:
+            _keep_recording(folder, record)
     if not found and code != 0:
         found = from_output(lines, root)
     if as_json:
@@ -153,6 +160,77 @@ def debug(
     if open_editor:
         _open(found[-1])
     raise typer.Exit(code)
+
+
+def _keep_recording(folder: str, target: Path) -> None:
+    from loglens import _vault
+    from loglens.application.replay import RecordingError, newest
+
+    kept = newest(folder)
+    if kept is None or kept.path is None:
+        raise RecordingError("No line of a Python file in this project ran, so nothing was kept.")
+    _vault.write_private(target, kept.path.read_bytes())
+    ui.err.print(
+        f"[dim]The run is in {escape(str(target))}: loglens replay {escape(str(target))}[/dim]"
+    )
+
+
+def replay(
+    file: Path = typer.Argument(None, help="A recording of `loglens debug --record`."),
+    var: str = typer.Option(
+        "", "--var", help="Every value of this variable, as FUNCTION.NAME or NAME."
+    ),
+    last: int = typer.Option(20, "--last", min=1, help="Show this many steps before the end."),
+    dap: bool = typer.Option(False, "--dap", hidden=True),
+) -> None:
+    """Walk back through a run that is over: what each line changed, up to the error.
+
+    In VS Code this is a debugger that also goes backwards: "Record and Replay" in the Run view.
+    Other editors with the Debug Adapter Protocol start [cyan]loglens replay --dap[/cyan].
+
+    Example: [cyan]loglens debug --record run.json pytest -q[/cyan], then [cyan]loglens replay run.json[/cyan]
+    """
+    if dap:
+        from loglens.interface.dap import main
+
+        raise typer.Exit(main())
+    if file is None:
+        ui.stop("Say which recording: loglens replay run.json", 2)
+    from loglens.application.replay import RAISED, Recording, text_of
+
+    run = Recording.load(file)
+    if var:
+        function, _, name = var.rpartition(".")
+        rows = [
+            (step, row, run.frames[frame][1])
+            for frame in run.frames
+            if not function
+            or run.frames[frame][1].rpartition(".")[2] == function.rpartition(".")[2]
+            for step, *row in run.history(frame, name)
+        ]
+        if not rows:
+            ui.stop(f"There is no variable {var} in this recording.")
+        for _step, (line, value), where in sorted(rows, key=lambda r: r[0]):
+            ui.out.print(f"{where}:{line}  {text_of(value)}", markup=False)
+        return
+    at = run.error()
+    end = at if at is not None else run.last()
+    shown = [i for i in range(end + 1) if run.events[i][2] in (0, RAISED)][-last:]
+    for i in shown:
+        frame, line, kind, _before, extra = run.events[i]
+        changed = run.result(i) if i < end else {}
+        now = ", ".join(f"{k} = {text_of(v)}" for k, v in (changed or {}).items() if v is not None)
+        place = f"{os.path.basename(run.file(i))}:{line}"
+        text = linecache.getline(run.file(i), line).strip()
+        ui.out.print(f"{place:<18} {'  ' * min(run.depth(frame), 12)}{text}", markup=False)
+        if now:
+            ui.out.print(
+                f"[dim]{'':<18} {'  ' * min(run.depth(frame), 12)}→ {escape(now[:300])}[/dim]"
+            )
+        if kind == RAISED:
+            ui.out.print(f"[red]{'':<18} {escape(str(extra))}[/red]")
+    if run.found:
+        show_finding({"count": 1, **run.found[-1][1]}, run.folder)
 
 
 def remember(found: list[dict[str, Any]], root: str) -> None:
@@ -326,4 +404,5 @@ def errors(
 
 def register(app: typer.Typer) -> None:
     app.command(context_settings=dict(ui.PASS_THROUGH), rich_help_panel=ui.EVERYDAY)(debug)
+    app.command(rich_help_panel=ui.EVERYDAY)(replay)
     app.command(rich_help_panel=ui.EVERYDAY)(errors)

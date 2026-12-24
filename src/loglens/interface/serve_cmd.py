@@ -169,7 +169,7 @@ def serve(
                     store.purge(keep_days)
                     if logs is not None:
                         logs.purge(keep_days, int(max_gb * 1e9))
-                    next_purge = time.monotonic() + 3600
+                    next_purge = time.monotonic() + 300
             except Exception as exc:  # noqa: BLE001 — keep going; the next round may work
                 ui.err.print(f"[LogLens] {exc}", markup=False)
 

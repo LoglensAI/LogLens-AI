@@ -31,11 +31,12 @@ New here? Install LogLens, run `loglens demo`, then `loglens analyze` on a log o
 
 | Page | What you find there |
 |---|---|
-| [Debugging](DEBUGGING.md) | The line that caused an error |
+| [Debugging](DEBUGGING.md) | The line that caused an error; record a run and walk through it backwards |
+| [Live and load checks](LIVE.md) | Your application, its logs and containers while you change it; how many users it takes |
 | [Find what broke it](BLAME.md) | The change that broke a command, with proof |
 | [Code review](REVIEW.md) | Mistakes and security holes in a change |
 | [AI-written code](AI_CODE.md) | What do the tests really check? Going back to a working state; assistants |
-| [VS Code and other editors](EDITOR.md) | Causes of errors at the line itself |
+| [VS Code and other editors](EDITOR.md) | Causes of errors at the line itself, a debugger that goes backwards, Live |
 | [Project standards](PROJECT.md) | `.loglens.toml`, checks, the same tools for everyone |
 
 ## Operate

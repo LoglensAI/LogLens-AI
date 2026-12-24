@@ -22,9 +22,9 @@ _ENV = {
 
 # The first screen of a new user: what is needed most, at the top. Hidden commands work as before.
 PANELS = {
-    "Look into logs": ("analyze", "explain", "watch", "logs", "ask", "analyze-multi", "cluster", "timeline", "explore", "demo"),
+    "Look into logs": ("analyze", "explain", "watch", "live", "logs", "ask", "analyze-multi", "cluster", "timeline", "explore", "demo"),
     "Watch all the time": ("agent", "serve", "grafana", "setup", "setup-js", "ship", "why", "guard"),
-    "While you write code": ("run", "blame", "undo", "fixes", "debug", "errors", "dev", "prove", "rewind", "review", "logcheck", "lsp", "mcp"),
+    "While you write code": ("run", "blame", "undo", "fixes", "debug", "replay", "load", "errors", "dev", "prove", "rewind", "review", "logcheck", "lsp", "mcp"),
     "Teach it your logs": ("train", "models"),
     "For a team": ("check", "same", "flow", "autopilot", "fleet"),
     "Safety": ("seal", "audit", "vault"),

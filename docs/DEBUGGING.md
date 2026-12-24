@@ -43,6 +43,36 @@ that matters; it does not follow values there.
 It uses no AI and sends nothing anywhere. It can be wrong when a value travels through a library, a list or a global
 variable. Then it says where the trail ends instead of guessing.
 
+## Record a run and walk through it: `loglens debug --record`, `loglens replay`
+
+A debugger stops before the error, if you know where. This one records the run and lets you walk back from the error.
+
+```bash
+loglens debug --record run.json pytest -q    # runs once
+loglens replay run.json                      # the last lines before the error, with what each changed
+loglens replay run.json --var total.cost     # every value of one variable
+```
+
+```
+app.py:18              for item in items:
+                       → item = Item(name='pot', count=1, api_key=<hidden>)
+app.py:19              cost = price(item)
+                       → cost = None
+app.py:20              result += cost * item.count
+                       TypeError: unsupported operand type(s) for *: 'NoneType' and 'int'
+```
+
+In VS Code this is a real debugger with "step back", "run back to the breakpoint" and a time line: [EDITOR.md](EDITOR.md).
+Other editors with the Debug Adapter Protocol start `loglens replay --dap`.
+
+* **For Python 3.10 and newer.** It records the files of the project, not of libraries. The last 100,000 lines that ran are kept
+  (`LOGLENS_RECORD_STEPS`).
+* **It makes the program slower**: about 25 millionths of a second for each line of your code. Tests and requests are fine; for a
+  long calculation use a smaller input.
+* **A recording holds values of your variables.** Names such as `password`, `token` or `api_key` are hidden, others are not. Look at
+  it before you give it to someone. Only you can read the file.
+* It records what happened. Nothing runs again when you walk through it, and you cannot change a value.
+
 ## `loglens dev <command>`
 
 For a dev server or watcher. It runs as always, and under each error two lines say where the wrong value came from. The

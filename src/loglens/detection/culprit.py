@@ -27,6 +27,7 @@ import sysconfig
 import types
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
 MAX_STEPS = 12
@@ -178,14 +179,14 @@ def show(value: Any, limit: int = 100, depth: int = 0) -> str:
         name, size = kind.__name__, len(value)
         if size == 0 or depth:
             return f"empty {name}" if size == 0 else f"{name} of {size}"
-        inside = ", ".join(show(v, 30, depth + 1) for v in list(value)[:4])
+        inside = ", ".join(show(v, 30, depth + 1) for v in islice(value, 4))
         return f"{name} of {size}: {inside}" + ("…" if size > 4 else "")
     if kind is dict:
         if not value or depth:
             return "empty dict" if not value else f"dict of {len(value)}"
         inside = ", ".join(
             f"{show(k, 30, 1)}: {'<hidden>' if _is_secret(k) else show(v, 30, 1)}"
-            for k, v in list(value.items())[:5]
+            for k, v in islice(value.items(), 5)
         )
         return f"dict of {len(value)}: {inside}" + ("…" if len(value) > 5 else "")
     if isinstance(value, (types.FunctionType, types.MethodType, type, types.ModuleType)):

@@ -14,6 +14,8 @@
 | find the cause of an error | `debug`, `dev`, `errors` | [DEBUGGING.md](DEBUGGING.md) |
 | find what broke a command | `run`, `blame`, `undo`, `fixes` | [BLAME.md](BLAME.md) |
 | check a change | `review`, `prove`, `rewind`, `mcp` | [REVIEW.md](REVIEW.md), [AI_CODE.md](AI_CODE.md) |
+| walk backwards from an error | `debug --record`, `replay` | [DEBUGGING.md](DEBUGGING.md) |
+| see what a change does to the running application | `live`, `load` | [LIVE.md](LIVE.md) |
 | use it in the editor | `lsp`, VS Code | [EDITOR.md](EDITOR.md) |
 | have one standard for a project | `check`, `same`, `logcheck`, `config`, `.loglens.toml` | [PROJECT.md](PROJECT.md) |
 | deploy | `ship check`, `ship watch` | [below](#ship) |

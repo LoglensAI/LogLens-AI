@@ -70,6 +70,8 @@ policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy
 * **Two tokens:** `LOGLENS_TOKEN` may do everything, `LOGLENS_SEND_TOKEN` may only send.
 * **Limits:** 16 MB per request (after unpacking), 64 requests at the same time, 512 connections, 200,000 time series, 10 GB of logs
   (`--max-gb`), 15 days (`--keep-days`).
+* When more comes in than can be stored, the server answers 429 with `Retry-After`, and memory stays level. Collectors
+  that follow this, such as the OpenTelemetry Collector, send again; followed files and containers wait.
 * **Size:** about 300,000 log lines a second, or 27,000 metric samples a second, and 200 MB of memory on two processor cores.
 * **Loss:** a line that was confirmed is on disk. 10 million lines were sent while the server was killed again and again; none was missing.
 * **Backup:** copy the state folder while the server is stopped, or use a snapshot of the volume.
