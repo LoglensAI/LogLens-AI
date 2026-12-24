@@ -5,6 +5,7 @@ const vscode = require("vscode");
 const fs = require("fs");
 const path = require("path");
 const { html, options } = require("./page");
+const { LIMITS } = require("./plans");
 
 const TYPE = "loglens";
 
@@ -39,8 +40,35 @@ async function configuration(root, file, test) {
   return test !== undefined && isTest(file) ? { ...base, command: [exe, "-m", "pytest", "-q", "-p", "no:cacheprovider", test ? `${file}::${test}` : file] } : { ...base, python: exe, program: file };
 }
 
-const BODY = `<div class="row"><button id="back" title="To the last breakpoint or error before">◀ Run back</button><button id="cause">Go to the cause</button><button id="save" class="quiet">Save the run</button></div>
-<div id="strip" role="slider" tabindex="0" aria-label="Step of the run" aria-valuemin="1"></div><p id="where" aria-live="polite"></p><ul id="errors"></ul><div id="values"></div><div id="tip" role="tooltip" hidden></div>`;
+const BODY = `<div class="row" id="acts"></div><div id="strip" role="slider" tabindex="0" aria-label="Step of the run" aria-valuemin="1"></div><p id="where" class="dim" aria-live="polite"></p><ul id="errors"></ul><div id="values"></div>`;
+
+/** The last runs, so that one can be looked at again. They hold values, so only this user may read them. */
+class Runs {
+  constructor(context, changed) {
+    this.folder = path.join((context.globalStorageUri || { fsPath: "" }).fsPath || require("os").tmpdir(), "runs");
+    this.state = context.workspaceState; this.changed = changed;
+  }
+  list() { return (this.state ? this.state.get("runs", []) : []).filter((r) => fs.existsSync(r.file)); }
+  place(name) {
+    fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
+    const id = `${Date.now().toString(36)}`;
+    this.next = { id, name, file: path.join(this.folder, `${id}.json`), time: Date.now() / 1000 };
+    return this.next.file;
+  }
+  async keep(at) {
+    const r = this.next;
+    if (!r || !fs.existsSync(r.file)) return;
+    this.next = null;
+    const all = [{ ...r, error: at.errors.length ? at.errors[at.errors.length - 1].error : "" }, ...this.list()];
+    for (const old of all.splice(LIMITS.runs)) fs.rmSync(old.file, { force: true });
+    await this.state.update("runs", all);
+    this.changed();
+  }
+  async open(id) {
+    const r = this.list().find((x) => x.id === id);
+    if (r) await vscode.debug.startDebugging((vscode.workspace.workspaceFolders || [])[0], { type: TYPE, request: "attach", name: r.name, recording: r.file });
+  }
+}
 
 class Replay {
   constructor(context, api) {
@@ -56,7 +84,7 @@ class Replay {
     this.view = view;
     view.webview.options = options(this.context);
     view.webview.onDidReceiveMessage((m) => this.onMessage(m));
-    view.webview.html = html(view.webview, this.context, "timeline", BODY);
+    view.webview.html = html(view.webview, this.context, "timeline", ["timeline.js"], BODY);
     view.onDidDispose(() => { this.view = null; });
   }
   async onMessage(m) {
@@ -64,12 +92,15 @@ class Replay {
     if (m.do === "go") await this.ask("goto", { threadId: 1, targetId: Number(m.step) + 1 });
     if (m.do === "back") await this.ask("reverseContinue", { threadId: 1 });
     if (m.do === "cause") await this.ask("loglens/cause", {});
+    if (m.do === "record") await vscode.commands.executeCommand("loglens.replayFile");
+    if (m.do === "premium") await vscode.commands.executeCommand("loglens.plans");
     if (m.do === "save") await vscode.commands.executeCommand("loglens.replay.save");
     if (m.do === "forget") { this.followed.delete(m.name); await this.refresh(); }
   }
   async stopped(at) {
     const fresh = !this.at || this.at.steps !== at.steps;
     this.at = at;
+    if (fresh) await this.api.runs.keep(at);
     this.decorate();
     if (fresh) { // bring the time line up once, and leave the cursor in the code
       await vscode.commands.executeCommand("loglens.timeline.focus");
@@ -152,7 +183,11 @@ function register(context, api) {
           return configuration(root, editor.document.fileName, isTest(editor.document.fileName) ? "" : undefined);
         }
         config.internalConsoleOptions = config.internalConsoleOptions || "neverOpen"; // the time line comes up instead
-        if (config.request === "launch" && config.program && !config.python) config.python = await python(root);
+        if (config.request === "launch") {
+          if (config.program && !config.python) config.python = await python(root);
+          if (!config.save) config.save = api.runs.place(config.name || "Run");
+          config.maxSteps = Math.min(Number(config.maxSteps) || LIMITS.steps, LIMITS.steps);
+        }
         return config;
       },
     }),
@@ -193,4 +228,4 @@ function register(context, api) {
   return replay;
 }
 
-module.exports = { register, places, isTest, configuration, inlineValues, samePath };
+module.exports = { register, Runs, places, isTest, configuration, inlineValues, samePath };

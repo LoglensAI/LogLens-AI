@@ -152,6 +152,8 @@ loglens load http://localhost:3000/ --find-limit           # how many users does
 A debugger that goes backwards from the error to its cause, and Live, with the
 [extension for VS Code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md):
 
+![The LogLens window in VS Code: what is wrong right now, and every tool in the menu](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/window.png)
+
 ![The recorded run in VS Code: the time line, the cause and every value of a variable](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/replay.png)
 
 ## Accuracy and speed

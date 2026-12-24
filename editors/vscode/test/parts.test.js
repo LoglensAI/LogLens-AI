@@ -71,9 +71,10 @@ test("shows values of names, not of words in texts and calls", () => {
   assert.deepEqual(got.map((v) => v.name), ["items", "x", "item", "x"]);
 });
 
-test("asks the load check for what was typed, and for nothing else", () => {
-  assert.deepEqual(argumentsFor({ url: "http://localhost/", users: "9999", seconds: "-4" }), ["load", "http://localhost/", "--json", "--for", "1s", "--users", "2000"]);
-  assert.deepEqual(argumentsFor({ url: "http://a/", seconds: 5, limit: true, mine: true }), ["load", "http://a/", "--json", "--for", "5s", "--find-limit", "--mine"]);
+test("asks the load check for what was typed, within the limits, and for nothing else", () => {
+  assert.deepEqual(argumentsFor({ url: "http://localhost/", users: "9999", seconds: "-4" }), ["load", "http://localhost/", "--json", "--for", "1s", "--users", "100"]);
+  assert.deepEqual(argumentsFor({ url: "http://a/", seconds: 500, limit: true, mine: true }), ["load", "http://a/", "--json", "--for", "60s", "--find-limit", "--most", "100", "--mine"]);
+  assert.deepEqual(argumentsFor({ url: "http://a/", users: 500, seconds: 500 }, Infinity).slice(-4), ["--for", "500s", "--users", "500"]); // the terminal has no limit
   for (const url of ["--mine", "file:///etc/passwd", "http://a/ --body x"]) assert.throws(() => argumentsFor({ url }));
 });
 
@@ -84,14 +85,18 @@ test("the manifest and the files fit together", () => {
     assert(fs.existsSync(path.join(__dirname, "..", step.media.markdown)), step.media.markdown);
     for (const m of step.description.matchAll(/command:([\w.]+)/g)) assert(names.has(m[1]), m[1]);
   }
-  for (const page of ["live", "load", "plans", "timeline"]) assert(fs.existsSync(path.join(__dirname, "..", "media", `${page}.js`)));
+  for (const file of [...require("../src/window").SCRIPTS, "ui.js", "ui.css", "side.js", "timeline.js", "fonts/HankenGrotesk.woff2"]) assert(fs.existsSync(path.join(__dirname, "..", "media", file)), file);
 });
 
 test("pages show text only as text", () => {
   const media = path.join(__dirname, "..", "media");
-  for (const f of fs.readdirSync(media).filter((x) => x.endsWith(".js"))) assert(!/innerHTML|insertAdjacentHTML|document\.write|\beval\b/.test(fs.readFileSync(path.join(media, f), "utf8")), f);
+  for (const f of fs.readdirSync(media, { recursive: true }).filter((x) => x.endsWith(".js"))) assert(!/innerHTML|insertAdjacentHTML|document\.write|\beval\b/.test(fs.readFileSync(path.join(media, f), "utf8")), f);
 });
 
-test("what is planned says so", () => {
-  assert(plans.FREE.length >= 7 && plans.PLANNED.every(([, , plan]) => ["Solo", "Team", "Business"].includes(plan)));
+test("every tool says what is free and what is planned", () => {
+  assert.equal(plans.PLANS.length, 4);
+  for (const [name, s] of Object.entries(plans.SCOPE)) {
+    assert(s.free && s.adds.length, name);
+    for (const [what, plan, state] of s.adds) assert(what && ["Solo", "Team", "Business"].includes(plan) && ["In testing", "Planned"].includes(state), `${name}: ${what}`);
+  }
 });

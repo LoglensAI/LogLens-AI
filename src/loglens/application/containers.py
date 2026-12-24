@@ -172,10 +172,11 @@ class Containers:
                 "exit_code": inner.get("ExitCode"),
                 "ports": sorted({p["PublicPort"] for p in c.get("Ports") or [] if p.get("PublicPort")}),
                 "problem": wrong, "advice": helps,
+                "limit": int((info.get("HostConfig") or {}).get("Memory") or 0),  # 0: none of its own
             }  # fmt: skip
             if usage and state == "running":
                 one |= self._usage(number)
-                limit = int((info.get("HostConfig") or {}).get("Memory") or 0)
+                limit = one["limit"]
                 if limit and one.get("memory", 0) > 0.9 * limit and not wrong:
                     one["problem"] = f"It uses {one['memory'] / limit:.0%} of its memory limit ({size(limit)})."  # fmt: skip
                     one["advice"] = "At 100% it is killed. Raise the limit or find what grows."

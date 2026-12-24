@@ -265,6 +265,13 @@ def live(
             stop.set()
             for p in programs:
                 p.stop()
+    if as_json:  # a thread waits for standard input, and Python cannot shut down around that
+        with writing:
+            try:
+                sys.stdout.flush()
+            except (OSError, ValueError):
+                pass
+            os._exit(0)
 
 
 def _whole(pattern: str) -> str:
@@ -308,6 +315,7 @@ def load(
     users: int = typer.Option(10, "--users", "-u", min=1, max=2000, help="How many ask at the same time."),
     for_: str = typer.Option("10s", "--for", help="How long: 10s, 2m."),
     find_limit: bool = typer.Option(False, "--find-limit", help="More and more users, until it gets slow or fails."),
+    most: int = typer.Option(512, "--most", min=1, max=2000, help="With --find-limit: stop at this many users."),
     method: str = typer.Option("GET", "--method", "-X", help="GET, POST, ..."),
     header: list[str] = typer.Option([], "--header", "-H", help='Such as "Authorization: Bearer x". Repeat for more.'),
     body: str = typer.Option("", "--body", help="Text to send, or @file."),
@@ -349,10 +357,12 @@ def load(
         elif event["type"] == "stage":
             ui.out.print(f"{event['users']:>5} users  {event['per_second']:>8,.0f} per second  half in {event['p50']:>5.0f} ms  p95 {event['p95']:>6.0f} ms  {event['failed_share']:.1%} failed")  # fmt: skip
 
-    most = max_failed / 100
+    allowed = max_failed / 100
     if find_limit:
         plan.seconds = min(seconds, 5.0)
-        found = check.find_limit(plan, max_p95=max_p95 or 1_000, max_failed=most, tell=tell)
+        found = check.find_limit(
+            plan, max_p95=max_p95 or 1_000, max_failed=allowed, most=most, tell=tell
+        )
         if as_json:
             print(json.dumps({"type": "limit", **found}))
         elif found["best"]:
@@ -366,7 +376,7 @@ def load(
     earlier = check.before(plan)
     result = check.run(plan, tell)
     bad = []
-    if not result["requests"] or result["failed_share"] > most:
+    if not result["requests"] or result["failed_share"] > allowed:
         bad.append(f"{result['failed_share']:.1%} of the requests failed. {_problems(result)}")
     if max_p95 and result["p95"] > max_p95:
         bad.append(f"one of twenty waited over {result['p95']:.0f} ms, allowed are {max_p95:.0f}")

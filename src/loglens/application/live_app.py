@@ -142,7 +142,7 @@ class LiveApp:
             if f.line and not f.is_library
         ]
         places = [p for i, p in enumerate(places) if p not in places[:i]]
-        title, detail = a.message, ""
+        title, detail = whole(a), ""
         if "Traceback (most recent call last)" in a.message:  # the lines were joined with " | "
             first, *rest = a.message.split(" | ")
             title = f"{first}: {rest[-1]}" if rest and not first.startswith("Traceback") else (rest or [first])[-1]  # fmt: skip
@@ -266,6 +266,13 @@ class Check:
             "usual": round(statistics.median(self.usual), 1) if self.usual else 0,
             "said": self.said, "up": round(self.good / self.all, 4) if self.all else 0,
         }  # fmt: skip
+
+
+def whole(a: Anomaly) -> str:
+    """The message as it was written. In "ERROR disk is full" the parser takes "disk" for the name
+    of the program, which is right for many logs, but a person has to read the whole sentence."""
+    named = f"{a.service} {a.message}"
+    return named if a.service and named[:60] in (a.raw or "") else a.message
 
 
 def _same(problem: str) -> str:

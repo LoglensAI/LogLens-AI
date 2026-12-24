@@ -261,7 +261,9 @@ def ship_check(
         rows.append(
             (
                 "maybe",
-                f"{len(open_errors)} known errors are not fixed",
+                "1 known error is not fixed"
+                if len(open_errors) == 1
+                else f"{len(open_errors)} known errors are not fixed",
                 open_errors[0]["error"][:80],
             )
         )

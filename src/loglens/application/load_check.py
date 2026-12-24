@@ -249,12 +249,17 @@ def run(plan: Plan, tell: Callable[[Json], None] | None = None) -> Json:
 
 
 def find_limit(
-    plan: Plan, *, max_p95: float, max_failed: float, tell: Callable[[Json], None] | None = None
+    plan: Plan,
+    *,
+    max_p95: float,
+    max_failed: float,
+    most: int = 512,
+    tell: Callable[[Json], None] | None = None,
 ) -> Json:
     """Twice as many users each time, until it gets too slow, fails, or does no more per second."""
     stages: list[Json] = []
     users, why = 1, ""
-    while users <= 512:
+    while users <= most:
         stage = run(Plan(plan.address, users, plan.seconds, plan.method, plan.headers, plan.body, plan.timeout), tell)  # fmt: skip
         stage["ok"] = True
         stages.append(stage)
@@ -269,10 +274,16 @@ def find_limit(
             tell({"type": "stage", **stage})
         if why:
             break
-        users *= 2
+        if users >= most:
+            break
+        users = min(2 * users, most)
     good = [s for s in stages if s["ok"]]
     best = max(good, key=lambda s: s["per_second"]) if good else None
-    return {"stages": stages, "best": best, "why": why or "512 users were the most that were tried"}
+    return {
+        "stages": stages,
+        "best": best,
+        "why": why or f"{stages[-1]['users']} users were the most that were tried",
+    }
 
 
 # -- the run before --

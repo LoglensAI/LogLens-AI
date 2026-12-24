@@ -37,6 +37,7 @@ from loglens.interface import (
     agent_cmd,
     debug_cmd,
     dev_cmd,
+    doctor_cmd,
     fleet_cmd,
     live_cmd,
     machine_cmd,
@@ -3160,6 +3161,7 @@ app.add_typer(daemon_app, name="daemon")
 for _module in (
     run_cmd,
     debug_cmd,
+    doctor_cmd,
     live_cmd,
     dev_cmd,
     ship_cmd,

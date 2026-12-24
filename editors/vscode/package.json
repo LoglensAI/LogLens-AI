@@ -94,7 +94,7 @@
       },
       {
         "command": "loglens.prove",
-        "title": "Which of My Changes Do the Tests Check?…",
+        "title": "Which of My Changes Do the Tests Check?",
         "category": "LogLens"
       },
       {
@@ -235,7 +235,30 @@
       },
       {
         "command": "loglens.plans",
-        "title": "Free Now, and Planned",
+        "title": "See Premium",
+        "category": "LogLens"
+      },
+      {
+        "command": "loglens.open",
+        "title": "Open LogLens",
+        "category": "LogLens",
+        "icon": "$(home)"
+      },
+      {
+        "command": "loglens.showErrors",
+        "title": "Show All Errors",
+        "category": "LogLens",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "loglens.showContainers",
+        "title": "Show Containers",
+        "category": "LogLens",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "loglens.showReplay",
+        "title": "Show the Replay Debugger",
         "category": "LogLens"
       }
     ],
@@ -258,24 +281,21 @@
     "views": {
       "loglens": [
         {
-          "id": "loglens.live",
-          "name": "Live",
-          "contextualTitle": "LogLens Live"
+          "id": "loglens.home",
+          "name": "LogLens",
+          "type": "webview",
+          "contextualTitle": "LogLens"
         },
         {
           "id": "loglens.errors",
           "name": "Errors",
-          "contextualTitle": "LogLens"
+          "contextualTitle": "LogLens Errors"
         },
         {
           "id": "loglens.containers",
           "name": "Containers",
-          "contextualTitle": "LogLens Containers"
-        },
-        {
-          "id": "loglens.tools",
-          "name": "Tools",
-          "contextualTitle": "LogLens Tools"
+          "contextualTitle": "LogLens Containers",
+          "visibility": "collapsed"
         }
       ],
       "loglens-run": [
@@ -300,11 +320,6 @@
         "when": "!loglens.ready"
       },
       {
-        "view": "loglens.live",
-        "contents": "Your program, its log files, containers and web addresses in one place, with the change that came just before a problem.\n[Watch my application](command:loglens.live.start)",
-        "when": "loglens.ready && !loglens.live"
-      },
-      {
         "view": "loglens.containers",
         "contents": "State and memory of your containers, and why one ended.\n[Start](command:loglens.live.start)",
         "when": "loglens.ready && !loglens.live"
@@ -313,14 +328,19 @@
     "menus": {
       "view/title": [
         {
-          "command": "loglens.review",
-          "when": "view == loglens.errors",
+          "command": "loglens.open",
+          "when": "view == loglens.home",
           "group": "navigation@1"
         },
         {
-          "command": "loglens.shipCheck",
+          "command": "loglens.plans",
+          "when": "view == loglens.home",
+          "group": "1"
+        },
+        {
+          "command": "loglens.showErrors",
           "when": "view == loglens.errors",
-          "group": "navigation@2"
+          "group": "navigation@1"
         },
         {
           "command": "loglens.refresh",
@@ -328,29 +348,9 @@
           "group": "navigation@3"
         },
         {
-          "command": "loglens.live.show",
-          "when": "view == loglens.live && loglens.live",
+          "command": "loglens.showContainers",
+          "when": "view == loglens.containers",
           "group": "navigation@1"
-        },
-        {
-          "command": "loglens.live.address",
-          "when": "view == loglens.live",
-          "group": "navigation@2"
-        },
-        {
-          "command": "loglens.load",
-          "when": "view == loglens.live",
-          "group": "navigation@3"
-        },
-        {
-          "command": "loglens.live.stop",
-          "when": "view == loglens.live && loglens.live",
-          "group": "navigation@4"
-        },
-        {
-          "command": "loglens.live.start",
-          "when": "view == loglens.live && !loglens.live",
-          "group": "navigation@4"
         }
       ],
       "view/item/context": [
@@ -641,6 +641,17 @@
             ]
           },
           {
+            "id": "open",
+            "title": "See all tools in one window",
+            "description": "Every tool is one click away, with what is wrong right now in the middle.\n[Open LogLens](command:loglens.open)",
+            "media": {
+              "markdown": "media/open.md"
+            },
+            "completionEvents": [
+              "onCommand:loglens.open"
+            ]
+          },
+          {
             "id": "replay",
             "title": "Walk backwards from an error",
             "description": "Record a Python run once. You stand at the error, step back, and see where the wrong value comes from.\n[Record and replay the open file](command:loglens.replayFile)",
@@ -690,7 +701,7 @@
     ]
   },
   "scripts": {
-    "test": "node --test test/extension.test.js test/parts.test.js",
+    "test": "node --test test/extension.test.js test/parts.test.js test/pages.test.js",
     "vscode:prepublish": "esbuild extension.js --bundle --platform=node --target=node18 --external:vscode --minify --outfile=dist/extension.js",
     "package": "vsce package --no-dependencies"
   },
@@ -699,7 +710,8 @@
   },
   "devDependencies": {
     "@vscode/vsce": "^4.1.1",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0"
   },
   "overrides": {
     "@vscode/vsce": {

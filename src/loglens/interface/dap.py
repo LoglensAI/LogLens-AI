@@ -73,6 +73,8 @@ class Adapter:
 
     def send(self, message: Json) -> None:
         with self._write:
+            if self.gone:
+                return
             self._seq += 1
             body = json.dumps({"seq": self._seq, **message}, default=str).encode()
             try:
@@ -135,6 +137,8 @@ class Adapter:
                     break
         finally:
             self._kill()
+            with self._write:
+                self.gone = True
             self.folder.cleanup()
         return 0
 
@@ -708,4 +712,7 @@ _REQUESTS: dict[str, Callable[[Adapter, Json], Any]] = {
 def main() -> int:
     source, sink = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr  # a stray print must not get between the messages
-    return Adapter(source, sink).serve()
+    code = Adapter(source, sink).serve()
+    # Threads that still read from the program must not meet an interpreter that shuts down:
+    # Python ends itself with "could not acquire lock" then.
+    os._exit(code)

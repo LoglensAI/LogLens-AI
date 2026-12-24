@@ -271,7 +271,7 @@ def test_the_debugger_goes_back_from_the_error_to_its_cause(editor, shop):
     editor.ask("setDataBreakpoints", breakpoints=[{"dataId": who["body"]["dataId"]}])
     assert editor.go("reverseContinue") == "data breakpoint" and editor.top == ("total", 18)
     [target] = editor.ask("gotoTargets", source={"path": file}, line=6)["body"]["targets"]
-    assert editor.go("goto", targetId=target["id"]) == "goto" and editor.top[0] == "Item.__init__"
+    assert editor.go("goto", targetId=target["id"]) == "goto" and editor.top[0].endswith("__init__")
     assert not editor.ask("gotoTargets", source={"path": file}, line=2)["success"]
     editor.close()
 

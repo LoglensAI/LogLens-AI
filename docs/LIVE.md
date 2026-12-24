@@ -34,7 +34,7 @@ How many users does it take before it gets slow or fails?
 
 ```bash
 loglens load http://localhost:8000/ --users 50 --for 30s
-loglens load http://localhost:8000/ --find-limit
+loglens load http://localhost:8000/ --find-limit            # up to 512 users; --most 1000 for more
 loglens load http://localhost:8000/api/cart -X POST -H "Content-Type: application/json" --body @cart.json
 loglens load http://localhost:8000/ --max-p95 300 --max-failed 1    # in a pipeline: exits 1 if it is worse
 ```

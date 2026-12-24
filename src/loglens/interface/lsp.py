@@ -496,4 +496,5 @@ _METHODS: dict[str, Any] = {
 def main() -> int:
     source, sink = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr  # a stray print must not get between the messages
-    return Server(source, sink).serve()
+    code = Server(source, sink).serve()
+    os._exit(code)  # threads may still write; Python cannot shut down around that

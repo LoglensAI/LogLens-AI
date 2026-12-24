@@ -1,42 +1,54 @@
-// What is free and what is planned for paying customers. Says "planned" for everything that is not
-// built, as the web page does: nothing in this extension is locked or looks ready when it is not.
+// What is free, where the free version ends, and what the paid version adds, for every tool.
+// Used by all pages, so that it is written in one place only.
+//
+// Honest by rule: `state` says "In testing" or "Planned" for everything that is not on sale yet.
+// The limits below are those of this extension. The `loglens` command has none, as the web page
+// promises, and a page that stops at a limit says so.
 "use strict";
-const vscode = require("vscode");
-const { Panel } = require("./page");
 
-const FREE = [
-  ["Debugger that goes backwards", "Record a Python run once, then step back, run back to a breakpoint, jump to the cause."],
-  ["Live", "Your program, log files, containers and web addresses while you work, with the change that came before each problem."],
-  ["Containers", "State, memory, restarts, and why one ended, in one sentence."],
-  ["Load check", "How many users it takes, where the limit is, and slower than last time or not."],
-  ["Errors in the code", "Each error at the line that caused it, with its values."],
-  ["Which change broke it", "Finds the change, proves it, and takes only that one out."],
-  ["Review and ship check", "What to read first, mistakes of AI assistants, and one answer before you push."],
+const LIMITS = {
+  loadUsers: 100, // users at the same time in a load check
+  loadSeconds: 60,
+  addresses: 5, // web addresses that Live asks
+  runs: 5, // recorded runs that are kept
+  steps: 100000, // lines of a recorded run
+  minutes: 5, // of history in Live
+};
+
+const T = "In testing", P = "Planned";
+
+// free: one sentence. adds: [what, smallest plan, state].
+const SCOPE = {
+  overview: { free: "Every tool here is free, also at work.", adds: [["The likely causes in order, with proof for and against", "Solo", T], ["A warning before a limit is reached", "Solo", P]] },
+  replay: { free: `Runs of up to ${LIMITS.steps.toLocaleString("en-US")} steps, the last ${LIMITS.runs} are kept.`, adds: [["Runs recorded in production, seconds before the error", "Solo", P], ["Runs shared with your team, with notes at the steps", "Team", P]] },
+  errors: { free: "All errors of this project, with their cause.", adds: [["The likely causes in order, with proof for and against", "Solo", T], ["Which service failed first", "Solo", P]] },
+  blame: { free: "Finds the change that broke it, and takes it out.", adds: [["The fix as a drafted pull request or Jira story", "Solo", P], ["The deployment that broke production", "Solo", P]] },
+  live: { free: `This computer, the last ${LIMITS.minutes} minutes, ${LIMITS.addresses} web addresses.`, adds: [["Staging and production on the same page", "Solo", P], ["Every line kept, encrypted and searchable, and less sent to your log vendor", "Solo", T], ["On-call plan: no answer, next person", "Team", P]] },
+  containers: { free: "All containers of this computer, and why one ended.", adds: [["Memory or disk that will run out, before it does", "Solo", P], ["Which service failed first", "Solo", P]] },
+  load: { free: `Up to ${LIMITS.loadUsers} users for ${LIMITS.loadSeconds} seconds, compared with the last check.`, adds: [["More users, played by several computers", "Team", P], ["How the limit changes from week to week", "Team", P]] },
+  review: { free: "Finds mistakes and security holes in your change.", adds: [["Drafted fixes that wait for your yes", "Solo", P], ["Rules for the whole team, and a weekly report", "Team", P]] },
+  tests: { free: "Shows which of your edits no test notices.", adds: [["The missing test, drafted for you", "Solo", P]] },
+  ship: { free: "One answer from git, checks, review and open errors.", adds: [["Watches every server after a release, and says if it got worse", "Solo", P], ["Proof for your auditor: who released what, and what was checked", "Business", P]] },
+};
+
+const PLANS = [
+  { name: "Core", price: "$0", who: "Everybody, also in a company.", items: ["Every tool in this extension", "Every command, without limits", "As many people and computers as you like", "Help from the community"] },
+  { name: "Solo", price: "$5", per: "a month", who: "One person who runs a product.", items: ["Causes in order, with proof", "Send your log vendor less, keep every line", "Encrypted store on 1 server", "Answer by email in 3 working days"] },
+  { name: "Team", price: "$19", per: "a month", who: "A team that shares one system.", main: true, items: ["Everything in Solo, for 10 people", "3 servers, 5 tenants with their own keys", "On-call plan and a page for each incident, planned", "Answer in 2 working days"] },
+  { name: "Business", price: "$59", per: "a month", who: "Several teams, many customers.", items: ["Everything in Team, no limit of people", "10 servers, 50 tenants", "Single sign-on and auditor proof, planned", "Answer in 1 working day"] },
 ];
-const PLANNED = [
-  ["Runs shared with your team", "A colleague opens the run you recorded, with your notes at the steps.", "Team"],
-  ["Recorded runs from production", "The seconds before an error on your server, opened here like a run of your own.", "Solo"],
-  ["Live for servers", "The same page for staging and production, with the deployment that came before a problem.", "Solo"],
-  ["Load checks from several computers, with history", "More users than one computer can play, and how the limit changes from week to week.", "Team"],
-  ["Early warning before a limit is reached", "Memory, disk or connections that will run out, before they do.", "Solo"],
-  ["Which service failed first", "In a system of many containers.", "Solo"],
-  ["Incident report as a PDF", "Written from what was recorded.", "Solo"],
-  ["Single sign-on and roles", "Who may see which project.", "Business"],
+
+// Why somebody would pay: the job it takes over.
+const WHY = [
+  ["Core shows every problem. Premium puts the causes in order.", "Each likely cause shows the log lines that speak for it, and those that speak against it.", T],
+  ["Core watches this computer. Premium watches your servers too.", "The same page for staging and production, with the deployment that came just before a problem.", P],
+  ["You pay your log vendor for every line. Premium sends only what matters.", "Every line stays on your own disk, encrypted, with proof of what was held back.", T],
+  ["You write the report at night. Premium writes it for you.", "What happened, when, why, and what solved it, with the log lines as proof.", P],
 ];
 
-const esc = (t) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-const list = (rows, tag) => `<ul class="plans">${rows.map(([name, text, plan]) => `<li><strong>${esc(name)}</strong> <span class="tag">${tag(plan)}</span><br>${esc(text)}</li>`).join("")}</ul>`;
-const BODY = `<main class="read"><h1>Free now, and planned</h1><p>Everything in this extension today is free, also at work. No account, no limit, nothing sent anywhere.</p>
-<h2>Free and ready</h2>${list(FREE, () => "Free")}
-<h2>Planned for LogLens Apex, the paid plans</h2><p>Not built yet, and without a date. You pay for nothing that is not there. Tell us which one you need most: that decides the order.</p>${list(PLANNED, (p) => `Planned, from ${p}`)}
-<p class="row"><button id="tell">Tell us what you need</button><button id="prices" class="quiet">See the plans</button></p></main>`;
+const LINKS = {
+  prices: "https://loglensai.com/#/pricing", access: "https://loglensai.com/#/community/premium/solo", team: "https://loglensai.com/#/community/premium/team",
+  business: "https://loglensai.com/#/community/premium/business", docs: "https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md", issue: "https://github.com/LoglensAI/LogLens-AI/issues",
+};
 
-function register(context) {
-  const panel = new Panel(context, "plans", "Free and Planned", BODY, (m) => {
-    const to = { tell: "https://loglensai.com/#/community/premium/solo", prices: "https://loglensai.com/#/pricing" }[m.do];
-    if (to) vscode.env.openExternal(vscode.Uri.parse(to));
-  });
-  context.subscriptions.push(vscode.commands.registerCommand("loglens.plans", () => panel.show(vscode.ViewColumn.Active)));
-}
-
-module.exports = { register, FREE, PLANNED };
+module.exports = { LIMITS, SCOPE, PLANS, WHY, LINKS };

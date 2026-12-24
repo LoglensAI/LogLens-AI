@@ -95,6 +95,17 @@ def test_a_problem_names_the_change_that_came_before_it():
     assert (tick["lines"], tick["errors"]) == (53, 3)
 
 
+def test_the_whole_sentence_is_told():
+    app, _, told = live()
+    app.lines(
+        "shop",
+        ["2026-12-24 10:00:00 INFO served in 3 ms"] * 20
+        + ["2026-12-24 10:00:01 ERROR disk is full"],
+    )
+    app.tick()
+    assert problems(told)[0]["text"] == "disk is full"
+
+
 def test_no_change_is_blamed_for_what_comes_much_later():
     app, now, told = live()
     app.changed("saved", "/w/cart.py")

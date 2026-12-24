@@ -21,7 +21,7 @@ const vscode = {
   window: {
     state: { focused: false }, terminals, activeTextEditor: undefined,
     createStatusBarItem: () => ({ show() {} }), registerTreeDataProvider: (id, t) => { trees[id] = t; return {}; },
-    createTextEditorDecorationType: nothing, visibleTextEditors: [], onDidChangeVisibleTextEditors: nothing,
+    createTextEditorDecorationType: nothing, visibleTextEditors: [], onDidChangeVisibleTextEditors: nothing, onDidChangeActiveTextEditor: nothing,
     registerWebviewViewProvider: (id, v) => { trees[id] = v; return {}; },
     createTerminal: (o) => { const t = { name: o.name, sent: [], show() {}, sendText(x) { this.sent.push(x); } }; terminals.push(t); return t; },
     showInputBox: async (o) => o.value, showWarningMessage: () => {}, showInformationMessage: async () => undefined,
@@ -60,8 +60,7 @@ test("starts, lists errors and runs commands", { skip: process.platform === "win
     for (const c of manifest.contributes.commands) assert(registered[c.command], `${c.command} has no code`);
     for (const name of Object.keys(registered)) assert(manifest.contributes.commands.some((c) => c.command === name), `${name} is not in the manifest`);
     for (const v of Object.values(manifest.contributes.views).flat()) assert(trees[v.id], `${v.id} has no code`);
-    const tools = trees["loglens.tools"];
-    for (const group of tools.getChildren()) for (const tool of tools.getChildren(group)) assert(registered[tools.getTreeItem(tool).command.command], tool[0]);
+    for (const name of require("../src/window").ALLOWED) assert(registered[name], `${name}, which a page may start, does not exist`);
     const adapter = debug.loglens.createDebugAdapterDescriptor({});
     assert.deepEqual([adapter.command, adapter.args], [path.join(bin, "loglens"), ["replay", "--dap"]]);
     const tree = trees["loglens.errors"], [item] = tree.getChildren();
@@ -70,8 +69,8 @@ test("starts, lists errors and runs commands", { skip: process.platform === "win
     assert.equal(tree.getTreeItem(tree.getChildren(item)[0]).description, "shop.py:14");
     await registered["loglens.fixedInList"](item);
     assert.deepEqual(requests[0][1].arguments, ["shop", "f1"]);
-    await registered["loglens.blame"]();
-    assert.equal(terminals[0].sent[0], `${path.join(bin, "loglens")} blame python -m pytest -q`);
+    registered["loglens.undo"]();
+    assert.equal(terminals[0].sent[0], `${path.join(bin, "loglens")} undo`);
   } finally {
     context.subscriptions.forEach((s) => s.dispose && s.dispose());
   }

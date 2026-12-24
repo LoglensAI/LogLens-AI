@@ -175,3 +175,13 @@ def test_a_program_is_run_and_not_followed(tmp_path):
 )  # fmt: skip
 def test_lines_that_only_say_what_went_wrong(line, level):
     assert infer_level(line) == level
+
+
+def test_the_doctor_finds_what_is_wrong(env, tmp_path):
+    well = json.loads(loglens(env, "doctor", "--json").stdout)
+    assert well["well"] and {c["check"] for c in well["checks"]} >= {"Encryption", "git", "Docker"}
+    assert next(c for c in well["checks"] if c["check"] == "Finding problems")["state"] == "good"
+    (tmp_path / "state" / "key").write_bytes(b"junk")
+    ill = loglens(env, "doctor")
+    assert ill.returncode == 1
+    assert "vault purge" in ill.stdout and "Something is wrong" in ill.stdout

@@ -29,7 +29,7 @@ PANELS = {
     "For a team": ("check", "same", "flow", "autopilot", "fleet"),
     "Safety": ("seal", "audit", "vault"),
     "Your computer": ("verdict", "wrapped"),
-    "LogLens itself": ("version", "config", "daemon", "feedback"),
+    "LogLens itself": ("doctor", "version", "config", "daemon", "feedback"),
 }  # fmt: skip
 _HIDDEN = {"help", "bench", "benchmark", "bench-suite", "bench-fetch", "bench-routineness"}
 

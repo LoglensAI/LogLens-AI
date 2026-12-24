@@ -3,9 +3,9 @@
 const vscode = require("vscode");
 const path = require("path");
 const { spawn, execFile } = require("child_process");
-const { Panel } = require("./page");
+const { LIMITS } = require("./plans");
 
-const KEEP = 300; // seconds
+const KEEP = LIMITS.minutes * 60; // seconds
 
 /** Everything that is known about the running application. No editor in here, so it can be tested. */
 class State {
@@ -80,18 +80,11 @@ function size(n) {
   return `${n.toFixed(1)} GB`;
 }
 
-const BODY = `<header><div class="grow"><h1 id="say" aria-live="polite">Not started</h1><p id="sub"></p></div>
-<div class="row"><button id="address" class="quiet">Watch a web address</button><button id="load" class="quiet">Load check</button><button id="toggle">Start</button></div></header>
-<main class="live"><section class="found"><h2>Problems</h2><ol id="problems"></ol></section>
-<section class="time"><h2 id="span">The last minutes</h2><div id="chart"></div></section>
-<section class="said"><div class="row"><h2 class="grow">Log</h2><input id="filter" type="search" placeholder="Filter" aria-label="Filter the log"><label><input id="follow" type="checkbox" checked> Follow</label></div><pre id="log" tabindex="0"></pre></section></main><div id="tip" role="tooltip" hidden></div>`;
-
 class Live {
   constructor(context, api) {
     this.api = api; this.state = new State(); this.child = null; this.said = "";
     this.changed = new vscode.EventEmitter();
     this.listeners = new Set();
-    this.panel = new Panel(context, "live", "LogLens Live", BODY, (m) => this.onMessage(m));
     context.subscriptions.push(this.changed, { dispose: () => this.stop() },
       vscode.workspace.onDidSaveTextDocument((d) => { if (d.uri.scheme === "file" && !/[\\/]\.(?:vscode|git|idea)[\\/]/.test(d.uri.fsPath)) this.order({ do: "saved", file: d.uri.fsPath }); }));
   }
@@ -103,7 +96,7 @@ class Live {
     this.stop();
     const settings = vscode.workspace.getConfiguration("loglens");
     const args = ["live", "--json"];
-    for (const u of settings.get("live.addresses") || []) args.push("--url", u);
+    for (const u of (settings.get("live.addresses") || []).slice(0, LIMITS.addresses)) args.push("--url", u);
     for (const l of settings.get("live.logs") || []) args.push("--log", l);
     if (settings.get("live.containers") === false) args.push("--no-docker");
     if (commandLine) args.push("--", commandLine);
@@ -139,9 +132,7 @@ class Live {
     this.tell(e);
   }
   tell(e) {
-    const news = e.type === "problem" || e.type === "error";
     if (["started", "ended"].includes(e.type)) this.changed.fire();
-    this.panel.post(["started", "ended", "hello"].includes(e.type) ? this.snapshot() : news ? { problems: this.state.problems } : { event: e });
     for (const f of this.listeners) f(e);
     this.soon();
   }
@@ -151,9 +142,9 @@ class Live {
     this.waiting = setTimeout(() => { this.waiting = null; this.changed.fire(); }, 1000);
     if (this.waiting.unref) this.waiting.unref();
   }
-  snapshot() { const { apps, checks, containers, changes, problems, programs, lines, usage, since, docker } = this.state;
-    return { state: { apps, checks, containers, changes, problems, programs, lines, usage, since, docker, running: this.running } }; }
-  show() { this.panel.show(); }
+  snapshot(whole = true) { const { apps, checks, containers, changes, problems, programs, lines, usage, since, docker } = this.state;
+    return { state: { apps, checks, containers, changes, problems, programs, lines: whole ? lines : [], usage: whole ? usage : {}, since, docker, running: this.running } }; }
+  show() { vscode.commands.executeCommand("loglens.live.show"); }
 
   /** A message only for what the person can connect with what they just did, unless they want more. */
   async notify(p) {
@@ -168,49 +159,27 @@ class Live {
     if (chosen === "Show Live") this.show();
   }
 
-  async onMessage(m) {
-    if (m.do === "ready") this.panel.post(this.snapshot());
-    else if (m.do === "toggle") { if (this.running) this.stop(); else await vscode.commands.executeCommand("loglens.live.start"); }
-    else if (m.do === "open") this.api.open({ file: String(m.file), line: Number(m.line) || 1 });
-    else if (m.do === "address") await this.addAddress();
-    else if (m.do === "load") await vscode.commands.executeCommand("loglens.load", m.address);
-    else if (m.do === "forget") await this.setAddresses((l) => l.filter((x) => x !== m.address), { do: "no url", url: m.address });
-    else if (m.do === "detail") {
-      const p = this.state.problems[m.index];
-      if (p) await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: "log", content: [p.text, after(p.after), ...p.why, "", p.detail].join("\n") }), { preview: true });
-    }
+  async detail(index) {
+    const p = this.state.problems[index];
+    if (p) await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: "log", content: [p.text, after(p.after), ...p.why, "", p.detail].join("\n") }), { preview: true });
   }
   async setAddresses(change, order) {
     const settings = vscode.workspace.getConfiguration("loglens");
     await settings.update("live.addresses", change(settings.get("live.addresses") || []), vscode.ConfigurationTarget.Workspace);
     this.order(order);
     if (order.do === "no url") delete this.state.checks[order.url];
-    this.panel.post(this.snapshot());
+    this.tell({ type: "hello" });
   }
   async addAddress() {
+    if ((vscode.workspace.getConfiguration("loglens").get("live.addresses") || []).length >= LIMITS.addresses) {
+      const chosen = await vscode.window.showInformationMessage(`The free extension watches ${LIMITS.addresses} web addresses. In the terminal, loglens live --url has no limit.`, "Why Premium?", "Remove One");
+      if (chosen === "Why Premium?") await vscode.commands.executeCommand("loglens.plans");
+      if (chosen === "Remove One") { const one = await vscode.window.showQuickPick(vscode.workspace.getConfiguration("loglens").get("live.addresses")); if (one) await this.setAddresses((l) => l.filter((x) => x !== one), { do: "no url", url: one }); }
+      return;
+    }
     const url = await vscode.window.showInputBox({ prompt: "Web address that should answer", value: "http://localhost:3000/", ignoreFocusOut: true,
       validateInput: (t) => (/^https?:\/\/\S+$/.test(t) ? undefined : "Write it as http://localhost:3000/") });
     if (url) await this.setAddresses((l) => [...new Set([...l, url])], { do: "url", url });
-  }
-}
-
-/** The list "Live" in the side bar. */
-class LiveTree {
-  constructor(live) { this.live = live; this.onDidChangeTreeData = live.changed.event; }
-  getChildren() {
-    const s = this.live.state;
-    if (!this.live.running) return [];
-    const rate = (h) => { const last = h.slice(-10); return last.reduce((n, x) => n + x[1], 0) / Math.max(1, last.length); };
-    return [
-      ...Object.values(s.programs).map((p) => ({ label: p.name, description: p.state === "running" ? "running" : `ended${p.code === null ? "" : ` with ${p.code}`}`, icon: p.state === "running" ? "play" : "debug-stop" })),
-      ...Object.entries(s.apps).map(([name, a]) => ({ label: name, description: `${Math.round(rate(a.history) * 10) / 10} lines/s${a.problems ? `, ${a.problems} problem${a.problems === 1 ? "" : "s"}` : ""}`, icon: a.problems ? "warning" : a.kind === "container" ? "package" : "output" })),
-      ...Object.values(s.checks).map((c) => ({ label: c.address, description: c.said || `${c.ms} ms`, icon: c.state === "ok" ? "globe" : "error" })),
-    ];
-  }
-  getTreeItem(i) {
-    const t = new vscode.TreeItem(i.label, vscode.TreeItemCollapsibleState.None);
-    t.description = i.description; t.iconPath = new vscode.ThemeIcon(i.icon); t.command = { command: "loglens.live.show", title: "Show" };
-    return t;
   }
 }
 
@@ -242,7 +211,7 @@ function docker(args) {
 function register(context, api) {
   const live = new Live(context, api), containers = new ContainerTree(live);
   const add = (name, f) => context.subscriptions.push(vscode.commands.registerCommand(name, f));
-  context.subscriptions.push(vscode.window.registerTreeDataProvider("loglens.live", new LiveTree(live)), vscode.window.registerTreeDataProvider("loglens.containers", containers));
+  context.subscriptions.push(vscode.window.registerTreeDataProvider("loglens.containers", containers));
   add("loglens.live.start", async () => {
     const settings = vscode.workspace.getConfiguration("loglens"), known = settings.get("devCommand");
     const given = await vscode.window.showInputBox({ title: "LogLens Live", prompt: "How does your application start? Leave it empty if it runs already: its log files and containers are watched.", value: known || "", placeHolder: "npm run dev", ignoreFocusOut: true });
@@ -251,7 +220,6 @@ function register(context, api) {
     live.start(given);
   });
   add("loglens.live.stop", () => live.stop());
-  add("loglens.live.show", () => live.show());
   add("loglens.live.address", async () => { await live.addAddress(); if (!live.running) await vscode.commands.executeCommand("loglens.live.start"); });
   for (const what of ["start", "stop", "restart"]) add(`loglens.container.${what}`, async (c) => {
     if (!c || !/^[\w.-]+$/.test(c.name)) return;
@@ -263,4 +231,4 @@ function register(context, api) {
   return live;
 }
 
-module.exports = { register, State, reader, after, size, Live, ContainerTree };
+module.exports = { register, State, reader, after, size, Live, ContainerTree, KEEP };

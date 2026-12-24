@@ -9,6 +9,14 @@
 Install **LogLens AI** from the marketplace, or a file: `code --install-extension loglens.vsix`. It needs the command:
 `pip install loglensai` (1.0 or newer). The extension offers to install it.
 
+### One window for all tools
+
+![The LogLens window: what is wrong right now, and every tool in the menu](../images/window.png)
+
+Click the LogLens sign in the activity bar. The side bar shows every tool as a tile, and a click opens it in the LogLens window. The ring
+has six parts: your program, log files, containers, web addresses, errors, and your change. A part is lit when that is well, and red when
+it needs you. The same window opens from the status bar and with **LogLens: Open LogLens**.
+
 ### A debugger that goes backwards
 
 ![The recorded run in VS Code: the time line, the cause and every value of a variable](../images/replay.png)
@@ -42,14 +50,24 @@ listed next to the result.
 * Errors of your programs appear on **the line that caused them**, and on the line where they broke. The text shows how the
   wrong value got there.
 * The list on the left has every mistake once, with how often it happened. "Fixed" takes it away until it comes back.
-* **Review My Change** checks what you are about to push ([REVIEW.md](REVIEW.md)).
+* **Review**, **Test check**, **Ship check** and **What broke it** run in the window and show their result there.
 * Commands: find the cause of the error in this file, which change broke it, take that change out, go back to a state that worked,
   start the dev server with explanations, can this go out.
 
 Errors come from `loglens debug`, `loglens dev`, `loglens live` and `loglens.init()`. With `LOGLENS_URL` and `LOGLENS_TOKEN` set where
 VS Code starts, the errors of production appear on the same lines.
 
-Everything in the extension is free. What is planned for the paid plans is listed under **Free Now, and Planned**, and called planned.
+### Free and Premium
+
+Every tool is free, also at work. The extension keeps to these limits:
+
+| | Free extension | In the terminal |
+|---|---|---|
+| Load check | 100 users, 60 seconds | no limit |
+| Live | 5 minutes of history, 5 web addresses | no limit of addresses |
+| Replay debugger | runs of 100,000 steps, the last 5 are kept | `LOGLENS_RECORD_STEPS`, as many files as you like |
+
+Each page says what the paid version adds, and whether that is in testing or only planned. Nothing of it is for sale yet.
 
 ## Other editors
 

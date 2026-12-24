@@ -83,6 +83,7 @@ Keys, rules for a whole computer and the server: [LogLens for companies](docs/EN
 
 | Problem | What to do |
 |---|---|
+| Is everything in order? | `loglens doctor` checks it and says what helps |
 | `loglens: command not found` | Open a new terminal, or run `python -m loglens` |
 | macOS: "unidentified developer" after a manual download | `xattr -dr com.apple.quarantine FOLDER`. The installer does this for you. |
 | Windows: "Windows protected your PC" | *More info*, then *Run anyway*. The files are not signed yet. |

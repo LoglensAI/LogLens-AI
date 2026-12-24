@@ -3,6 +3,11 @@
 **Step backwards from an error to its cause, and see what your last change did to the running application.**
 It runs on your computer: no account, no cloud, no AI, nothing sent anywhere.
 
+![The LogLens window: what is wrong right now, and every tool in the menu](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/window.png)
+
+Every tool is one click away: in the side bar as a tile, in the window in the menu. The ring is lit when all is well, and red where
+something needs you.
+
 ![The recorded run: the time line, the cause and every value of a variable](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/replay.png)
 
 ## A debugger that goes backwards
@@ -35,7 +40,7 @@ so: *4 s after you saved cart.py*, with the line.
 * **Can this go out?** One answer from git, your checks, the review and open errors.
 * **Errors of production** on the same lines, when `LOGLENS_URL` names your LogLens server.
 
-Everything is in the side bar under **LogLens** and in the command palette.
+Everything is in the side bar under **LogLens**, in its window, and in the command palette.
 
 ## Setup
 
@@ -52,7 +57,9 @@ It looks in the project's virtual environment, then in the PATH. Another place: 
 * The replay debugger is for Python 3.10 and newer. While it records, your code runs slower. For JavaScript, Java, Go, Ruby, Rust, C#
   and PHP you get the right line of the stack trace, and Live.
 * A saved run holds the values of your variables. Names such as `password` and `token` are hidden, others are not.
-* Everything here is free, also at work. *Free Now, and Planned* lists what is planned for paid plans. It is not built yet and says so.
+* Every tool is free, also at work. The free extension checks load with up to 100 users for 60 seconds, shows 5 minutes of Live with 5 web
+  addresses, and keeps the last 5 recorded runs. The command in the terminal has no such limits.
+* *See Premium* lists what the paid version adds to each tool, and what of it is in testing or only planned. It is not for sale yet.
 * No usage data is sent. It does not run in folders that you do not trust.
 
 [Documentation](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md) ·

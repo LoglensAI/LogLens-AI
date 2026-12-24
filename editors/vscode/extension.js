@@ -4,12 +4,13 @@ const vscode = require("vscode");
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
-const { Tools } = require("./src/tools");
+const { Runs } = require("./src/replay");
 
 let client = null;
 let command = "";
 let errors = null;
 let bar = null;
+let home = null; // the LogLens window
 
 function folder() {
   const open = vscode.window.activeTextEditor;
@@ -100,9 +101,10 @@ class Errors {
       try { this.items = await ask(["errors", "--json"]); } catch { this.items = []; }
     }
     this.changed.fire();
+    if (home) { home.errors(); home.context_(); }
     const n = this.items.length;
-    bar.text = n ? `$(bug) ${n}` : "$(pass) LogLens";
-    bar.tooltip = n ? `LogLens: ${n} errors that are not fixed` : "LogLens: no known errors";
+    bar.text = n ? `$(bug) LogLens: ${n}` : "$(pass) LogLens";
+    bar.tooltip = n ? `LogLens: ${n} known error${n === 1 ? " is" : "s are"} not fixed. Click to open.` : "LogLens: no known errors. Click to open.";
     bar.show();
   }
   getChildren(item) {
@@ -145,26 +147,6 @@ async function openError(place) {
   await vscode.window.showTextDocument(document, { selection: document.lineAt(line).range });
 }
 
-async function review() {
-  if (!command) return install();
-  let result;
-  try {
-    result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "LogLens reviews your change" }, () => ask(["review", "--json"]));
-  } catch (e) { return vscode.window.showErrorMessage(`LogLens: ${e.message}`); }
-  const findings = result.findings.map((f) => ({
-    label: `${{ high: "$(error)", medium: "$(warning)", low: "$(info)" }[f.severity]} ${f.message}`,
-    description: `${f.file}:${f.line}`, detail: f.fix, place: { file: path.join(folder(), f.file), line: f.line },
-  }));
-  const first = result.files.filter((f) => !f.skim && f.risk > 0).slice(0, 7).map((f) => ({
-    label: `$(file) ${f.path}`, description: f.why.join("; "), place: { file: path.join(folder(), f.path), line: 1 },
-  }));
-  const kind = vscode.QuickPickItemKind.Separator;
-  const chosen = await vscode.window.showQuickPick(
-    [{ label: "Findings", kind }, ...(findings.length ? findings : [{ label: "$(pass) Nothing found" }]), { label: "Read first", kind }, ...first],
-    { title: `${result.files.length} files changed, ${findings.length} findings`, matchOnDescription: true });
-  if (chosen && chosen.place) await openError(chosen.place);
-}
-
 async function install() {
   const terminal = vscode.window.createTerminal({ name: "LogLens setup" });
   terminal.show();
@@ -192,7 +174,7 @@ async function start() {
 function activate(context) {
   errors = new Errors();
   bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1);
-  bar.command = "loglens.errors.focus";
+  bar.command = "loglens.open";
   const add = (name, action) => context.subscriptions.push(vscode.commands.registerCommand(name, action));
   context.subscriptions.push(bar, vscode.window.registerTreeDataProvider("loglens.errors", errors));
   add("loglens.debugFile", async () => {
@@ -209,31 +191,23 @@ function activate(context) {
     const given = await askCommand("devCommand", "How does your dev server start?", "npm run dev");
     if (given) run(["dev"], given);
   });
-  add("loglens.blame", async () => {
-    const given = await askCommand("testCommand", "Which command fails?", guessTests());
-    if (given) run(["blame"], given);
-  });
   add("loglens.undo", () => run(["undo"]));
-  add("loglens.prove", async () => {
-    const given = await askCommand("testCommand", "How do your tests run?", guessTests());
-    if (given) run(["prove"], given);
-  });
-  add("loglens.review", review);
-  add("loglens.shipCheck", () => run(["ship", "check"]));
   add("loglens.rewind", () => run(["rewind"]));
   add("loglens.logcheck", () => run(["logcheck", "."]));
   add("loglens.explainLog", async (uri) => {
     const [file] = uri && uri.fsPath ? [uri] : await vscode.window.showOpenDialog({ title: "Which log?", defaultUri: folder() ? vscode.Uri.file(folder()) : undefined }) || [];
     if (file) run(["analyze", file.fsPath]);
   });
-  const api = { command: () => command, folder, install, open: openError };
-  const live = require("./src/live").register(context, api);
+  const api = { command: () => command, folder, install, run, guessTests, open: openError, errors: () => errors.items };
+  api.runs = new Runs(context, () => api.window.both({ runs: api.runs.list() }));
+  api.live = require("./src/live").register(context, api);
+  api.window = home = require("./src/window").register(context, api);
   require("./src/replay").register(context, api);
-  require("./src/load").register(context, api, live);
-  require("./src/plans").register(context);
   let soon = null;
-  live.listeners.add((e) => { if (e.type === "error" && !soon) soon = setTimeout(() => { soon = null; errors.load(); }, 3000); });
-  context.subscriptions.push(vscode.window.registerTreeDataProvider("loglens.tools", new Tools()));
+  api.live.listeners.add((e) => {
+    api.window.live(e);
+    if (e.type === "error" && !soon) soon = setTimeout(() => { soon = null; errors.load(); }, 3000);
+  });
   add("loglens.refresh", () => errors.load());
   add("loglens.openError", openError);
   add("loglens.install", install);
