@@ -103,6 +103,8 @@ def test_mistakes_are_answered_in_one_sentence(tmp_path):
     import subprocess
     import sys
 
+    from tests.test_sdk import _shell_answers
+
     env = {**os.environ, "LOGLENS_DAEMON": "0", "HOME": str(tmp_path / "home"), "COLUMNS": "200"}
     for args, answer in (
         (["debug"], "No failed command recorded"),
@@ -112,6 +114,8 @@ def test_mistakes_are_answered_in_one_sentence(tmp_path):
         (["agent", "start", "--bogus"], "No such option: --bogus"),
         (["analyze", "a.log", "--limit", "0"], "--limit"),
     ):
+        if args[0] == "watch" and not _shell_answers():
+            continue
         command = [sys.executable, "-m", "loglens.interface.cli", *args]
         done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
         said = re.sub(r"\x1b\[[\d;]*m", "", done.stdout + done.stderr)  # GitHub has colours

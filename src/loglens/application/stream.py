@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from loglens.application import teaching
+from loglens.application.explained import explain_alert, fold
 from loglens.detection.forms import with_levels_as_letters
 from loglens.detection.judge import Judge, Kind, base_score
 from loglens.detection.normal import Normal
@@ -88,6 +89,13 @@ class StreamWatch:
             # make more of them for ever.
             blob = b"\n".join(b"" if _OUR_ALERT in x and b'"score": ' in x else x for x in blob.split(b"\n"))  # fmt: skip
         lines = blob.split(b"\n")
+        traces: dict[int, str] = {}
+        for one, (begin, end) in fold(blob, lines).items():  # one error, not sixty lines
+            traces[one] = b"\n".join(lines[begin:end]).decode("utf-8", "replace")
+            lines[begin:one] = [b""] * (one - begin)
+            lines[one + 1 : end] = [b""] * (end - one - 1)
+        if traces:
+            blob = b"\n".join(lines)
         forms = _IDS.sub(b"0", with_levels_as_letters(blob)).split(b"\n")
         if self._fmt is None:
             self._sniff(lines)
@@ -131,6 +139,10 @@ class StreamWatch:
             self._look(now, out)
         judge.look_at_sessions(now, out)
         judge.tick(now, out)
+        place = {id(e): i for i, (e, _k) in read.items()} if out else {}
+        for a in out:
+            i = place.get(id(a.entry), -1)
+            explain_alert(a, traces[i] if i in traces else "")
         return out
 
     def keep(self, lines: int) -> None:

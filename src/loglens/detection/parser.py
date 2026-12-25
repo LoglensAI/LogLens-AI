@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from functools import lru_cache
 
-from loglens.detection import structured
+from loglens.detection import popular, structured
 from loglens.detection.cloud import map_cloud_json
 from loglens.detection.templates import plain, shape, template_key
 from loglens.domain.models import LogEntry
@@ -529,6 +529,7 @@ def clip_line(line: str) -> str:
 
 
 # A line of no known form that begins with its time: seconds since 1970, or date and time.
+_PID = re.compile(r"\[\d{1,9}\]$")  # "sshd[812]" is sshd, whichever process it was
 _FIRST_TIME = re.compile(
     r"\W{0,2}(1\d{9}(?=\s)|\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?)"
 )
@@ -662,7 +663,8 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
                     metadata={"status": m["status"]},
                 )
         if fmt in ("NGINX", "APACHE"):
-            m = PATTERNS[fmt].match(line)
+            # With the name of a user where nginx has a "-", it looks like Apache.
+            m = PATTERNS[fmt].match(line) or PATTERNS["APACHE"].match(line)
             if m:
                 status = int(m.group("status"))
                 return LogEntry(
@@ -684,6 +686,17 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
                     raw=line,
                     metadata={"pid": m.group("pid")},
                 )
+        if fmt in popular.FORMATS:
+            found = popular.read(line, fmt)
+            if found is not None:
+                return LogEntry(
+                    timestamp=found.time,
+                    level=found.level or infer_level(found.message),
+                    service=found.service or "unknown",
+                    message=found.message,
+                    raw=line,
+                )
+            fmt = "GENERIC"  # another line among them
         if fmt == "SYSLOG":
             stripped = _PRI_RE.sub("", line)
             m = PATTERNS["SYSLOG"].match(stripped)
@@ -695,7 +708,7 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
                 return LogEntry(
                     timestamp=m.group("time"),
                     level=lvl,
-                    service=m.group("service").rstrip(":"),
+                    service=_PID.sub("", m.group("service").rstrip(":")),
                     message=msg,
                     raw=line,
                     metadata={"host": m.group("host")},
@@ -837,23 +850,27 @@ def sniff_format(
     lines: list[str], sample: int = 200, *, learn: bool = True
 ) -> tuple[str, float, dict]:
     """The format, how sure that is, and the layout. ``learn``: also of formats that are unknown."""
-    counts: dict[str, int] = {}
-    seen: list[tuple[str, str]] = []
+    heads: list[str] = []
+    parts: list[str] = []  # of stack traces: these say nothing about the format
     for raw in lines:
-        s = plain(raw).strip()
-        if not s:
-            continue
-        f = detect_format(s)
-        counts[f] = counts.get(f, 0) + 1
-        seen.append((s, f))
-        if len(seen) >= sample:
+        s = plain(raw).rstrip()
+        if s.strip():
+            (parts if is_continuation(s) else heads).append(s.strip())
+        if len(heads) >= sample:
             break
-    if not seen:
+    heads = heads or parts[:sample]
+    if not heads:
         return "PLAINTEXT", 0.0, {}
+    seen = [(s, detect_format(s)) for s in heads]
+    counts: dict[str, int] = {}
+    for _s, f in seen:
+        counts[f] = counts.get(f, 0) + 1
     # Prefer a concrete format over the PLAINTEXT/UNKNOWN catch-alls when a real
     # one is present on a meaningful share of lines (headers/blank noise aside).
     ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
     fmt, hits = ranked[0]
+    if fmt != "JSON" and (named := popular.name_of(heads)):
+        return named, round(sum(popular.FORMATS[named].match(s) is not None for s in heads) / len(heads), 3), {}  # fmt: skip
     if fmt in ("PLAINTEXT", "UNKNOWN"):
         for cand, n in ranked:
             if cand not in ("PLAINTEXT", "UNKNOWN") and n >= 0.4 * len(seen):
@@ -893,6 +910,10 @@ _CONTINUATION_RE = re.compile(
     r"(?::\s|:?$)"
     r"|^During handling of the above exception"
     r"|^The above exception was the direct cause"
+    # Go, PHP, Dart, C++, Rust and browsers write parts of a trace without spaces before them.
+    r"|^goroutine \d{1,12} \[|^created by [\w./]|^\[signal SIG|^(?:[Ss]tack (?:back)?trace|stack backtrace):?\s*$"
+    r"|^#\d{1,4}\s{1,10}\S|^[\w./-]{1,200}\.(?:\(\*?[\w.]{1,100}\)\.)?[\w.\[\]]{1,120}\((?:0x[\da-f]|\{0x|\.\.\.\)|\)$)"
+    r"|^Suppressed: |^called `(?:Option|Result)::|^note: run with `RUST_BACKTRACE|^[\w$./<>-]{0,120}@(?:https?|file)://\S{1,300}:\d{1,7}:\d"
     # What PostgreSQL adds to an error on lines of their own.
     r"|^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? [A-Z+-]\S{1,200} ?(?:\[\d+(?:-\d+)?\]:? ?)?(?:\S{1,100} )?"
     r"(?:DETAIL|HINT|STATEMENT|CONTEXT|QUERY|LOCATION):  "

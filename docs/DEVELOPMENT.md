@@ -90,3 +90,19 @@ docker run --rm -v "$PWD/logs:/data" loglensai/loglens:latest \
 ```bash
 make clean      # remove dev containers, image, and cache volume
 ```
+
+## The app for Grafana
+
+Its source is in the folder `grafana` (TypeScript, built with Grafana's own packages). The built files are in `src/loglens/assets/grafana`, so that `loglens grafana` can hand
+them out without Node. After a change:
+
+```bash
+cd grafana && npm ci --ignore-scripts
+npm run typecheck && npm test
+npm run pack                      # builds it and puts it into the package; CI fails when this was forgotten
+../scripts/grafana_check.sh       # opens it in a real Grafana (needs Docker and Chrome)
+```
+
+## The default model
+
+`scripts/train_default_model.py` makes `reads_bad.npz` again and says how it was fed. It needs a C compiler and 20 minutes.

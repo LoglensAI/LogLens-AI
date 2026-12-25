@@ -1,16 +1,18 @@
 [LogLens AI](../README.md) / [Documentation](README.md)
 
-# Grafana, metrics and logs
+# Metrics and logs
 
 `loglens serve` takes the place of a small Prometheus server, a log store with its agent, and an error tracker. One program, one folder,
 no other database.
 
 ```bash
-loglens grafana            # writes a folder with LogLens, Grafana, the data source and a dashboard
+loglens grafana            # writes a folder with LogLens, Grafana, the LogLens app and a dashboard
 cd monitoring
 export LOGLENS_TOKEN=$(openssl rand -hex 24) LOGLENS_KEY=$(openssl rand -base64 32)
 docker compose up -d       # http://localhost:3000, admin / admin
 ```
+
+The LogLens app for Grafana has a page of its own: [GRAFANA.md](GRAFANA.md). Here is what works in **any** Grafana, without a plugin.
 
 You have a Grafana already: `GRAFANA_TOKEN=... loglens grafana --push https://grafana.example.com --source http://loglens:9464`.
 By hand: add a data source of the type **Prometheus** with the address `http://loglens:9464` and the header
@@ -45,7 +47,7 @@ labels of your own, and calculations with their values.
 
 * **Logs and errors become metrics by themselves.** `loglens_errors_total{error,where}` counts each mistake with the line
   that caused it, `loglens_anomalies_total{level,why}` counts what the live
-  detection tells, with `why` as `new`, `back`, `more`, `slower`, `stopped`, `session`, `model` or `on` (it goes on). In Prometheus you would write an exporter.
+  detection tells, with `why` as `new`, `back`, `more`, `slower`, `stopped`, `session`, `sign`, `model` or `on` (it goes on). In Prometheus you would write an exporter.
 * **The cause of an error**, not only its number: `loglens errors`, or VS Code.
 * **"Is the new version worse?"** `loglens ship watch --app shop --rollback "<command>"` compares the time after a
   deployment with the time before and can take it back.
@@ -55,8 +57,8 @@ labels of your own, and calculations with their values.
 ## PromQL
 
 Queries, ranges, all aggregations, `rate`, `histogram_quantile`, `label_replace`, joins, subqueries, `offset` and `@`
-work. In our tests 556 queries gave the same answers as Prometheus 3.1.0. Not there: native histograms, recording rules and
-alert rules (make alerts in Grafana), and remote read.
+work. In our tests 556 queries gave the same answers as Prometheus 3.1.0. Not there: native histograms, recording rules
+and remote read. Alerts have [a file of their own](ALERTS.md).
 
 ## When to stay with Prometheus
 
@@ -64,7 +66,7 @@ alert rules (make alerts in Grafana), and remote read.
 |---|---|
 | Size | About 27,000 samples a second on two processor cores, and at most 200,000 time series. That is one team or a few dozen services, not a whole company. |
 | More than one server | There is no cluster and no second copy. Use `--forward` to also send to Grafana Cloud, Mimir or an OpenTelemetry collector (`LOGLENS_FORWARD_AUTH` is its `Authorization` header). |
-| Existing rules | Alertmanager and recording rules need Prometheus. Both can run side by side: Prometheus keeps its data, LogLens adds errors and logs. |
+| Existing rules | Rule files of Prometheus and Alertmanager need Prometheus. Both can run side by side: Prometheus keeps its data, LogLens adds errors and logs. |
 
 Traces are used for request metrics and errors; single traces are not stored.
 

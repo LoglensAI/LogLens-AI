@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "loglensai"
 dynamic = ["version"]
-description = "AI log analyzer and log monitoring tool. Anomaly detection and root cause analysis for application, Docker, Kubernetes, nginx and JSON logs: a handful of problems in plain words instead of a hundred thousand lines. Self-hosted, works offline, no account, no cloud."
+description = "AI log analyzer and log monitoring tool: finds errors and anomalies in application, Docker, Kubernetes, nginx and JSON logs, with the file and line that caused them. Alerts, Grafana app, root cause analysis. Self-hosted, works offline, no account, no cloud."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "LicenseRef-PolyForm-Shield-1.0.0"
@@ -31,6 +31,10 @@ keywords = [
   "monitoring",
   "alerting",
   "error-tracking",
+  "stack-trace",
+  "exception-monitoring",
+  "log-viewer",
+  "slo",
   "incident-response",
   "opentelemetry",
   "docker",
@@ -42,7 +46,9 @@ keywords = [
   "json-logs",
   "syslog",
   "grafana",
+  "grafana-plugin",
   "loki",
+  "loki-alternative",
   "prometheus",
   "devops",
   "sre",

@@ -51,7 +51,7 @@ def test_the_common_libraries(name: str) -> None:
         ("2026-12-24T10:00:00.123Z pay ", "pay"),
         ("[pod/pay-7f/app] ", "pod/pay-7f/app"),
         ("web-1  | ", "web-1"),
-        ("Dec 24 10:00:00 host pay[12]: ", "pay[12]"),
+        ("Dec 24 10:00:00 host pay[12]: ", "pay"),
         ("2026-12-24T10:00:00.1Z stdout F ", "unknown"),
     ],
 )

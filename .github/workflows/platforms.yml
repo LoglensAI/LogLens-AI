@@ -1,6 +1,6 @@
 name: Platforms
-# The whole test suite on Windows and macOS, the Docker image, and a real Kubernetes with broken
-# programs. This takes longer than CI, so it runs after a merge, once a week, or by hand
+# The whole test suite on Windows and macOS, the Docker image, a real Kubernetes with broken
+# programs, and the LogLens app in a real Grafana. This takes longer than CI, so it runs after a merge, once a week, or by hand
 # (Actions, Platforms, Run workflow). It publishes nothing.
 on:
   push:
@@ -73,3 +73,24 @@ jobs:
 
       - name: Break programs in it and see what LogLens says
         run: scripts/cluster_check.sh loglensai/loglens:check
+
+  grafana:
+    name: Grafana ${{ matrix.grafana }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        grafana: ["11.6.0", "latest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: pip install --require-hashes -r ci/requirements/dev.txt && pip install --no-deps --no-build-isolation -e .
+
+      - name: Open the LogLens app in a real Grafana
+        run: scripts/grafana_check.sh ${{ matrix.grafana }}

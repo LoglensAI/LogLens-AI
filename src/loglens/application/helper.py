@@ -141,16 +141,17 @@ def old_model(name: str, share: float) -> str:
 
 
 def _rows(found: list[Anomaly]) -> list[list[Any]]:
-    return [[a.level, a.score, a.message, a.service, a.timestamp, a.reasons] for a in found]
+    return [[a.level, a.score, a.message, a.service, a.timestamp, a.reasons, a.details, a.raw[:20_000]] for a in found]  # fmt: skip
 
 
 def _back(rows: list[list[Any]]) -> list[Anomaly]:
     return [
         Anomaly(
             level=level, score=score, message=message, service=service, timestamp=when,
-            reasons=reasons, entry=LogEntry(level=level, service=service, message=message, raw=message),
+            reasons=reasons, details=details, raw=raw,
+            entry=LogEntry(level=level, service=service, message=message, raw=raw or message),
         )
-        for level, score, message, service, when, reasons in rows
+        for level, score, message, service, when, reasons, details, raw in rows
     ]  # fmt: skip
 
 

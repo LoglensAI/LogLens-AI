@@ -1,0 +1,35 @@
+{
+  "name": "loglensai-loglens-app",
+  "version": "1.0.0",
+  "released": "2026-12-26",
+  "private": true,
+  "description": "LogLens for Grafana: problems instead of log lines",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "LogLens AI",
+  "scripts": {
+    "build": "webpack --mode production",
+    "dev": "webpack --mode development --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "pack": "npm run build && node scripts/pack.mjs",
+    "sign": "npx --yes @grafana/sign-plugin@latest"
+  },
+  "devDependencies": {
+    "@emotion/css": "11.13.5",
+    "@grafana/data": "11.6.0",
+    "@grafana/runtime": "11.6.0",
+    "@grafana/schema": "11.6.0",
+    "@grafana/ui": "11.6.0",
+    "@swc/core": "1.15.0",
+    "@types/node": "22.10.0",
+    "@types/react": "18.3.18",
+    "copy-webpack-plugin": "13.0.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "rxjs": "7.8.1",
+    "swc-loader": "0.2.6",
+    "typescript": "5.7.3",
+    "webpack": "5.106.0",
+    "webpack-cli": "6.0.1"
+  }
+}

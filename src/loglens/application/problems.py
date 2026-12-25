@@ -16,9 +16,11 @@ from datetime import datetime
 
 from loglens.detection.grouping import AnomalyGroup, program
 from loglens.detection.sequence import session_of
+from loglens.detection.stack import Stack, parse
 from loglens.detection.taught import FINE, HARMLESS, family_of
 from loglens.detection.templates import key_of, template_key
 from loglens.detection.timeutil import time_of
+from loglens.domain.failures import Explanation, explain
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import needs_a_hand
 from loglens.domain.severity import get_severity
@@ -47,6 +49,14 @@ class Problem:
     hosts: frozenset[str] = frozenset()  # machines, if the lines name them
     family: str = ""  # the part of the program that says this and ``relatives``
     relatives: list[Problem] = field(default_factory=list)
+    stack: Stack | None = None  # of one of its lines: which file and line is responsible
+
+    @property
+    def explanation(self) -> Explanation | None:
+        """What kind of failure it is, in plain words."""
+        if self.stack is not None and (found := explain(self.stack.error, self.stack.message)):
+            return found
+        return explain("", self.text) if get_severity(self.level) <= 4 else None
 
     @property
     def usual(self) -> bool:
@@ -61,6 +71,7 @@ class Problem:
 
 
 def _join(into: Problem, p: Problem) -> None:
+    into.stack = into.stack or p.stack
     if p.score > into.score:
         into.score, into.reasons = p.score, p.reasons or into.reasons
     elif not into.reasons:
@@ -223,9 +234,19 @@ def problems_of(
         out.append(Problem(
             g.level, _typical(anomalies[places[0]].message, lines), len(lines), program(g.service), first, last,
             reasons, g.max_score, g.template,
+            stack=stack_of(anomalies[i] for i in places[:20]),
             hosts=frozenset(h for i in places if (h := (anomalies[i].metadata or {}).get("host"))),
         ))  # fmt: skip
     return merge(out)
+
+
+def stack_of(entries: Iterable[LogEntry]) -> Stack | None:
+    """The stack trace of the first of these lines that has one."""
+    for e in entries:
+        text = e.raw or e.message
+        if (stack := parse(text)) is not None:
+            return stack
+    return None
 
 
 def left_out(entries: Iterable[LogEntry], anomalies: Iterable[LogEntry]) -> list[Problem]:

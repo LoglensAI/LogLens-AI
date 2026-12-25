@@ -1,0 +1,35 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "app",
+  "name": "LogLens",
+  "id": "loglensai-loglens-app",
+  "autoEnabled": true,
+  "info": {
+    "description": "Problems instead of log lines: what broke, in which file and line, in plain words. With log search, patterns, services and alert rules.",
+    "author": { "name": "LogLens AI", "url": "https://loglensai.com" },
+    "keywords": ["logs", "log analysis", "anomaly detection", "root cause", "errors", "stack trace", "observability", "alerting"],
+    "logos": { "small": "img/logo.svg", "large": "img/logo.svg" },
+    "links": [
+      { "name": "Website", "url": "https://loglensai.com" },
+      { "name": "Documentation", "url": "https://github.com/LoglensAI/LogLens-AI/blob/main/docs/GRAFANA.md" },
+      { "name": "License", "url": "https://github.com/LoglensAI/LogLens-AI/blob/main/LICENSE" }
+    ],
+    "screenshots": [
+      { "name": "What needs you now", "path": "img/now.png" },
+      { "name": "One problem: what, where, and what to look at", "path": "img/problem.png" },
+      { "name": "Logs as patterns", "path": "img/patterns.png" }
+    ],
+    "version": "%VERSION%",
+    "updated": "%TODAY%"
+  },
+  "includes": [
+    { "type": "page", "name": "Now", "path": "/a/%PLUGIN_ID%/now", "icon": "heart-rate", "addToNav": true, "defaultNav": true },
+    { "type": "page", "name": "Problems", "path": "/a/%PLUGIN_ID%/problems", "icon": "bug", "addToNav": true },
+    { "type": "page", "name": "Logs", "path": "/a/%PLUGIN_ID%/logs", "icon": "list-ul", "addToNav": true },
+    { "type": "page", "name": "Alert rules", "path": "/a/%PLUGIN_ID%/alerts", "icon": "bell", "addToNav": true },
+    { "type": "page", "name": "In the pipeline", "path": "/a/%PLUGIN_ID%/pipeline", "icon": "rocket", "addToNav": true },
+    { "type": "page", "name": "Configuration", "path": "/plugins/%PLUGIN_ID%", "icon": "cog", "role": "Admin", "addToNav": true },
+    { "type": "datasource", "name": "LogLens", "path": "datasource/plugin.json" }
+  ],
+  "dependencies": { "grafanaDependency": ">=11.6.0", "plugins": [] }
+}

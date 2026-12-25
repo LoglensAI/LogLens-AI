@@ -28,6 +28,9 @@ from loglens.domain.wording import plain
 logger = logging.getLogger("loglens.infrastructure.alerts")
 
 
+OVER = "OK again: "  # what a message begins with when a rule of the person fits no more
+
+
 @runtime_checkable
 class Alerter(Protocol):
     name: str
@@ -122,6 +125,7 @@ def _fmt_text(app: str, a: Anomaly, rca_line: str | None) -> str:
     why = plain(a.reasons)
     if why:
         lines.append(f"Why: {'; '.join(why)}")
+    lines += a.details
     if rca_line:
         lines.append(f"Likely cause: {rca_line}")
     if a.timestamp:
@@ -158,6 +162,9 @@ class TeamsAlerter:
             facts.append({"name": "Service", "value": a.service})
         if a.timestamp:
             facts.append({"name": "When", "value": a.timestamp})
+        facts += [
+            {"name": k, "value": v} for d in a.details for k, _s, v in [d.partition(": ")] if v
+        ]
         if rca_line:
             facts.append({"name": "Likely cause", "value": rca_line})
         if "webhook.office.com" not in self.url:  # made with Workflows, as all new ones are
@@ -214,6 +221,14 @@ class TelegramAlerter:
         _post_json(self.url, {"chat_id": self.chat, "text": text}, self.timeout)
 
 
+def _same(app: str, a: Anomaly) -> str:
+    """One mark for a problem, from the first alert to the message that it is over."""
+    about = replace(a, message=a.message.removeprefix(OVER).removesuffix(" (it goes on)"))
+    if about.message != a.message or "a rule of yours" in a.reasons:
+        about.level = "RULE"
+    return hashlib.sha256(f"{app}|{AlertDispatcher._key(about)}".encode()).hexdigest()[:40]
+
+
 class PagerDutyAlerter:
     """Events API v2. The same problem updates its incident instead of opening another."""
 
@@ -225,12 +240,12 @@ class PagerDutyAlerter:
     def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
         severity = {"FATAL": "critical", "CRITICAL": "critical", "ERROR": "error"}
         event = {
-            "routing_key": self.key, "event_action": "trigger",
-            "dedup_key": hashlib.sha256(f"{app}|{AlertDispatcher._key(a)}".encode()).hexdigest()[:40],
+            "routing_key": self.key, "event_action": "resolve" if a.message.startswith(OVER) else "trigger",
+            "dedup_key": _same(app, a),
             "payload": {
                 "summary": f"[{app}] {a.message}"[:1000], "source": app,
                 "severity": severity.get(a.level.upper(), "warning"),
-                "custom_details": {"why": rca_line or "; ".join(a.reasons), "score": a.score},
+                "custom_details": {"why": rca_line or "; ".join(a.reasons), "score": a.score, "details": a.details},
             },
         }  # fmt: skip
         _post_json("https://events.pagerduty.com/v2/enqueue", event, self.timeout)
@@ -247,7 +262,7 @@ class OpsgenieAlerter:
         priority = {"FATAL": "P1", "CRITICAL": "P1", "ERROR": "P2", "WARN": "P3", "WARNING": "P3"}
         alert = {
             "message": f"[{app}] {a.message}"[:130], "description": _fmt_text(app, a, rca_line),
-            "alias": hashlib.sha256(f"{app}|{AlertDispatcher._key(a)}".encode()).hexdigest()[:40],
+            "alias": _same(app, a),
             "source": "LogLens", "entity": app, "priority": priority.get(a.level.upper(), "P4"),
         }  # fmt: skip
         _post_json(self.url, alert, self.timeout, {"Authorization": f"GenieKey {self.key}"})
@@ -265,7 +280,7 @@ class WebhookAlerter:
     def send(self, app: str, a: Anomaly, rca_line: str | None = None) -> None:
         payload = {
             "app": app, "level": a.level, "message": a.message, "service": a.service,
-            "score": round(a.score, 3), "reasons": list(a.reasons), "cause": rca_line,
+            "score": round(a.score, 3), "reasons": list(a.reasons), "details": list(a.details), "cause": rca_line,
             "time": a.timestamp or None, "sent": time.time(),
         }  # fmt: skip
         _post_json(self.url, payload, self.timeout, secret=self.secret)
@@ -430,7 +445,7 @@ class AlertDispatcher:
         # the rate-limit bookkeeping.
         ok = False
         # secrets stay here
-        a = replace(a, message=redact(a.message), reasons=[redact(r) for r in a.reasons])
+        a = replace(a, message=redact(a.message), reasons=[redact(r) for r in a.reasons], details=[redact(d) for d in a.details])  # fmt: skip
         rca_line = redact(rca_line) if rca_line else rca_line
         for al in self.alerters:
             try:

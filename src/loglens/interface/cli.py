@@ -34,6 +34,7 @@ from loglens.domain.severity import (
 )
 from loglens.interface import (
     agent_cmd,
+    alerts_cmd,
     debug_cmd,
     dev_cmd,
     doctor_cmd,
@@ -371,6 +372,14 @@ async def _collect_entries(
     return entries, line_count, fmt or "PLAINTEXT", confidence, layout
 
 
+def _facts_of(members: Sequence[Any], g: Any) -> dict[str, Any]:
+    from loglens.application.explained import facts
+
+    texts = [getattr(m, "raw", "") or "" for m in list(members)[:20]]
+    text = next((t for t in texts if "\n" in t), "") or g.sample
+    return facts(text, g.sample, g.level)
+
+
 def _family_item(
     g, members: list, line_of: dict[int, int], rmap: dict | None = None
 ) -> dict[str, Any]:
@@ -439,6 +448,7 @@ def _family_item(
         "trace_kind": _d.trace_kind,  # deep trace reconstruction only in `explain`
         "origin": _d.origin,  # your_code | dependency | upstream_service | system | unknown
         "origin_detail": _d.origin_detail,  # the specific package / service / signal
+        **_facts_of(members, g),  # failure: what kind it is, in plain words; stack: file and line
         "confidence": confidence,  # triage badge (blends score + routineness)
         "r_value": r_value,  # routineness 0..1 (higher = more routine); None if unknown
         "r_status": r_status,  # measured | partial(k/4) | unknown
@@ -1491,6 +1501,7 @@ def analyze(
                     "trace_kind": _d.trace_kind,
                     "origin": _d.origin,
                     "origin_detail": _d.origin_detail,
+                    **_facts_of([a], a),
                     "confidence": None,
                     "r_value": None,
                     "r_status": "unknown",
@@ -3228,6 +3239,7 @@ for _module in (
     signals_cmd,
     teach_cmd,
     machine_cmd,
+    alerts_cmd,
     serve_cmd,
     agent_cmd,
     models_cmd,

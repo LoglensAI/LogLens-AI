@@ -58,8 +58,9 @@ If the status is not in the log but in your traces, export them (CSV or JSON lin
 `loglens train shop.log --endings traces.csv`. It is only switched on if no failed request gets lost and something gets better. Otherwise it says why, and what would help.
 
 What it can't do: a **new** error is told even if the requests still succeed, because that is how many failures begin. A full disk and other things that need somebody's hand never become
-quiet. Without an id and a status this way teaches nothing, and a log in which every request fails has nothing to compare with. `watch`, `serve` and the agent do not use it yet:
-they tell each kind of problem once and learn what is routine from how often it comes. [Measured on three systems](BENCHMARK.md#learning-from-how-requests-end).
+quiet. Without an id and a status this way teaches nothing, and a log in which every request fails has nothing to compare with.
+`watch`, `serve` and the agent learn the same thing **while they run**, without this command: after enough requests have ended, an error that harmless requests have too is
+told less, and a line that only failing requests have is told early, also when its program calls it harmless. [Measured on three systems](BENCHMARK.md#learning-from-how-requests-end).
 
 `--no-learn` neither uses nor changes what was learned.
 
@@ -109,20 +110,27 @@ kept encrypted in `~/.loglens`, with secrets masked.
 
 ### The default model
 
-Many logs have no level, and many failures are told in lines marked as information. So LogLens brings a small model (342 KB) that knows what a problem reads like. It
+Many logs have no level, and many failures are told in lines marked as information. So LogLens brings a small model (633 KB) that knows what a problem reads like. It
 is numbers only: no pickle, no code, nothing to download. It learned from
 
-* **1.7 million log messages in the source code of 3,993 open-source programs** (1.49 million different ones), where developers say with the level what is a problem. All of these
-  programs have a license that allows it (Apache-2.0, MIT, BSD, ISC, zlib, Unlicense, CC0). `scripts/wording_corpus.txt` lists each with its license and the commit that was read.
+* **2.5 million different failure messages in the source code of 4,216 open-source programs**: what they log as a warning or an error, and what they throw, which is most of it. Next to them
+  800,000 messages that say that all is well. In the source a message has holes ("could not open %s: %s"). Each time the model sees it, they are filled in again, with names or with another
+  error, so it learned from **27 million examples of failures**. All of these programs have a license that allows it (Apache-2.0, MIT, BSD, ISC, zlib, Unlicense, CC0). `scripts/wording_corpus.txt` lists each with its license and the commit that was read.
 * **the logs of real servers** (nginx, PostgreSQL, RabbitMQ, ZooKeeper and others), started, used and broken on purpose: 60 million lines of 54 servers. Most of these lines repeat: they
   are 4,164 different ones, and the 958 in which the server itself writes a level (29 servers) teach something. What makes the model better is many different messages, not many lines.
 * phrases about machines and containers, written by hand.
 
-| Messages of programs that it never saw (157,662) | Right | Found |
-|---|---:|---:|
-| A list of words | 71.5% | 70.2% |
-| The model, 50% sure | 69.4% | 90.6% |
-| The model, 80% sure | 78.5% | 76.3% |
+| Messages of programs that it never saw (60,000) | Right | Found | Found of those without a word such as "failed" |
+|---|---:|---:|---:|
+| A list of words | 71.4% | 70.3% | 0% |
+| The model, 50% sure | 71.3% | 90.0% | 69% |
+| The model, 80% sure | 79.5% | 76.8% | 40% |
+| The model, 90% sure | 85.8% | 54.7% | 18% |
+
+With the same number of false alarms it finds 32% of the failures without such a word, where the model before found 28%.
+
+**What kind of failure is it?** That is not left to a model. The names of 790,000 thrown exceptions showed which phrases belong to one kind of failure only, and from these about 80 exact rules were
+made (`domain/failures.py`). A rule either fits and names the values, or LogLens says nothing.
 
 `scripts/train_default_model.py` makes the model again, the same input gives the same file.
 

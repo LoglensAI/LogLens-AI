@@ -13,6 +13,7 @@ from rich.text import Text
 
 from loglens.application.problems import SESSION, Problem, by_family, in_order, merge
 from loglens.detection.grouping import program
+from loglens.detection.stack import lines_around
 from loglens.detection.timeutil import time_of
 from loglens.domain.models import Anomaly
 from loglens.domain.severity import get_severity
@@ -151,6 +152,8 @@ def show(
         if p.new:
             row = Text.assemble(" " * (number + 2), ("NEW  ", "bold yellow"), row.plain.strip())
         out.print(row, soft_wrap=not out.is_terminal)
+        if p.stack is not None:
+            _stack(out, p, number + 2)
         if p.relatives:
             more = f"{len(p.relatives)} more messages from {spoken(p.family)}, {sum(r.count for r in p.relatives):,} lines"
             out.print(Text(" " * (number + 2) + f"and {more} (-v lists them)", style="dim"), soft_wrap=not out.is_terminal)  # fmt: skip
@@ -160,6 +163,41 @@ def show(
         out.print()
         _always(out, always, verbose)
     out.print()
+
+
+def _stack(out: Console, p: Problem, indent: int) -> None:
+    """What broke, in which file and line, and what the code there says."""
+    stack, place, pad = p.stack, p.stack.place if p.stack else None, " " * indent
+    if stack is None or place is None:
+        return
+
+    def row(*parts: str | tuple[str, str]) -> None:
+        out.print(Text.assemble(pad, *parts), soft_wrap=not out.is_terminal)
+
+    known = p.explanation
+    error = clean(f"{stack.error}: {stack.message}" if stack.message else stack.error)
+    if stack.error and error[:200] not in clean(p.text):
+        row((error if len(error) <= 160 else error[:159] + "…", "red"))
+    if known is not None:
+        row(known.what)
+    said = "at   " if place.own else "in   "
+    where = [("" if place.own else "the library, at ", "dim"), (clean(place.file), "bold cyan")]
+    if place.line is not None:
+        where.append((f", line {place.line}", "bold cyan"))
+    if place.func:
+        where.append((f", in {clean(place.func)[:80]}", "cyan"))
+    row((said, "dim"), *where)
+    code = place.code or next((text for _n, text in lines_around(place)), "")
+    if code.strip():
+        row("     ", (f"{place.line}", "dim"), " │ ", (clean(code.strip())[:140], "yellow"))
+    if stack.callers:
+        row(("     called from " + ", then ".join(f"{clean(f.name)}:{f.line}" for f in stack.callers[:3]), "dim"))  # fmt: skip
+    if stack.raised_in:
+        row((f"     noticed by {clean(stack.raised_in)}, a library that this line calls", "dim"))
+    if stack.outer:
+        row((f"     it led to {clean(stack.outer[-1][0])}", "dim"))
+    if known is not None and known.sure:
+        row(("look ", "dim"), (known.look, "green"))
 
 
 def _always(out: Console, always: Sequence[Problem], verbose: bool) -> None:

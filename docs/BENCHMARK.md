@@ -17,8 +17,8 @@ computer. You can repeat it with the commands below.
 | BGL, lines 50,001 to 100,000 of the sample | 0.732 | 1.000 | **0.845** | 0.882 | 0.057 |
 | BGL, lines 1 to 50,000 of the sample | 0.858 | 0.998 | **0.923** | 0.923 | 0.670 |
 | BGL, public 2,000 lines | 0.493 | 1.000 | **0.661** | 0.734 | 0.426 |
-| Thunderbird, 131,704 lines | 0.760 | 0.997 | **0.862** | 0.904 | |
-| Thunderbird, 131,704 other lines | 0.435 | 0.999 | **0.606** | 0.797 | |
+| Thunderbird, 131,704 lines | 0.753 | 0.997 | **0.858** | 0.904 | |
+| Thunderbird, 131,704 other lines | 0.434 | 0.999 | **0.605** | 0.798 | |
 
 HDFS and Thunderbird are cut from [Loghub](https://github.com/logpai/loghub)'s full logs. HDFS is counted by block, the others by line.
 
@@ -29,6 +29,8 @@ loglens benchmark benchmarks/BGL_2k.log --format bgl              # the public 2
 
 ### Limits of these numbers
 
+* **On Thunderbird the default stays behind `--turbo`, on purpose.** Errors that come in a few big waves, such as 800 storage commands that time out, are not on the operators' list. `--turbo`
+  calls them routine, the default tells each kind once. Hiding them would raise the number here and would hide a real outage in your log.
 * **It finds nearly everything, but it can be noisy.** In the last row more than half of the alarms are wrong. Most of these lines are warnings and errors that the operators of
   Thunderbird did not put on their list. If you see that on your log, `--turbo`, [`loglens teach`](TRAINING.md#without-labels) or training help.
 * The rows without a remark were used while the detector was made. The first one was looked at once, at the end, and nothing was changed after it. The last one was unused
@@ -59,11 +61,12 @@ day and night, routine warnings and errors, rushes and deployments. Then things 
 | Crash loop | **24 of 24** | under a minute |
 | Everything takes much longer | **24 of 24** | 3 minutes |
 | A known error, far more often | **23 of 24** | under a minute |
-| A service stops | **18 of 23** | 5 minutes |
-| A failure that is only said in INFO lines | **16 of 24** | under a minute |
+| A service stops | **23 of 23** | 5 minutes |
+| A failure that is only said in INFO lines | **21 of 24** | under a minute, once 19 |
 | Alerts that were not about one of these, after the first half day | **0.15 and 0.20** for each service a day | |
 
-* The services that stopped unnoticed write less than one line a minute: there LogLens can't tell a stop from a pause.
+* In the version before, 18 of 23 stops and 16 of 24 failures in INFO lines were found, with the same number of other alerts. Now a silence is compared with the silences that the service had itself.
+* What it still misses: failures that sound harmless, such as "dropped 7 because the queue is full".
 * While it learns, in the first twelve hours, it tells about three things for each service.
 * This is a simulation. The messages are real, the accidents are made up.
 
@@ -101,8 +104,8 @@ A model learns from the first 70% of the lines and is tested on the last 30%, as
 | | Precision | Recall | F1 | Without training |
 |---|---:|---:|---:|---:|
 | BGL, 100,000 lines, tested on 30,000 | 1.000 | 1.000 | **1.000** | 0.877 |
-| Thunderbird, 131,704 lines, tested on 39,512 | 0.613 | 0.984 | **0.755** | 0.216 |
-| Thunderbird, the 131,704 other lines | 0.980 | 1.000 | **0.990** | 0.663 |
+| Thunderbird, 131,704 lines, tested on 39,512 | 0.659 | 0.984 | **0.790** | 0.212 |
+| Thunderbird, the 131,704 other lines | 0.980 | 1.000 | **0.989** | 0.669 |
 | HDFS, 5,706 blocks, not used for development | 0.875 | 1.000 | **0.933** | 0.833 |
 | HDFS, 7,940 blocks | 0.974 | 0.628 | **0.764** | 0.734 |
 | Full HDFS, trained on 2,000 blocks, tested on 60,000 others * | 0.994 | 0.998 | **0.996** | 0.91 |
@@ -110,7 +113,7 @@ A model learns from the first 70% of the lines and is tested on the last 30%, as
 
 \* Measured with the version before; the other rows are new.
 
-In the third row, the false alarms on 39,512 later lines went from 2,344 to 47, and the problems that were missed stayed at one.
+In the third row, the false alarms on 39,512 later lines went from about 2,300 to 48, and the problems that were missed stayed at one.
 
 In 16 such tests, also with other shares and with a model from one part of a log used on another one, training was never worse than no training. If it is on your log, `loglens train` says so
 and does not switch the model on.
@@ -123,8 +126,8 @@ detector without training:
 |---|---:|---:|---:|---:|
 | BGL, lines 1 to 50,000, tested on 35,000 | 0.993 | 1.000 | **0.997** | 0.917 |
 | BGL, all 100,000 lines, tested on 70,000 | 0.801 | 1.000 | **0.890** | 0.718 |
-| Thunderbird, tested on 92,193 | 0.914 | 0.996 | **0.953** | 0.861 |
-| Thunderbird, the other lines | 0.585 | 0.998 | **0.738** | 0.522 |
+| Thunderbird, tested on 92,193 | 0.899 | 0.996 | **0.945** | 0.860 |
+| Thunderbird, the other lines | 0.586 | 0.998 | **0.738** | 0.690 |
 
 ### Learning without labels
 
@@ -168,19 +171,19 @@ share of problems that were told. "Before" is the last state without these rules
 
 | | Alerts | before | Right | before | Found | before |
 |---|---:|---:|---:|---:|---:|---:|
-| BGL, lines 1 to 50,000 (1.7 days) | **25** | 148 | **52%** | 12% | **91%** | 82% |
-| BGL, lines 50,001 to 100,000 | **10** | 192 | **60%** | 6% | **100%** | 100% |
-| HDFS, 7,940 blocks | **26** | 11 | **87%** | 100% | **47%** | 2% |
+| BGL, lines 1 to 50,000 (1.7 days) | **29** | 148 | **52%** | 12% | **91%** | 82% |
+| BGL, lines 50,001 to 100,000 | **16** | 192 | **63%** | 6% | **100%** | 100% |
+| HDFS, 7,940 blocks | **24** | 11 | **87%** | 100% | **47%** | 2% |
 
 A made-up web program with day and night, rare errors, a worker and jobs, about 217,000 lines in three days:
 
 | | Now | Before |
 |---|---:|---:|
-| Alerts in three healthy days | **6** | 497 |
+| Alerts in three healthy days | **3** | 497 |
 | A new error in one request of five | at once | at once |
 | Failures that are only said in INFO lines | after 0.3 minutes | not told |
 | The API and its database take three times as long | after 3 minutes | not told |
-| A known error, 25 times as often | after 8 minutes | after 1.5 minutes, among 60 other alerts |
+| A known error, 25 times as often | after 6 minutes | after 1.5 minutes, among 60 other alerts |
 | Three retries for each request | after 0.1 minutes | after 1.7 minutes, among 53 |
 | A worker stops | after 6 minutes | not told |
 | Everything stops | after 6 minutes | not told |

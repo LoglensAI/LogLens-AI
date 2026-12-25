@@ -42,6 +42,7 @@ class Anomaly:
     raw: str = ""
     index: int | None = None
     entry: LogEntry | None = field(default=None, repr=False)
+    details: list[str] = field(default_factory=list)  # where it broke, what to look at
 
     def __str__(self) -> str:
         why = ("  [" + "; ".join(self.reasons) + "]") if self.reasons else ""
@@ -57,6 +58,7 @@ class Anomaly:
             "timestamp": self.timestamp,
             "reasons": list(self.reasons),
             "index": self.index,
+            **({"details": list(self.details)} if self.details else {}),
         }
 
 

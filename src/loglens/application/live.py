@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from loglens.application import teaching
+from loglens.application.explained import explain_alert
 from loglens.application.models import Follower
 from loglens.application.reporting import ask_about_anomalies, html_for_anomalies, rca_for_anomalies
 from loglens.detection.detector import get_severity
@@ -199,6 +200,7 @@ class LiveDetector:
 
     def _told(self, found: list[Anomaly]) -> list[Anomaly]:
         for a in found:
+            explain_alert(a)
             a.index = self._hits
             self._hits += 1
             if len(self.anomalies) < self.max_kept:

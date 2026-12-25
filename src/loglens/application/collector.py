@@ -33,7 +33,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from loglens import _net
 from loglens._version import __version__
-from loglens.application import log_api
+from loglens.application import log_api, rules
+from loglens.application.board import Board, of_events, overview, read_patterns
 from loglens.application.events import EventStore, apps
 from loglens.application.helper import Helper, Looker
 from loglens.application.live import LiveDetector
@@ -48,7 +49,7 @@ from loglens.detection.trace import extract_frames
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.domain.pattern import TooMuchWork
 from loglens.domain.redact import redact
-from loglens.domain.severity import canonical_level
+from loglens.domain.severity import canonical_level, get_severity
 from loglens.infrastructure.log_block import LEVELS
 from loglens.infrastructure.log_store import MAX_BEHIND, LogStore, Query
 from loglens.infrastructure.metrics_store import MetricsStore
@@ -68,6 +69,10 @@ _BULK = re.compile(r"(?:/([\w.*-]{1,100}))?/_bulk")
 _JSON = re.compile(r"/api/[\w.-]{1,100}/([\w.-]{1,100})/_(json|multi|bulk)")  # OpenObserve's form
 IDLE_EVERY = 5.0  # seconds
 WAITING = 100  # batches of lines that may wait for the detector
+
+
+# In harmless lines too these are worth a look, so they are told whatever the level is.
+SHOWN = ("new", "back", "more", "slower", "stopped", "session", "model", "sign")
 
 
 class Busy(ConnectionError):
@@ -178,6 +183,8 @@ class Collector:
         self._otlp = otlp.MetricsReader()
         self._detectors: dict[str, LiveDetector] = {}
         self._lock = threading.Lock()
+        self.board = Board()
+        self.rules: Callable[[str], dict[str, Any]] | None = None  # what the alert rules say
 
     def app(self, name: str) -> tuple[str, Metrics]:
         name = _text(name, 80).strip() or "unknown"
@@ -217,6 +224,8 @@ class Collector:
     def _tell(self, name: str, metrics: Metrics, found: list[Anomaly]) -> None:
         for a in found:
             metrics.count("loglens_anomalies", level=a.level.upper(), why=sort_of(a.reasons))
+            if get_severity(a.level) <= 4 or sort_of(a.reasons) in SHOWN:
+                self.board.add(name, a)
             if self.on_anomaly is not None:
                 self.on_anomaly(name, a)
 
@@ -396,6 +405,7 @@ class Collector:
         with self._lock:
             everything = [self.metrics, *self.per_app.values()]
         self.store.append(s for m in everything for s in m.samples(now))
+        self.board.save()
 
     def scrape(self, url: str) -> bool:
         parts = urlsplit(url)
@@ -714,9 +724,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self._body().decode("utf-8", "replace"), max_num_fields=1_000
                 ).items():
                     args.setdefault(k, []).extend(v)
-            self._json(
-                200, {"status": "success", "data": api(self.collector.store, path[8:], args)}
-            )
+            self._json(200, {"status": "success", "data": self._api(path[8:], args)})
         elif path == "/metrics" and self.command != "POST":
             c = self.collector
             with c._lock:
@@ -737,6 +745,16 @@ class _Handler(BaseHTTPRequestHandler):
             found = [e for n in ([app] if app else apps()) for e in EventStore(n).entries()]
             found.sort(key=lambda e: -e.get("last", 0))
             self._json(200, {"events": found[:1_000]})
+        elif path == "/v1/measures" and self.command == "GET":
+            self._json(200, {"measures": rules.measures()})
+        elif path in ("/v1/problems", "/v1/overview") and self.command == "GET":
+            self._problems(path, parse_qs(query, max_num_fields=20))
+        elif path == "/v1/problems/done" and self.command == "POST":
+            data = self._load()
+            done = self.collector.board.close(str(data.get("id")))
+            if not done and data.get("app"):
+                done = EventStore(str(data["app"])).mark_fixed(str(data.get("id")))
+            self._json(200, {"done": done})
         elif path == "/v1/fixed" and self.command == "POST":
             data = self._load()
             fixed = EventStore(str(data.get("app"))).mark_fixed(str(data.get("fingerprint")))
@@ -751,6 +769,35 @@ class _Handler(BaseHTTPRequestHandler):
             if self.command == "POST":
                 self._body()
             raise BadRequest("there is nothing here", 404, "not_found")
+
+    def _api(self, path: str, args: dict[str, list[str]]) -> Any:
+        if path in ("rules", "alerts") and self.collector.rules is not None:
+            return self.collector.rules(path)
+        return api(self.collector.store, path, args)
+
+    def _problems(self, path: str, args: dict[str, list[str]]) -> None:
+        one = {k: v[0] for k, v in args.items()}
+        try:
+            span = min(max(float(one.get("span", "3600")), 60.0), 90 * 86_400.0)
+            if span != span:
+                raise ValueError("span is a number of seconds")
+            limit = min(max(int(one.get("limit", "200")), 1), 2_000)
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from None
+        app, since = one.get("app", ""), time.time() - span
+        found = self.collector.board.rows(app, since, one.get("open") == "1")
+        for name in [app] if app else apps():
+            for row in of_events(EventStore(name).entries(fixed=True), name):
+                if row["last"] >= since and (row["open"] or one.get("open") != "1"):
+                    found.append(row)
+        order = {"critical": 0, "error": 1, "warning": 2, "notice": 3}
+        found.sort(key=lambda r: (not r["open"], order.get(r["severity"], 9), -r["last"]))
+        if path == "/v1/problems":
+            self._json(200, {"problems": found[:limit], "total": len(found)})
+            return
+        known = self.collector.logs.stats() if self.collector.logs is not None else []
+        rows = overview(self.collector.store.select, known, found, span)
+        self._json(200, {"services": rows, "version": __version__, "time": time.time()})
 
     def _log_part(self, path: str, query: str) -> bool:
         """Everything about log lines. False when the path is about something else."""
@@ -786,13 +833,14 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if path.startswith("/loki/api/v1/"):
             return self._loki(path, args)
-        if path not in ("/v1/search", "/v1/count", "/v1/apps"):
+        if path not in ("/v1/search", "/v1/count", "/v1/apps", "/v1/patterns"):
             return False
         if path == "/v1/apps":
             self._json(200, {"apps": logs.stats()})
             return True
         try:
-            limit = min(max(int(args.get("limit", ["100"])[0]), 1), 10_000)
+            most = 50_000 if path == "/v1/patterns" else 10_000
+            limit = min(max(int(args.get("limit", ["100"])[0]), 1), most)
             since, until = (float(args.get(k, ["0"])[0]) for k in ("since", "until"))
             step = float(args.get("step", ["0"])[0])
             if not all(map(math.isfinite, (since, until, step))):
@@ -803,6 +851,10 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/v1/count":
             found = logs.count(wanted, app or None, since=since, until=until, step=step)
             self._json(200, {"count": sum(found.values()), "steps": list(found.items())})
+        elif path == "/v1/patterns":
+            until = until or now
+            since = since or until - 86_400
+            self._json(200, read_patterns(logs, wanted, app, since, until, max(limit, 1_000)))
         else:
             lines = logs.search(wanted, app or None, since=since, until=until, limit=limit)
             self._json(200, {"lines": [[x.time, x.app, x.text] for x in lines]})

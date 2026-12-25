@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "app",
+  "name": "LogLens",
+  "id": "loglensai-loglens-app",
+  "autoEnabled": true,
+  "info": {
+    "description": "Problems instead of log lines: what broke, in which file and line, in plain words. With log search, patterns, services and alert rules.",
+    "author": { "name": "LogLens AI", "url": "https://loglensai.com" },
+    "keywords": ["logs", "log analysis", "anomaly detection", "root cause", "errors", "stack trace", "observability", "alerting"],
+    "logos": { "small": "img/logo.svg", "large": "img/logo.svg" },
+    "links": [
+      { "name": "Website", "url": "https://loglensai.com" },
+      { "name": "Documentation", "url": "https://github.com/LoglensAI/LogLens-AI/blob/main/docs/GRAFANA.md" },
+      { "name": "License", "url": "https://github.com/LoglensAI/LogLens-AI/blob/main/LICENSE" }
+    ],
+    "screenshots": [],
+    "version": "1.0.0",
+    "updated": "2026-12-26"
+  },
+  "includes": [
+    { "type": "page", "name": "Now", "path": "/a/loglensai-loglens-app/now", "icon": "heart-rate", "addToNav": true, "defaultNav": true },
+    { "type": "page", "name": "Problems", "path": "/a/loglensai-loglens-app/problems", "icon": "bug", "addToNav": true },
+    { "type": "page", "name": "Logs", "path": "/a/loglensai-loglens-app/logs", "icon": "list-ul", "addToNav": true },
+    { "type": "page", "name": "Alert rules", "path": "/a/loglensai-loglens-app/alerts", "icon": "bell", "addToNav": true },
+    { "type": "page", "name": "In the pipeline", "path": "/a/loglensai-loglens-app/pipeline", "icon": "rocket", "addToNav": true },
+    { "type": "page", "name": "Configuration", "path": "/plugins/loglensai-loglens-app", "icon": "cog", "role": "Admin", "addToNav": true },
+    { "type": "datasource", "name": "LogLens", "path": "datasource/plugin.json" }
+  ],
+  "dependencies": { "grafanaDependency": ">=11.6.0", "plugins": [] }
+}

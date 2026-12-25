@@ -42,6 +42,10 @@ messages an hour.
 What is normal is kept over a restart (encrypted, in `~/.loglens/usual`), so an update of LogLens does not bring all known errors again.
 `--forget` starts from nothing each time.
 
+An error with a stack trace also says where: the file and line of your code, and in plain words what went wrong.
+
+**Limits of your own**, such as p99 over 800 ms, a disk over 90% or a backup that did not run: `--rules loglens-alerts.toml` ([ALERTS.md](ALERTS.md)).
+
 ## Teach it
 
 What `watch`, `serve` and the agent report can be judged once with `loglens teach`: a problem, or fine here. They take the answer over within a few seconds, without a restart. In a container:
@@ -121,7 +125,7 @@ loglens logs timeout --count
 loglens logs --apps                 # which programs, and what they take up on disk
 ```
 
-In Grafana: [METRICS.md](METRICS.md).
+In Grafana: [GRAFANA.md](GRAFANA.md).
 
 ## Storage
 

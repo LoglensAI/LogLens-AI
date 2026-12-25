@@ -107,13 +107,20 @@ class Evidence:
                 continue
             self.until = max(self.until, last)
             self.since = min(self.since or first, first) if first else self.since
-            failed = ended[request]
-            self.failed += failed
-            self.well += not failed
-            for kind, when in kinds.items():
-                row = self.kinds.setdefault(kind, [0, 0, when])
-                row[failed] += 1
-                row[2] = min(row[2], when)
+            self.note(kinds, ended[request])
+        self.fade()
+        return len(in_request)
+
+    def note(self, kinds: Mapping[str, float], failed: bool) -> None:
+        """One request: its kinds of messages, with the time of each, and how it ended."""
+        self.failed += failed
+        self.well += not failed
+        for kind, when in kinds.items():
+            row = self.kinds.setdefault(kind, [0, 0, when])
+            row[failed] += 1
+            row[2] = min(row[2], when)
+
+    def fade(self) -> None:
         if self.requests > 200_000:  # what was long ago fades
             self.kinds = {
                 k: [a // 2, b // 2, t] for k, (a, b, t) in self.kinds.items() if a + b > 1
@@ -122,7 +129,6 @@ class Evidence:
         if len(self.kinds) > MOST_KINDS:
             best = sorted(self.kinds.items(), key=lambda kv: -sum(kv[1][:2]))[:MOST_KINDS]
             self.kinds = dict(best)
-        return len(in_request)
 
     def often_well(self) -> set[str]:
         return {k for k, row in self.kinds.items() if row[0] >= ENOUGH_OK}

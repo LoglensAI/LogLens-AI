@@ -156,9 +156,11 @@ def parse_ts(value: str) -> datetime | None:
             return None
     if s[4:5] == "-" and s[10:11] in ("T", " "):  # by far the most common, so without searching
         core = s[:-1] if s[-1] == "Z" else s[:-6] if s[-6:-5] in ("+", "-") else s
-        if len(core) in (19, 23, 26):
+        if core[19:20] in (".", ",") and core[20:].isdigit():  # Docker and Go write nine digits
+            core = f"{core[:19]}.{core[20:26]:0<6}"
+        if len(core) in (19, 26):
             try:
-                return datetime.fromisoformat(core.replace(",", "."))
+                return datetime.fromisoformat(core)
             except ValueError:
                 pass
     core = _ISO_TZ.sub("", s).strip()

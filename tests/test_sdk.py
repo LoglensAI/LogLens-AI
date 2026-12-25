@@ -43,15 +43,37 @@ def test_analyze_file(tmp_path):
     assert r.total == 51 and len(r.anomalies) >= 11
 
 
+def says(*lines):
+    """A command line that prints these lines, for the shell of this system."""
+    if sys.platform == "win32":  # commands run in PowerShell there
+        return "; ".join(f"Write-Output '{x}'" for x in lines)
+    return "printf '" + "".join(f"{x}\\n" for x in lines) + "'"
+
+
+def _shell_answers():
+    if sys.platform != "win32":
+        return True
+    shell = ["powershell.exe", "-NoProfile", "-Command", "Write-Output 7"]
+    try:
+        return subprocess.run(shell, capture_output=True, timeout=60).stdout.strip() == b"7"
+    except OSError:
+        return False
+
+
+needs_shell = pytest.mark.skipif(not _shell_answers(), reason="there is no working PowerShell")
+
+
+@needs_shell
 def test_analyze_bounded_command():
-    r = analyze(cmd="printf 'INFO ok\\nERROR payment gateway timeout\\n'")
+    r = analyze(cmd=says("INFO ok", "ERROR payment gateway timeout"))
     assert r.total == 2
     assert any(a.level == "ERROR" for a in r.anomalies)
 
 
+@needs_shell
 def test_analyze_cmd_failure_raises():
     with pytest.raises(CommandError):
-        analyze(cmd="definitely-not-a-real-command-xyz 2>/dev/null")
+        analyze(cmd="definitely-not-a-real-command-xyz")
 
 
 def test_analyze_async_inside_loop():
@@ -150,16 +172,18 @@ def test_logging_handler_no_recursion_when_callback_logs():
     assert len(h.anomalies) == 1
 
 
+@needs_shell
 def test_command_reader_bounded():
     async def go():
-        return [ln async for ln in AsyncCommandReader("printf 'a\\nb\\nc\\n'")]
+        return [ln async for ln in AsyncCommandReader(says("a", "b", "c"))]
 
     assert asyncio.run(go()) == ["a", "b", "c"]
 
 
 def test_command_reader_merges_stderr():
     async def go():
-        r = AsyncCommandReader("echo out; echo err 1>&2")
+        code = "import sys; print('out', flush=True); print('err', file=sys.stderr)"
+        r = AsyncCommandReader([sys.executable, "-c", code])
         return sorted([ln async for ln in r])
 
     assert asyncio.run(go()) == ["err", "out"]
@@ -167,7 +191,8 @@ def test_command_reader_merges_stderr():
 
 def test_command_reader_streaming_early_stop_kills_child():
     async def go():
-        r = AsyncCommandReader("i=0; while true; do echo line $i; i=$((i+1)); sleep 0.02; done")
+        code = "import itertools, time\nfor i in itertools.count(): print('line', i, flush=True); time.sleep(0.02)"
+        r = AsyncCommandReader([sys.executable, "-c", code])
         seen = []
         async for ln in r:
             seen.append(ln)
@@ -188,6 +213,7 @@ def test_command_reader_missing_binary():
         asyncio.run(go())
 
 
+@needs_shell
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell watch smoke test runs on Windows")
 def test_command_reader_windows_powershell_streams_and_stops(tmp_path):
     log = tmp_path / "app log.log"
@@ -206,6 +232,7 @@ def test_command_reader_windows_powershell_streams_and_stops(tmp_path):
     assert reader.returncode is not None
 
 
+@needs_shell
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only process-tree test")
 def test_command_reader_terminate_kills_process_tree():
     async def go():
@@ -302,6 +329,7 @@ def test_livedetector_rca_and_html(fake_llm, tmp_path):
     assert "Root cause" in open(p, encoding="utf-8").read()
 
 
+@needs_shell
 def test_watch_cli_html_report(fake_llm, tmp_path):
 
     env = dict(os.environ)
@@ -318,13 +346,12 @@ def test_watch_cli_html_report(fake_llm, tmp_path):
             "  def __init__(s,c): pass\n"
             "  def chat(s,msgs): return LLMResponse(content='Root cause: db pool exhausted.', usage=TokenUsage())\n"
             "m.LLMClient=F\n"
-            "import sys; from loglens.interface.cli import app\n"
+            "import sys; from loglens.interface.cli import main\n"
             f"sys.argv=['loglens','watch',"
-            f"\"printf 'INFO ok\\\\nFATAL db split-brain detected\\\\n"
-            f"ERROR db connection refused\\\\n'\","
+            f"{says('INFO ok', 'FATAL db split-brain detected', 'ERROR db connection refused')!r},"
             f"'--quiet','--rca','--rca-out',{str(out_md)!r},"
             f"'--html-report',{str(out_html)!r}]\n"
-            "app()",
+            "main()",
         ],
         capture_output=True,
         text=True,

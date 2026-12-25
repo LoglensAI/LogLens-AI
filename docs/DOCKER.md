@@ -2,7 +2,7 @@
 
 # LogLens AI
 
-**The self-hosted AI log analyzer.** Log anomaly detection and root cause analysis for Docker, Kubernetes, nginx and application logs: it reads a hundred thousand
+**The self-hosted AI log analyzer and log monitoring server.** Log anomaly detection and root cause analysis for Docker, Kubernetes, nginx and application logs: it reads a hundred thousand
 lines and lists the handful of problems in them, each once, in plain words. No account, no cloud, no telemetry, no GPU.
 
 ```bash
@@ -18,8 +18,10 @@ source-available, only competing products are not allowed
 * **Container log monitoring.** Follows the logs of all containers and tells Slack, Teams, Discord or PagerDuty early about new errors, slower steps and jobs that stopped.
 * **AI log analysis without the cloud.** Finds rare, new and sudden messages and requests that took an unusual way. No rules to write, and no training needed.
 * **Error tracking and incident response.** What broke first, since when, how often, and what followed.
+* **The file and line behind an error.** From stack traces of Python, Java, JavaScript, Go, C#, Ruby, PHP, Rust and more, with what went wrong in plain words.
+* **Alert rules in one file.** p99 latency, error rate, SLO burn rate, processor, memory, disk, restarts, certificates, a job that did not run.
 * **All common logs.** nginx, Apache, syslog, journald, Kubernetes, logfmt, and the JSON of zap, pino, winston, logrus, slog, structlog, Logstash, Serilog and others.
-* **Your tools.** Takes in OpenTelemetry, Prometheus, Loki's push API (Promtail, Grafana Alloy), Fluent Bit, Vector and Filebeat, and is a data source for Grafana.
+* **Your tools.** Takes in OpenTelemetry, Prometheus, Loki's push API (Promtail, Grafana Alloy), Fluent Bit, Vector and Filebeat, and comes with an app for Grafana.
 
 ```bash
 docker logs api 2>&1 | docker run --rm -i loglensai/loglens analyze -            # one container
@@ -56,8 +58,8 @@ docker run --rm -u "$(id -u)" -v "$PWD:/data" loglensai/loglens grafana      # w
 cd monitoring && docker compose up -d
 ```
 
-LogLens, Grafana, the data sources for logs and metrics, and a dashboard:
-[docs/METRICS.md](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/METRICS.md).
+LogLens, Grafana with the LogLens app, a dashboard and alert rules:
+[docs/GRAFANA.md](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/GRAFANA.md).
 
 ## Tags
 

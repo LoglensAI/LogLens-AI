@@ -14,9 +14,9 @@ from typing import Any
 from loglens.detection.templates import plain
 from loglens.domain.severity import SEVERITY_RANK, canonical_level
 
-_WHEN = ("timestamp", "time", "@timestamp", "ts", "@t", "asctime", "datetime", "date", "timeunixnano", "observedtimestamp", "eventtime")  # fmt: skip
+_WHEN = ("timestamp", "time", "@timestamp", "ts", "@t", "asctime", "datetime", "date", "timeunixnano", "observedtimestamp", "eventtime", "__realtime_timestamp", "t")  # fmt: skip
 _LEVEL = ("level", "severity", "levelname", "lvl", "loglevel", "log.level", "severitytext", "severity_text", "@l", "level_name", "priority")  # fmt: skip
-_WHO = ("service", "service.name", "service_name", "app", "application", "logger", "logger_name", "loggername", "component", "target", "category", "module")  # fmt: skip
+_WHO = ("service", "service.name", "service_name", "app", "application", "logger", "logger_name", "loggername", "component", "target", "category", "module", "sourcecontext", "syslog_identifier", "_systemd_unit", "log.logger")  # fmt: skip
 _OWN_NAME = {"pid", "hostname", "levelname", "v"}  # with these "name" is the program's own name
 _WHAT = ("message", "msg", "@m", "event", "body", "log", "text", "@mt", "short_message", "err_msg", "errormessage")  # fmt: skip
 _FAILED = ("error", "err", "exception", "error.message", "exc_info", "@x", "exc", "error_message")  # fmt: skip

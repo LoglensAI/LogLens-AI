@@ -6,8 +6,8 @@ Known gaps, so that nobody has to find them. Ideas are welcome in the [issues](h
 
 ## To verify before calling it supported
 
-- Run `deploy/kubernetes/` on a real cluster. So far only its form was checked.
-- Try `loglens serve` with Grafana Cloud, and the VS Code extension on Windows and macOS.
+- The LogLens app in a real Grafana by hand. So far its pages were clicked through with Grafana's own packages; the *Platforms* workflow opens it in a real one.
+- The VS Code extension on Windows and macOS, and `loglens serve` with Grafana Cloud.
 - Repeat the comparison with OpenObserve with its current version.
 - An outside security audit.
 
@@ -15,7 +15,8 @@ Known gaps, so that nobody has to find them. Ideas are welcome in the [issues](h
 
 - Users, roles and single sign-on for `loglens serve`.
 - More than one server, and logs on object storage.
-- `serve` and `agent` judging lines with a model of `loglens train`. Today only `analyze` does.
+- The Grafana app in Grafana's catalog, signed. Until then Grafana has to be told to load it, and Grafana Cloud does not.
+- On-call schedules, silence for planned work, and limits that adjust themselves ([ALERTS.md](ALERTS.md#what-it-cant-do)).
 - Encrypting `metrics.db` and the memory of `run`. Today: file permissions and an encrypted disk.
 - Single traces. Today they become metrics and errors.
 - LogQL's parsers (`| json`) and calculations with values.

@@ -8,7 +8,8 @@
 |---|---|---|
 | understand a log | `analyze`, `explain`, `watch`, `analyze-multi`, `ask`, `demo` | below |
 | watch all the time | `agent`, `serve`, `logs` | [AGENT.md](AGENT.md) |
-| see it in Grafana | `grafana`, `serve` | [METRICS.md](METRICS.md) |
+| see it in Grafana | `grafana`, `serve` | [GRAFANA.md](GRAFANA.md) |
+| set limits of your own: p99, error budget, disk | `alerts init`, `alerts check`, `serve --rules` | [ALERTS.md](ALERTS.md) |
 | teach it your logs | `teach`, `train`, `models` | [TRAINING.md](TRAINING.md) |
 | put it into a program | `setup`, `setup-js`, `loglens.init()` | [SDK.md](SDK.md) |
 | find the cause of an error | `debug`, `dev`, `errors` | [DEBUGGING.md](DEBUGGING.md) |
@@ -91,7 +92,7 @@ time on, `NEW` marks what was not there in the runs before. Errors that come all
 | `--deep` | Compares meanings with a neural model (`pip install "loglensai[deep]"`, 2 GB; not in the installers). Most logs don't need it. |
 | `--model shop` | A model of [`loglens train`](TRAINING.md); `auto` takes the newest. `--no-model` ignores the one in `.loglens.toml`. |
 | `--fail-on error` | Exit 2 for a problem of this level or worse: `fatal`, `critical`, `error`, `warning`, `any` |
-| `--format json` | For programs |
+| `--format json` | For programs. An error with a stack trace has `stack` (language, error, file, line, function, frames) and `failure` (kind, what it means, what to look at) |
 | `--html report.html` | One file with all of it, works offline |
 | `--no-learn` | Don't remember what is normal in this log. By default the next run knows it. |
 | `--profile web` | The name under which it is remembered. By default the path of the file. |
@@ -133,7 +134,21 @@ One answer counts for all messages of that kind, in `analyze`, `watch`, `serve` 
 
 ## Log formats
 
-Recognized by themselves: Apache and nginx, syslog, systemd's journal, Kubernetes (CRI), HDFS, ZooKeeper, Spark, Windows CBS, logfmt, lines that begin with a time, and plain text.
+Level, time, service and message are read from these by themselves. `tests/test_popular_formats.py` checks 93 of them with every change:
+
+| | |
+|---|---|
+| **Java, Kotlin, Scala** | Log4j, Log4j 2, Logback, Spring Boot, SLF4J simple, `java.util.logging`, Quarkus, Tomcat, Jenkins |
+| **Python** | `logging` in its usual forms, Loguru, structlog, Celery, Gunicorn, Uvicorn, Airflow |
+| **JavaScript** | winston, pino, bunyan, NestJS |
+| **Go, Rust, .NET** | zap, zerolog, logrus, slog, klog, the standard library; tracing, env_logger; Serilog, .NET console |
+| **Ruby, PHP, Elixir** | Logger, Sidekiq; Monolog (Laravel, Symfony), PHP, PHP-FPM; Elixir Logger |
+| **Servers** | nginx, Apache, IIS, HAProxy, Traefik, Caddy, Envoy, Squid, AWS load balancers |
+| **Databases and queues** | PostgreSQL, Amazon RDS, MySQL, MariaDB, SQL Server, MongoDB, Redis, Cassandra, ClickHouse, Elasticsearch, Kafka, RabbitMQ, NATS, Mosquitto, ZooKeeper |
+| **Platforms** | Kubernetes, Docker, containerd, AWS Lambda, Google Cloud, OpenStack, Consul, Vault, Grafana, Prometheus, etcd, Hadoop, Spark |
+| **Systems** | syslog (RFC 3164 and 5424), the journal, the kernel, Postfix, Windows events, Android, supervisord |
+
+Of a format that is not there, LogLens learns the order of the fields from the lines.
 
 JSON lines are read as the common libraries write them: zap, zerolog, logrus, slog, pino, bunyan, winston, structlog, python-json-logger, Logstash, ECS, Serilog, .NET, Rust's tracing,
 OpenTelemetry, MongoDB, Docker's log files, and the access logs of nginx, Caddy and Traefik. The level can be a name or a number (`"level":50`), an error field is put behind the

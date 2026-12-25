@@ -24,7 +24,9 @@ New here? Install LogLens, run `loglens demo`, then `loglens analyze` on a log o
 |---|---|
 | [Agent, containers and alerts](AGENT.md) | Background monitoring of files, Docker, Kubernetes and the journal; alert channels; search |
 | [SDK](SDK.md) | One line in a Python application; JavaScript; logging without delay |
-| [Grafana, metrics and logs](METRICS.md) | Dashboards, PromQL, LogQL, OpenTelemetry, Prometheus |
+| [Alert rules](ALERTS.md) | p99, error budget, processor, disk, silence, certificates: your own limits in a file |
+| [LogLens in Grafana](GRAFANA.md) | The app: problems with file and line, services, logs, patterns, rules |
+| [Metrics and logs](METRICS.md) | PromQL, LogQL, OpenTelemetry, Prometheus, any Grafana without a plugin |
 | [Training on your own logs](TRAINING.md) | Your own model: train, test, version, roll back |
 
 ## Develop
@@ -52,6 +54,7 @@ New here? Install LogLens, run `loglens demo`, then `loglens analyze` on a log o
 
 | Page | What you find there |
 |---|---|
+| [What is new in 1.0](WHATS_NEW.md) | Everything that changed since 0.13.1 |
 | [Benchmarks](BENCHMARK.md) | Accuracy, speed, comparison, and how far to trust them |
 | [Architecture](SYSTEM_DESIGN.md) | How it is built and why |
 | [Roadmap and known limits](BACKLOG.md) | What is not there yet |

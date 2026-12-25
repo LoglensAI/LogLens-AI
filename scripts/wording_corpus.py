@@ -4,7 +4,9 @@
     python scripts/wording_corpus.py messages.jsonl candidates.txt # others: owner/name, one per row
 
 Reads the source code of each program from GitHub without storing it, at the commit that the list
-names, and writes one line for each message: [program, level, message, how often]. It can be
+names, and writes one line for each message: [program, level, message, how often, failure]. The
+failure is the name of the exception that is thrown with this message, or that was caught where it
+is logged: "SocketTimeoutException", "" if there is none. It can be
 stopped and started again. Next to it, ``messages.jsonl.programs`` says for each program: commit,
 licence, how many messages, or why it was left out.
 
@@ -114,6 +116,33 @@ _THROWN = re2.compile(EXC.pattern.encode())
 _IN_C = re2.compile(b"|".join(b"(?:" + _AHEAD.sub(r"\1", c[0].pattern).encode() + b")" for c in C_STYLE))  # fmt: skip
 
 
+# "catch (IOException | SQLException e) {", "except (OSError, ValueError) as e:", "rescue Errno::ENOENT => e"
+_CAUGHT = re.compile(
+    r"\bcatch\s*\(\s*(?:final\s+|const\s+)?([\w.:|\s]{3,160}?)[&*\s]+\w+\s*\)|\bexcept\s*\(?\s*([\w.,\s]{3,160}?)\)?\s*(?:as\s+\w+\s*)?:|\brescue\s+([\w:,\s]{3,120}?)\s*(?:=>|$)|\bcase\s+\w+\s*:\s*([\w.]{3,80}?(?:Exception|Error))\s*=>",
+    re.MULTILINE,
+)
+_CLASS = re.compile(r"(?:throw\s+(?:new\s+)?|raise\s+)([\w:.]+)")
+
+
+def caught_before(text: str, at: int) -> str:
+    """The exception whose handler this call is in, "" if that is not clear."""
+    before = text[max(0, at - 500) : at]
+    found = None
+    for found in _CAUGHT.finditer(before):
+        pass
+    if found is None:
+        return ""
+    rest = before[found.end() :]
+    if (
+        rest.count("}") > rest.count("{")
+        or "\n\n\n" in rest
+        or re.search(r"\n(?:def|class|func) ", rest)
+    ):
+        return ""  # the handler has ended
+    names = re.split(r"[|,]", next(g for g in found.groups() if g))
+    return re.split(r"[.:]+", names[0].strip())[-1]
+
+
 def places(text: str, data: bytes, ending: str) -> list[tuple[str | None, int, bool]]:
     """(level, where the brackets begin, is it LOG(ERROR) << ...). One character of ``text`` is one
     byte of ``data``."""
@@ -151,7 +180,12 @@ def messages_in(name: str, data: bytes, got: Counter) -> None:
         said = re.sub(r"\\[nrt]", " ", message(inner, ending))
         said = re.sub(r"\s+", " ", said.encode("latin-1").decode("utf-8", "replace")).strip()
         if len(re.findall(r"[A-Za-z]{3,}", said)) >= 2 and len(said) < 600:
-            got[(level, said)] += 1
+            if level == "exception":
+                named = _CLASS.findall(text, max(0, begin - 160), begin)
+                cause = re.split(r"[.:]+", named[-1])[-1] if named else ""
+            else:
+                cause = caught_before(text, begin)
+            got[(level, said, cause)] += 1
 
 
 LICENCES = [
@@ -249,8 +283,8 @@ def main() -> None:
                 until = time.monotonic() + 900
                 open_.remove(ready)
                 program, commit, licence, got = ready[1].get()
-                for (level, said), n in sorted(got.items()):
-                    out.write(json.dumps([program, level, said, n]) + "\n")
+                for (level, said, cause), n in sorted(got.items()):
+                    out.write(json.dumps([program, level, said, n, cause]) + "\n")
                 notes.write(f"{program}\t{commit}\t{licence}\t{len(got)}\n")
                 out.flush()
                 notes.flush()

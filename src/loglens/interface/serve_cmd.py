@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import signal
 import threading
 import time
@@ -12,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +21,11 @@ import typer
 from rich.markup import escape
 
 from loglens.interface import ui
+from loglens.interface.alerts_cmd import EXAMPLE
 
 DEFAULT_PORT = 9464
 # Early signs come in harmless lines too: these reasons are told whatever the level is.
-TOLD = ("new", "back", "more", "slower", "stopped", "session", "model")
+TOLD = ("new", "back", "more", "slower", "stopped", "session", "model", "sign")
 
 
 def serve(
@@ -80,6 +83,9 @@ def serve(
     forget: bool = typer.Option(
         False, "--forget", help="Do not remember what is usual over a restart."
     ),
+    rules: Path = typer.Option(
+        None, "--rules", help="Alerts of your own, in a file (see: loglens alerts init)."
+    ),
     alert: bool = typer.Option(
         False, "--alert", help="Tell the channels of the LOGLENS_* settings what is unusual."
     ),
@@ -129,7 +135,8 @@ def serve(
         places.save()
         return
 
-    on_error, on_anomaly = _aloud(*(_alerting(alert, alert_to) if alert or alert_to else (None, None)))  # fmt: skip
+    told = _alerting(alert, alert_to) if alert or alert_to else (None, None, None)
+    on_error, on_anomaly = _aloud(told[0], told[1])
     store = MetricsStore(db or None)
     logs = None if no_logs else LogStore()
     if model and no_model:
@@ -145,6 +152,23 @@ def serve(
         store, on_error, logs, on_anomaly, model, by_name=not no_model, remember=not forget,
         on_note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False),
     )  # fmt: skip
+    from loglens.application.rules import RulesError
+    from loglens.application.watching import Watching
+
+    aloud = _aloud(None, None)[1]
+
+    def of_a_rule(app: str, a: Any) -> None:
+        aloud(app, a)
+        collector.board.add(app, a)
+
+    try:
+        watching = Watching(
+            store, logs, rules, of_a_rule, [told[2]] if told[2] else [],
+            note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False),
+        )  # fmt: skip
+    except RulesError as exc:
+        ui.stop(str(exc), 2)
+    collector.rules = watching.watcher.as_prometheus
     try:
         server = make_server(
             collector, host, port, os.environ.get("LOGLENS_TOKEN", ""), tuple(allow_origin), cert,
@@ -176,6 +200,7 @@ def serve(
     worker = threading.Thread(target=collector.work, args=(stop,), daemon=True, name="loglens-look")
     worker.start()
     threading.Thread(target=regular, daemon=True, name="loglens-regular").start()
+    threading.Thread(target=watching.run, args=(stop,), daemon=True, name="loglens-rules").start()
     threading.Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True
     ).start()
@@ -189,6 +214,7 @@ def serve(
         worker.join(20)
         places.save()
         collector.flush()
+        collector.board.save(force=True)
         store.close()
 
 
@@ -279,13 +305,15 @@ def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
     def unusual(app: str, a: Anomaly) -> None:
         if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD:
             say(app, a.level, a.message, "; ".join(plain(a.reasons)))
+            for d in a.details[:4]:
+                ui.out.print(f"    {clean(redact(d))[:200]}", markup=False, highlight=False, soft_wrap=True)  # fmt: skip
         if on_anomaly is not None:
             on_anomaly(app, a)
 
     return error, unusual
 
 
-def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any]:
+def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
     from loglens.detection.judge import sort_of
     from loglens.domain.models import Anomaly
     from loglens.domain.severity import get_severity
@@ -317,7 +345,7 @@ def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any]:
         if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD:
             threading.Thread(target=dispatcher.dispatch, args=(a, None, app), daemon=True).start()
 
-    return tell, unusual
+    return tell, unusual, dispatcher
 
 
 _sent_until = 0.0
@@ -446,6 +474,7 @@ def _sources(url: str) -> list[dict[str, Any]]:
          "jsonData": {"httpMethod": "POST", "prometheusType": "Prometheus", "timeInterval": "15s"}},
         {"name": "LogLens logs", "uid": "loglens-logs", "type": "loki", "access": "proxy", "url": url,
          "jsonData": {"maxLines": 1000}},
+        {"name": "LogLens app", "uid": "loglens-app", "type": PLUGIN + "-datasource", "access": "proxy", "url": url, "jsonData": {}},
     ]  # fmt: skip
 
 
@@ -459,19 +488,20 @@ def _log_panel(n: int, title: str, y: int, query: str) -> dict[str, Any]:
     }  # fmt: skip
 
 
+PLUGIN = "loglensai-loglens"
 COMPOSE = """\
 # docker compose up -d, then open http://localhost:3000
 services:
   loglens:
     image: loglensai/loglens:latest
-    command: ["serve", "--host", "0.0.0.0", "--docker"]
+    command: ["serve", "--host", "0.0.0.0", "--docker", "--rules", "/rules/loglens-alerts.toml"]
     environment:
       LOGLENS_TOKEN: ${LOGLENS_TOKEN:?set a token of 16 characters or more}
       LOGLENS_KEY: ${LOGLENS_KEY:?set a key, for example from: openssl rand -base64 32}
       LOGLENS_STATE_DIR: /data/state
       DOCKER_HOST: tcp://docker-api:2375
     ports: ["9464:9464"]
-    volumes: ["loglens:/data"]
+    volumes: ["loglens:/data", "./rules:/rules:ro"]
     networks: ["default", "docker-api"]
     depends_on: ["docker-api"]
     read_only: true
@@ -494,10 +524,13 @@ services:
     image: grafana/grafana-oss:latest
     environment:
       LOGLENS_TOKEN: ${LOGLENS_TOKEN}
+      # The LogLens app is not in Grafana's catalog yet, so Grafana has to be told that it is wanted.
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: loglensai-loglens-app,loglensai-loglens-datasource
     ports: ["127.0.0.1:3000:3000"]
     volumes:
       - ./provisioning:/etc/grafana/provisioning:ro
       - ./dashboards:/var/lib/grafana/dashboards:ro
+      - ./plugins/loglensai-loglens-app:/var/lib/grafana/plugins/loglensai-loglens-app:ro
       - grafana:/var/lib/grafana
     depends_on: ["loglens"]
     restart: unless-stopped
@@ -520,12 +553,26 @@ def grafana(
         "--push",
         help="Set up a running Grafana instead, at this address (needs GRAFANA_TOKEN).",
     ),
+    plugin_dir: Path | None = typer.Option(
+        None,
+        "--plugin-dir",
+        help="Only put the LogLens app into this plugin folder of a Grafana that you have, for example /var/lib/grafana/plugins.",
+    ),
     force: bool = typer.Option(False, "--force", help="Replace files that are there."),
 ) -> None:
-    """Set up Grafana with LogLens as its data source and a ready dashboard."""
+    """Set up Grafana with LogLens: the LogLens app, its data sources and a ready dashboard."""
+    if plugin_dir is not None:
+        where = _plugin(plugin_dir, force)
+        ui.out.print(f"The LogLens app is in {where}. Now two things in Grafana:", markup=False)
+        ui.out.print(
+            f"  1. In grafana.ini, under [plugins]:\n     allow_loading_unsigned_plugins = {PLUGIN}-app,{PLUGIN}-datasource\n"
+            "  2. Restart Grafana, turn LogLens on under Administration > Plugins, and add a data source of the type LogLens.",
+            markup=False, soft_wrap=True,
+        )  # fmt: skip
+        return
     sources = _sources(url)
     if push:
-        _push(push.rstrip("/"), sources)
+        _push(push.rstrip("/"), [s for s in sources if not s["type"].startswith(PLUGIN)])
         return
     if os.environ.get("LOGLENS_TOKEN") or url.startswith("http://loglens"):
         for source in sources:
@@ -547,7 +594,13 @@ def grafana(
             {"apiVersion": 1, "providers": [provider]}, indent=2
         )
         + "\n",
+        "provisioning/plugins/loglens.yml": json.dumps(
+            {"apiVersion": 1, "apps": [{"type": PLUGIN + "-app", "org_id": 1, "disabled": False}]},
+            indent=2,
+        )
+        + "\n",
         "dashboards/loglens.json": json.dumps(dashboard(), indent=2) + "\n",
+        "rules/loglens-alerts.toml": EXAMPLE,
     }
     there = [n for n in texts if (folder / n).exists()]
     if there and not force:
@@ -555,11 +608,29 @@ def grafana(
     for name, text in texts.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(text, encoding="utf-8")
-    ui.out.print(f"Wrote {len(texts)} files to [cyan]{escape(str(folder))}[/cyan]. Start with:")
+    _plugin(folder / "plugins", True)
+    ui.out.print(
+        f"Wrote Grafana, its LogLens app and your alert rules to [cyan]{escape(str(folder))}[/cyan]. Start with:"
+    )
     ui.out.print(
         f"  cd {folder}\n  export LOGLENS_TOKEN=$(openssl rand -hex 24) LOGLENS_KEY=$(openssl rand -base64 32)\n"
-        "  docker compose up -d      # then http://localhost:3000, admin / admin", markup=False,
+        "  docker compose up -d      # then http://localhost:3000, admin / admin", markup=False, soft_wrap=True,
     )  # fmt: skip
+
+
+def _plugin(plugins: Path, force: bool) -> Path:
+    """The Grafana app, which comes with this package (its source is in the folder grafana)."""
+    where = plugins / f"{PLUGIN}-app"
+    if where.exists() and not force:
+        ui.stop(f"{where} is there already. Use --force to replace it.")
+    try:
+        with resources.as_file(resources.files("loglens") / "assets" / "grafana") as ours:
+            if where.exists():
+                shutil.rmtree(where)
+            shutil.copytree(ours, where, copy_function=shutil.copyfile)
+    except OSError as exc:
+        ui.stop(f"{where} can't be written: {exc.strerror or exc}")
+    return where
 
 
 def _push(address: str, sources: list[dict[str, Any]]) -> None:
@@ -592,6 +663,11 @@ def _push(address: str, sources: list[dict[str, Any]]) -> None:
     except (urllib.error.URLError, OSError) as exc:
         ui.stop(f"Grafana said: {exc}")
     ui.out.print(f"Ready: {address}/d/loglens-overview", markup=False)
+    ui.out.print(
+        "For the LogLens app, run on the machine of Grafana: loglens grafana --plugin-dir /var/lib/grafana/plugins",
+        markup=False,
+        soft_wrap=True,
+    )
 
 
 def register(app: typer.Typer) -> None:
