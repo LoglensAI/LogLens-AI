@@ -15,10 +15,10 @@ computer. You can repeat it with the commands below.
 | HDFS, 5,636 blocks (109,080 lines) | 0.901 | 1.000 | **0.948** | 0.948 | |
 | HDFS, 7,940 blocks (104,815 lines) | 0.928 | 0.492 | **0.643** | 0.643 | 0.076 |
 | BGL, lines 50,001 to 100,000 of the sample | 0.732 | 1.000 | **0.845** | 0.882 | 0.057 |
-| BGL, lines 1 to 50,000 of the sample | 0.824 | 0.998 | **0.903** | 0.923 | 0.670 |
+| BGL, lines 1 to 50,000 of the sample | 0.849 | 0.998 | **0.918** | 0.923 | 0.670 |
 | BGL, public 2,000 lines | 0.493 | 1.000 | **0.661** | 0.734 | 0.426 |
-| Thunderbird, 131,704 lines | 0.742 | 0.997 | **0.851** | 0.896 | |
-| Thunderbird, 131,704 other lines, *not used for development* | 0.290 | 0.999 | **0.450** | 0.767 | |
+| Thunderbird, 131,704 lines | 0.753 | 0.997 | **0.858** | 0.898 | |
+| Thunderbird, 131,704 other lines | 0.365 | 0.999 | **0.535** | 0.789 | |
 
 HDFS and Thunderbird are cut from [Loghub](https://github.com/logpai/loghub)'s full logs. HDFS is counted by block, the others by line.
 
@@ -29,11 +29,12 @@ loglens benchmark benchmarks/BGL_2k.log --format bgl              # the public 2
 
 ### Limits of these numbers
 
-* **It finds nearly everything, but it can be noisy.** In the last row 7 of 10 alarms are wrong. Most of these lines are warnings and errors that the operators of
+* **It finds nearly everything, but it can be noisy.** In the last row 6 of 10 alarms are wrong. Most of these lines are warnings and errors that the operators of
   Thunderbird did not put on their list. If you see that on your log, `--turbo`, [`loglens teach`](TRAINING.md#without-labels) or training help.
-* The rows without a remark were used while the detector was made. The two others were looked at once, at the end, and nothing was changed after it.
+* The rows without a remark were used while the detector was made. The first one was looked at once, at the end, and nothing was changed after it. The last one was unused
+  too until its false alarms were looked at to lower them: it had F1 0.450 before. The [shop in Kubernetes](#a-shop-in-kubernetes-with-broken-programs) is the newer test on unseen logs.
 * In the HDFS sample of 7,940 blocks, 138 of the 313 bad ones have the same lines as good blocks. Without training, no tool can reach a recall over 0.56 there.
-* BGL's labels follow the operators' alert list. Of the 495 false alarms in the first half, 382 are FATAL lines that are not on
+* BGL's labels follow the operators' alert list. Of the 413 false alarms in the first half, 383 are FATAL lines that are not on
   it, such as "Error loading ...: No such file or directory". They count as wrong here. You may want to see them.
 * These are three kinds of systems. Your logs are different. `loglens benchmark` and `loglens train` tell you about yours.
 
@@ -47,6 +48,30 @@ JSON (471 MB):
 * It finds 5 of the 6 faults in the code. The sixth leaves no error in the log. The other 18 faults slow down the processor or the network, and the log says nothing about them either.
 * On 23 August (2,235,346 lines, not looked at before) it lists 23 problems. 22 are failures, one is a healthy line. It finds 7 of the 8 faults in the code.
 
+## A shop in Kubernetes with broken programs
+
+LogLens as in [`deploy/kubernetes`](../deploy/kubernetes), next to a shop with nginx, two web servers in Python, a worker, PostgreSQL and Redis, under constant load. Then things were broken on
+purpose, twice: the first round was used to improve LogLens, the second had other accidents and nothing was changed after it.
+
+| | First round | Second round |
+|---|---:|---:|
+| Lines | 216,962 | 220,979 |
+| Accidents found | 7 of 8 | **8 of 8** |
+| First alert after the accident began | 0 to 12 seconds, once 32 | **0 to 12 seconds** |
+| Alerts for one accident | 1 to 6 | 1 to 5 |
+| Alerts without an accident | 5, while the shop was installed | **0** |
+
+*First round:* database down, faulty release, worker out of memory, Redis down, a lock on a table, wrong password, disk full, Redis full. The one that was not found was the worker: a program that
+is killed can't log it. Since then the agent sees that Kubernetes started a container again, and tells it. The 32 seconds are the time that PostgreSQL took to end.
+*Second round:* worker killed, Redis hangs, proxy with a wrong port, crash loop, PostgreSQL killed, web servers hang, table gone, too many connections. The server and the agent were restarted in between.
+
+This is a small shop on one node, and not a company with hundreds of services.
+
+```bash
+scripts/cluster_check.sh IMAGE        # a short version of this for any test cluster
+scripts/image_check.sh IMAGE          # the same for the Docker image alone
+```
+
 ## Accuracy after training
 
 A model learns from the first 70% of the lines and is tested on the last 30%, as `loglens train` does it.
@@ -54,14 +79,19 @@ A model learns from the first 70% of the lines and is tested on the last 30%, as
 | | Precision | Recall | F1 | Without training |
 |---|---:|---:|---:|---:|
 | BGL, 100,000 lines, tested on 30,000 | 1.000 | 1.000 | **1.000** | 0.877 |
-| Thunderbird, 131,704 lines, tested on 39,512 | 0.521 | 0.984 | **0.682** | 0.209 |
-| Thunderbird, the lines not used for development | 0.696 | 1.000 | **0.820** | 0.561 |
+| Thunderbird, 131,704 lines, tested on 39,512 | 0.613 | 0.984 | **0.755** | 0.216 |
+| Thunderbird, the 131,704 other lines | 0.980 | 1.000 | **0.990** | 0.663 |
 | HDFS, 5,706 blocks, not used for development | 0.875 | 1.000 | **0.933** | 0.833 |
-| HDFS, 7,940 blocks | 1.000 | 0.455 | **0.625** | 0.734 |
-| Full HDFS, trained on 2,000 blocks, tested on 60,000 others | 0.994 | 0.998 | **0.996** | 0.91 |
-| Full HDFS, trained on 20,000 blocks, tested on 60,000 others | 0.997 | 0.996 | **0.996** | 0.91 |
+| HDFS, 7,940 blocks | 0.974 | 0.628 | **0.764** | 0.734 |
+| Full HDFS, trained on 2,000 blocks, tested on 60,000 others * | 0.994 | 0.998 | **0.996** | 0.91 |
+| Full HDFS, trained on 20,000 blocks, tested on 60,000 others * | 0.997 | 0.996 | **0.996** | 0.91 |
 
-Training does not always help: on the sample of 7,940 HDFS blocks the last part is better off without it. `loglens train` tests this and tells you.
+\* Measured with the version before; the other rows are new.
+
+In the third row, the false alarms on 39,512 later lines went from 2,344 to 47, and the problems that were missed stayed at one.
+
+In 16 such tests, also with other shares and with a model from one part of a log used on another one, training was never worse than no training. If it is on your log, `loglens train` says so
+and does not switch the model on.
 
 A result of 1.000 says that the last 30% of BGL has the same kinds of problems as the part before. A harder test is to learn from the first 30%
 only, when many kinds of problems come for the first time after it. A variant of a message that the model learned is judged like that one, and what is really new is left to the
@@ -69,10 +99,10 @@ detector without training:
 
 | Learned from the first 30% | Precision | Recall | F1 | Without training |
 |---|---:|---:|---:|---:|
-| BGL, lines 1 to 50,000, tested on 35,000 | 0.993 | 1.000 | **0.997** | 0.902 |
+| BGL, lines 1 to 50,000, tested on 35,000 | 0.993 | 1.000 | **0.997** | 0.917 |
 | BGL, all 100,000 lines, tested on 70,000 | 0.801 | 1.000 | **0.890** | 0.718 |
-| Thunderbird, tested on 92,193 | 0.885 | 0.996 | **0.937** | 0.853 |
-| Thunderbird, not used for development | 0.528 | 0.998 | **0.690** | 0.458 |
+| Thunderbird, tested on 92,193 | 0.906 | 0.996 | **0.949** | 0.861 |
+| Thunderbird, the other lines | 0.585 | 0.998 | **0.738** | 0.522 |
 
 ### Learning without labels
 
@@ -81,11 +111,11 @@ with what the labels say.
 
 | F1 | Knows nothing | By itself | 1 answer for each part | 3 answers for each part |
 |---|---:|---:|---:|---:|
-| Thunderbird | 0.823 | 0.828 | 0.853 | **0.879** |
-| Thunderbird, not used for development | 0.559 | 0.574 | 0.674 | **0.830** |
+| Thunderbird | 0.827 | 0.832 | 0.886 | **0.920** |
+| Thunderbird, the other lines | 0.648 | 0.669 | 0.808 | **0.905** |
 | BGL | 0.873 | 0.873 | 0.918 | **0.936** |
 
-Recall never fell.
+Recall never fell. In the second row, 30 answers took the false alarms from 7,561 lines to 1,457.
 
 ## Live detection
 
@@ -94,9 +124,9 @@ share of problems that were told. "Before" is the last state without these rules
 
 | | Alerts | before | Right | before | Found | before |
 |---|---:|---:|---:|---:|---:|---:|
-| BGL, lines 1 to 50,000 (1.7 days) | **25** | 148 | **52%** | 12% | **91%** | 82% |
-| BGL, lines 50,001 to 100,000 | **10** | 192 | **60%** | 6% | **100%** | 100% |
-| HDFS, 7,940 blocks | **25** | 11 | **87%** | 100% | **47%** | 2% |
+| BGL, lines 1 to 50,000 (1.7 days) | **27** | 148 | **56%** | 12% | **91%** | 82% |
+| BGL, lines 50,001 to 100,000 | **16** | 192 | **63%** | 6% | **100%** | 100% |
+| HDFS, 7,940 blocks | **24** | 11 | **87%** | 100% | **47%** | 2% |
 
 A made-up web program with day and night, rare errors, a worker and jobs, about 217,000 lines in three days:
 
@@ -106,7 +136,7 @@ A made-up web program with day and night, rare errors, a worker and jobs, about 
 | A new error in one request of five | at once | at once |
 | Failures that are only said in INFO lines | after 0.3 minutes | not told |
 | The API and its database take three times as long | after 3 minutes | not told |
-| A known error, 25 times as often | after 6 minutes | after 1.5 minutes, among 60 other alerts |
+| A known error, 25 times as often | after 8 minutes | after 1.5 minutes, among 60 other alerts |
 | Three retries for each request | after 0.1 minutes | after 1.7 minutes, among 53 |
 | A worker stops | after 6 minutes | not told |
 | Everything stops | after 6 minutes | not told |

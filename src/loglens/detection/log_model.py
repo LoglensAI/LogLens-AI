@@ -19,7 +19,7 @@ import re
 import time
 import zlib
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -32,13 +32,16 @@ from loglens.detection.kinds import Kinds
 from loglens.detection.run import RunConfig, run
 from loglens.detection.sequence import session_of
 from loglens.detection.shown import is_shown
+from loglens.detection.taught import family_of
 from loglens.detection.templates import template_key
 from loglens.domain.models import LogEntry
-from loglens.domain.scoring import threshold_for
+from loglens.domain.scoring import needs_a_hand, threshold_for
+from loglens.domain.severity import get_severity
 
 SLOTS = 1 << 13  # places for words
 _WORD = re.compile(r"[a-z_][a-z0-9_]+|<\w+>")
 STEPS = 200  # steps of sessions that are told apart
+FAMILY = 2  # so many harmless kinds of one family that look like problems: the next is harmless too
 
 
 @dataclass
@@ -60,9 +63,22 @@ class ModelInfo:
     test: dict[str, Any] = field(default_factory=dict)  # the same with the counts
     before: float | None = None  # F1 of the detector without training, on the same lines
     note: str = ""
-    new_kinds: bool = True  # lines of kinds it never saw are left to the detector
-    with_detector: bool = False  # sessions: what the detector finds counts as well
+    before_test: dict[str, Any] = field(default_factory=dict)  # as `test`, without training
+    new_kinds: bool = True  # lines, or sessions, of kinds it never saw are left to the detector
+    with_detector: bool = False  # only models of earlier versions: what the detector finds counts
     known: list[int] = field(default_factory=list, repr=False)  # kinds of lines it has seen
+    lines_seen: list[int] = field(default_factory=list, repr=False)  # some of the lines themselves
+
+
+def _shape(templates: Iterable[str]) -> int:
+    """Which kinds of lines a session is made of, however often and in whatever order."""
+    return zlib.crc32("\n".join(sorted(set(templates))).encode())
+
+
+def some_lines(entries: Sequence[LogEntry]) -> dict[int, int]:
+    """Place and fingerprint of about every 50th line, the same ones wherever they come again."""
+    marks = ((i, zlib.crc32((e.raw or e.message or "").encode("utf-8", "replace"))) for i, e in enumerate(entries))  # fmt: skip
+    return {i: c for i, c in marks if c % 53 == 0}
 
 
 def _slots(template: str) -> list[int]:
@@ -117,6 +133,8 @@ class LogModel:
         self.steps: list[str] = []
         self._known: set[int] | None = None
         self.kinds = Kinds.learn({})
+        self.harmless: frozenset[str] = frozenset()  # families
+        self.shapes: frozenset[int] = frozenset()  # which steps sessions were made of
 
     # -- learning -------------------------------------------------------------- #
 
@@ -152,10 +170,10 @@ class LogModel:
             problems=int(data.y.sum()), of=len(data.y), data=data.fingerprint(),
         )  # fmt: skip
         # Who asks for few false alarms gets only what the model is sure of.
-        info.new_kinds = not data.groups and not min_precision
+        info.new_kinds = not min_precision
         first, later, how = data.split(test_share) if test else (None, None, "")
         info.tested_on = how
-        threshold, both = 0.5, False
+        threshold = 0.5
         if first is not None and later is not None:
             # The threshold is chosen inside of the first part, never on the test lines.
             inner, tune, _how = data.split(test_share, within=first)
@@ -164,19 +182,15 @@ class LogModel:
                 draft = cls()._fit(data, inner)
                 sure = draft._score(data, tune)
                 threshold = _best_threshold(sure, data.y[tune], min_precision)
-                if data.groups and not min_precision:
-                    alone, found = sure >= threshold, data.untrained(tune)
-                    f1 = [score_prf1(data.y[tune], x).f1 for x in (alone, alone | found)]
-                    both = f1[1] > f1[0] + 0.01
             probe = cls()._fit(data, first)
             said = probe._score(data, later) >= threshold
-            if info.new_kinds:
+            if info.new_kinds and data.groups:
+                said = np.where(probe._of_new_shape(data, later), data.untrained(later), said)
+            elif info.new_kinds:
                 seen = {data.templates[i] for i in first.tolist()}
                 kinds = [data.templates[i] for i in later.tolist()]
                 new = np.array([t not in seen for t in kinds], dtype=bool)
                 said = np.where(new, probe._of_new_kind(kinds, new, data.untrained(later))[0], said)
-            elif both:
-                said |= data.untrained(later)
             m = score_prf1(data.y[later], said)
             info.precision, info.recall, info.f1, info.test = (
                 m.precision,
@@ -184,12 +198,14 @@ class LogModel:
                 m.f1,
                 m.as_dict(),
             )
-            info.before = score_prf1(data.y[later], data.untrained(later)).f1
+            without = score_prf1(data.y[later], data.untrained(later))
+            info.before, info.before_test = without.f1, without.as_dict()
         elif test:
             info.note = "too few problems, or all at one time: it could not be tested on later data"
         model = cls()._fit(data, np.arange(len(data.y)))
-        info.threshold, info.with_detector = threshold, both
+        info.threshold = threshold
         info.known = sorted({zlib.crc32(t.encode()) for t in data.templates})[:200_000]
+        info.lines_seen = sorted(some_lines(entries).values())
         model.info = info
         return model
 
@@ -210,7 +226,35 @@ class LogModel:
         self.trees = Trees(fit_boost(X, data.y[rows]))
         often = sorted(kinds.items(), key=lambda k: -k[1][1])
         self.kinds = Kinds.learn({t: bad / n for t, (bad, n) in often})
+        self.shapes = frozenset(_shape(data.templates[i] for i in data.groups[g]) for g in rows.tolist()) if data.groups else frozenset()  # fmt: skip
+        self._learn_families(data, lines, kinds)
         return self
+
+    def _learn_families(self, data: _Data, lines: np.ndarray, kinds: dict[str, list[int]]) -> None:
+        """Families whose alarms were all wrong. Only what looks like a problem and is none says
+        something: that "db: connected" is harmless does not make "db: connection refused" so."""
+        assert data.flagged is not None
+        looks_bad = {data.templates[i] for i in lines.tolist() if data.flagged[i] or get_severity(data.entries[i].level) <= 3}  # fmt: skip
+        wrong, right = Counter[str](), set()
+        for t, (bad, _n) in kinds.items():
+            if family := family_of(t):
+                if bad:
+                    right.add(family)
+                elif t in looks_bad:
+                    wrong[family] += 1
+        self.harmless = frozenset(f for f, n in wrong.items() if n >= FAMILY and f not in right)
+
+    def _of_new_shape(self, data: _Data, rows: np.ndarray) -> np.ndarray:
+        """Sessions made of steps that no session was made of before: the model can't know them."""
+        assert data.groups is not None
+        return np.array([_shape(data.templates[i] for i in data.groups[g]) not in self.shapes for g in rows.tolist()], dtype=bool)  # fmt: skip
+
+    def _like(self, template: str) -> bool | None:
+        """What a kind that was not learned probably is. None: only the detector can say."""
+        like = self.kinds.like(template)
+        if like is None and family_of(template) in self.harmless and not needs_a_hand(template):
+            return False
+        return like
 
     def _of_new_kind(
         self, templates: Sequence[str], new: np.ndarray, found: np.ndarray
@@ -219,7 +263,7 @@ class LogModel:
         for the others the detector decides. Which are problems, and which of them it found."""
         out, by_detector = np.zeros((2, len(templates)), dtype=bool)
         for i in np.flatnonzero(new).tolist():
-            like = self.kinds.like(templates[i])
+            like = self._like(templates[i])
             out[i] = found[i] if like is None else like
             by_detector[i] = like is None and found[i]
         return out, by_detector
@@ -266,15 +310,16 @@ class LogModel:
         data = _Data(list(entries), None, scores, self.info.kind == "sessions")
         sure = self._score(data, np.arange(data.n))
         if data.groups:
+            every = np.arange(data.n)
+            found_bad = data.untrained(every)
+            if self.info.with_detector:
+                sure = np.where(found_bad, np.maximum(sure, self.info.threshold), sure)
+            elif self.info.new_kinds and self.shapes:
+                sure = np.where(self._of_new_shape(data, every), np.where(found_bad, max(self.info.threshold, 0.5), 0.0), sure)  # fmt: skip
             out = np.zeros(len(entries))
             for g, s in zip(data.groups, sure, strict=True):
                 out[g] = s
             sure = out
-            if self.info.with_detector:
-                odd = np.repeat(False, len(entries))
-                for g, bad in zip(data.groups, data.untrained(np.arange(data.n)), strict=True):
-                    odd[g] = bad
-                sure = np.where(odd, np.maximum(sure, self.info.threshold), sure)
         flagged, found = sure >= self.info.threshold, np.zeros(len(entries), dtype=bool)
         if self.info.new_kinds and not data.groups:
             known = set(self.info.known)
@@ -289,7 +334,12 @@ class LogModel:
     def judge_sessions(self, sessions: Sequence[Sequence[str]], most: Sequence[float]) -> np.ndarray:  # fmt: skip
         """How sure it is that these sessions, given by the kinds of their lines, are bad."""
         assert self.trees is not None
-        return self.trees.sure(self._session_features(sessions, most))
+        sure = self.trees.sure(self._session_features(sessions, most))
+        if self.info.new_kinds and self.shapes:
+            odd = np.asarray(most) >= threshold_for("normal")
+            new = np.array([_shape(s) not in self.shapes for s in sessions], dtype=bool)
+            sure = np.where(new, np.where(odd, max(self.info.threshold, 0.5), 0.0), sure)
+        return sure
 
     def knows(self, template: str) -> bool:
         if self._known is None:
@@ -300,7 +350,7 @@ class LogModel:
         """Is this one line a problem? None: it never saw such a line, nor a similar one."""
         template = template_key(entry.message or entry.raw or "")
         if not self.knows(template):
-            return self.kinds.like(template)
+            return self._like(template)
         flagged, _sure, _new = self.predict([entry], np.array([score]))
         return bool(flagged[0])
 
@@ -315,7 +365,7 @@ class LogModel:
 
     def to_arrays(self) -> dict[str, np.ndarray]:
         assert self.trees is not None
-        info = {k: v for k, v in asdict(self.info).items() if k != "known"}
+        info = {k: v for k, v in asdict(self.info).items() if k not in ("known", "lines_seen")}
         used = np.flatnonzero(self.words)
         return {
             **self.trees.arrays,
@@ -325,10 +375,13 @@ class LogModel:
             "word_at": used.astype(np.int32),
             "word_weight": self.words[used].astype(np.float32),
             "known": np.asarray(self.info.known, dtype=np.uint32),
+            "lines_seen": np.asarray(self.info.lines_seen, dtype=np.uint32),
             "kind_starts": self.kinds.starts,
             "kind_words": self.kinds.words,
             "kind_bad": self.kinds.bad,
             "kind_hand": self.kinds.hand,
+            "harmless": np.asarray(json.dumps(sorted(self.harmless))),
+            "shapes": np.array(sorted(self.shapes), dtype=np.uint32),
         }
 
     @classmethod
@@ -344,6 +397,11 @@ class LogModel:
         if all(k in a for k in parts):  # models of earlier versions do not have them
             model.kinds = Kinds(*(a[k] for k in parts))
         own.update(parts)
+        if "shapes" in a:  # nor these
+            model.harmless = frozenset(json.loads(str(a["harmless"])))
+            model.shapes = frozenset(a["shapes"].tolist())
+            model.info.lines_seen = a["lines_seen"].tolist()
+        own.update(("harmless", "shapes", "lines_seen"))
         model.trees = Trees({k: v for k, v in a.items() if k not in own})
         return model
 

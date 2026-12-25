@@ -30,6 +30,9 @@ import numpy as np
 
 from loglens.detection.templates import parse_timestamp, template_key
 from loglens.domain.models import LogEntry
+from loglens.domain.severity import get_severity
+
+HEALTHY = 30  # lines in a minute that are a burst of a line below WARN
 
 
 def _epoch(e: LogEntry) -> float:
@@ -115,7 +118,10 @@ def rate_burst_scores(
             z = np.full(counts.shape, np.inf)
         else:
             z = 0.6745 * (log_counts - log_med) / log_mad
-        hot_slot = (counts >= burst_min) & (counts >= factor * median) & (z >= z_cut)
+        # Twelve logins in a minute instead of one are no news: a line that its program does not
+        # call a warning must come much more often than that.
+        least = HEALTHY if get_severity(entries[ia[0]].level) > 4 else burst_min
+        hot_slot = (counts >= least) & (counts >= factor * median) & (z >= z_cut)
         if not hot_slot.any() or hot_slot.sum() > max_burst_share * len(counts):
             continue
 

@@ -34,22 +34,7 @@ jobs:
       - name: Verify Windows command streaming and process cleanup
         run: pytest tests/test_sdk.py -k "windows_powershell_streams_and_stops or terminate_kills_process_tree" -q
 
-      # Reports only, until run/blame/undo has been through a few Windows runs.
-      - name: Verify run, blame, undo, why and guard
-        continue-on-error: true
-        run: pytest tests/test_run_blame.py tests/test_rundiff.py tests/test_delta.py tests/test_machine_cmd.py tests/test_prove_rewind.py tests/test_project_cmds.py tests/test_signals.py tests/test_mcp.py tests/test_audit.py -q
-
-      - name: Verify the debugger, the vault, the metrics server and the review
-        continue-on-error: true
-        run: pytest tests/test_culprit.py tests/test_debug_cmd.py tests/test_sdk_live.py tests/test_vault_policy.py tests/test_collector.py tests/test_review.py tests/test_lsp.py tests/test_ship.py -q
-
-      - name: Verify the agent, the logs, the channels, training and the output
-        continue-on-error: true
-        run: pytest tests/test_logs.py tests/test_channels.py tests/test_models.py tests/test_report.py tests/test_info_findings.py -q
-
-      - name: Verify replay, live and load checks
-        continue-on-error: true
-        run: pytest tests/test_replay.py tests/test_live_app.py tests/test_broken_surroundings.py -q
+      # The whole suite on Windows and macOS is in platforms.yml.
 
   install-ps1-lint:
     name: Lint install.ps1 (PSScriptAnalyzer)
@@ -105,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.11", "3.12", "3.13"]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

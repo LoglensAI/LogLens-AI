@@ -234,6 +234,11 @@
         "category": "LogLens"
       },
       {
+        "command": "loglens.teach",
+        "title": "Teach What Is Fine in This Log",
+        "category": "LogLens"
+      },
+      {
         "command": "loglens.plans",
         "title": "See Premium",
         "category": "LogLens"
@@ -385,6 +390,11 @@
           "command": "loglens.explainLog",
           "when": "resourceExtname =~ /^\\.(log|out|err)$/",
           "group": "navigation@9"
+        },
+        {
+          "command": "loglens.teach",
+          "when": "resourceExtname =~ /^\\.(log|out|err)$/",
+          "group": "navigation@10"
         }
       ]
     },

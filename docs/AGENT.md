@@ -98,7 +98,11 @@ It took 90 MB of memory and 0.1% of a processor in our test with a few container
 | [`sidecar.yaml`](../deploy/kubernetes/sidecar.yaml) | Inside one pod, for a program that writes to a file |
 
 The agents have a token that can only send. If the server is away, they wait and send the lines later, as long as the files are there.
-These files were checked for their form, but not yet run on a real cluster by us. Please report what you see.
+What it finds is also in `kubectl -n loglens logs deploy/loglens`, without any channel. When a container is killed, for example for too much memory, it can't log that itself; the agent sees that
+Kubernetes started it again and tells you. With `--docker` it tells with which exit code a container ended.
+
+We ran these files in Kubernetes 1.38 with a small shop and broke 16 things in it: [what it found](BENCHMARK.md#a-shop-in-kubernetes-with-broken-programs). `scripts/cluster_check.sh IMAGE`
+tries it in your test cluster.
 
 ## Several machines
 

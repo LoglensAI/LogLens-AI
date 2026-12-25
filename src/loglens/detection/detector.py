@@ -25,6 +25,7 @@ from loglens.domain.scoring import (
     has_catastrophe,
     has_failure,
     needs_a_hand,
+    only_counts,
     soft_cap,  # noqa: F401  (re-exported for callers/tests)
     volume_confidence,
 )
@@ -42,6 +43,8 @@ from loglens.domain.severity import (  # noqa: F401
 CHRONIC_SHARE = 0.15
 CHRONIC_MIN_COUNT = 25
 CHRONIC_SPREAD = 0.50
+EVERYWHERE = 0.1  # and errors in fewer parts than this are no routine, however often they come
+PARTS, OFTEN = 50, 0.4  # bursts in so many of 50 parts of a log are how the program is
 GLOBAL_RARE_SHARE = 0.005
 USUAL_STEP = 0.45
 TAUGHT_BAD = 0.9
@@ -486,9 +489,17 @@ def _add_reasons(reasons: list[list[str]], more: Sequence[list[str]]) -> None:
             reasons[i] = [*reasons[i], *new]
 
 
+def _parts(places: Sequence[int], n: int) -> float:
+    """In what share of the parts of the log these lines are."""
+    return len({i * PARTS // n for i in places}) / PARTS
+
+
+COUNTS = 0.6  # of a line that only counts others
+
+
 def _apply_known(
     known: Known, registry: TemplateRegistry, scores: np.ndarray, reasons: list[list[str]],
-    session: np.ndarray, rate: np.ndarray, entries: Sequence[LogEntry],
+    session: np.ndarray, rate: np.ndarray, entries: Sequence[LogEntry], limit: float,
 ) -> None:  # fmt: skip
     for g in registry.groups:
         said = known.about(g.level, g.template)
@@ -502,6 +513,8 @@ def _apply_known(
         else:
             # What is only usual is told again when there is suddenly much more of it.
             keep = session if why == FINE else np.maximum(session, rate)
+            if why == FINE and (n := int((scores[g.indices] >= limit).sum())):
+                known.hushed[g.template] += n
             low = np.minimum(scores[g.indices], USUAL_STEP)
             scores[g.indices] = np.maximum(keep[g.indices], low)
         for i in g.indices:
@@ -626,9 +639,11 @@ def detect(
         if not (g.count / n >= CHRONIC_SHARE or g.count >= CHRONIC_MIN_COUNT):
             continue
         span = (g.indices[-1] - g.indices[0]) / max(n - 1, 1)
-        if span < CHRONIC_SPREAD:
+        if span < CHRONIC_SPREAD or _parts(g.indices, n) < EVERYWHERE:
             continue
-        if float(burst_mask[g.indices].mean()) > BURSTY:
+        if float(burst_mask[g.indices].mean()) > BURSTY and not (
+            group_sev[gi] >= 3 and _parts(g.indices, n) >= OFTEN
+        ):
             continue
         group_chronic[gi] = True
 
@@ -717,13 +732,19 @@ def detect(
             own = np.maximum(np.maximum(comp_s[g.indices], comp_p[g.indices]), comp_b[g.indices])
             scores[g.indices] = np.maximum(own, np.minimum(scores[g.indices], USUAL_STEP))
 
+    for g in registry.groups:
+        if only_counts(g.template):
+            scores[g.indices] = np.minimum(scores[g.indices], COUNTS)
+            for i in g.indices:
+                reasons[i] = [*reasons[i], "only says how often another line came"]
+
     scores, dump_lines, dump_note = collapse_dumps(entries, scores, flag_at=cfg.flag_threshold)
     for i in dump_lines:
         reasons[i] = [*reasons[i], "state printed along with a crash; the crash line is flagged"]
 
     if known is not None:
         # A line that is fine by itself can still be part of a request that went another way.
-        _apply_known(known, registry, scores, reasons, comp_s, comp_b, entries)
+        _apply_known(known, registry, scores, reasons, comp_s, comp_b, entries, cfg.flag_threshold)
 
     threshold = cfg.flag_threshold
     if cfg.auto_threshold:

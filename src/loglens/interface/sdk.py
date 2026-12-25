@@ -203,6 +203,9 @@ class Client:
         self._thread.join(wait)
         self._stop.set()
         self._push()
+        if self._store is not None:
+            self._store.close()
+            self._store = None
 
 
 # --------------------------------------------------------------------------- #

@@ -23,6 +23,24 @@ PATTERNS: dict[str, re.Pattern[str]] = {
     "APACHE": re.compile(
         r'(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<method>\S+) (?P<path>\S+)(?:\s[^"]*)?" (?P<status>\d+) (?P<bytes>\d+)'
     ),
+    "NGINX_ERR": re.compile(
+        r"^(?P<time>\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[(?P<level>[a-z]+)\] \d+#\d+: (?:\*\d+ )?(?P<message>.+)"
+    ),
+    # Also with user@database, and as Amazon RDS writes it: "UTC:10.0.0.4(5432):shop@orders:[51]:".
+    "POSTGRES": re.compile(
+        r"^(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:[A-Z]{2,5}|[+-]\d{2,4}))(?::\S{0,200}?:)? ?"
+        r"\[(?P<pid>\d+)(?:-\d+)?\]:? ?(?:[^:\]]{0,200} )??"
+        r"(?P<level>DEBUG\d?|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|DETAIL|HINT|STATEMENT|CONTEXT|QUERY|LOCATION):\s{1,2}(?P<message>.*)"
+    ),
+    # The parts of Kubernetes itself: "E1225 02:14:57.213456   24162 kubelet.go:2466] ..."
+    "KLOG": re.compile(
+        r"^(?P<level>[IWEF])(?P<month>[01]\d)(?P<day>[0-3]\d) (?P<time>\d\d:\d\d:\d\d(?:\.\d+)?)\s+\d+ "
+        r"(?P<service>[\w./-]+?)(?:\.go)?:\d+\] (?P<message>.*)"
+    ),
+    "IIS": re.compile(
+        r"^(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ (?P<method>GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) "
+        r"(?P<path>\S+) \S+ \d+ .{0,2000}? (?P<status>[1-5]\d\d) \d+ \d+(?: \d+){0,3}$"
+    ),
     "APP_LOG": re.compile(
         r"^(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[,\.]\d+)\s+"
         r"(?P<level>[A-Z]+)\s+\[(?P<thread>[^\]]*)\]\s+"
@@ -177,7 +195,20 @@ _FAULT_RE = re.compile(
 )
 
 
+# "[02:14:57 WRN] slow query", as Serilog writes it for .NET programs.
+_SHORT_LEVEL = re.compile(r"^.{0,40}?\[(?:[\d:.,\- TZ+]{0,40} )?(VRB|DBG|INF|WRN|ERR|FTL)\]")
+_SHORT_LEVELS = {"VRB": "DEBUG", "DBG": "DEBUG", "INF": "INFO", "WRN": "WARN", "ERR": "ERROR", "FTL": "CRITICAL"}  # fmt: skip
+# A detail, the query, where it was: they belong to the line before.
+_PG_LEVELS = {"LOG": "INFO", "PANIC": "CRITICAL", "FATAL": "CRITICAL"} | dict.fromkeys(
+    ("DETAIL", "HINT", "STATEMENT", "CONTEXT", "QUERY", "LOCATION"), "DEBUG"
+)
+_KLOG_LEVELS = {"I": "INFO", "W": "WARN", "E": "ERROR", "F": "CRITICAL"}
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
 def infer_level(text: str) -> str:
+    if (short := _SHORT_LEVEL.match(text)) is not None:
+        return _SHORT_LEVELS[short[1]]
     return _level_by_words(shape(text))
 
 
@@ -545,6 +576,50 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
                     message=m.group("message").strip(),
                     raw=line,
                 )
+        if fmt == "POSTGRES":
+            m = PATTERNS[fmt].match(line)
+            if m:
+                level = m["level"]
+                return LogEntry(
+                    timestamp=m["time"],
+                    level=_PG_LEVELS.get(level) or _norm_level(level.rstrip("12345")),
+                    service="postgres",
+                    message=m["message"].strip(),
+                    raw=line,
+                )
+        if fmt in ("NGINX", "NGINX_ERR"):  # a container writes both into one stream
+            m = PATTERNS["NGINX_ERR"].match(line)
+            if m:
+                return LogEntry(
+                    timestamp=m["time"].replace("/", "-"),
+                    level=_norm_level(m["level"]),
+                    service="nginx",
+                    message=m["message"].strip(),
+                    raw=line,
+                )
+        if fmt == "NGINX_ERR":
+            fmt = "NGINX"
+        if fmt == "KLOG":
+            m = PATTERNS[fmt].match(line)
+            if m and 1 <= int(m["month"]) <= 12:
+                return LogEntry(
+                    timestamp=f"{_MONTHS[int(m['month']) - 1]} {m['day']} {m['time']}",
+                    level=_KLOG_LEVELS[m["level"]],
+                    service=m["service"],
+                    message=m["message"].strip(),
+                    raw=line,
+                )
+        if fmt == "IIS":
+            m = PATTERNS[fmt].match(line)
+            if m:
+                return LogEntry(
+                    timestamp=m["time"],
+                    level=status_to_level(int(m["status"])),
+                    service="iis",
+                    message=f"{m['method']} {m['path']} {m['status']}",
+                    raw=line,
+                    metadata={"status": m["status"]},
+                )
         if fmt in ("NGINX", "APACHE"):
             m = PATTERNS[fmt].match(line)
             if m:
@@ -675,6 +750,9 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
         # Never let one malformed line abort a whole file — degrade to an
         # unparsed entry. Logged at debug since noisy logs are the norm.
         logger.debug("parse fell back to raw (%s: %s)", type(exc).__name__, exc)
+        if fmt == "JSON":  # the start of a program and its crash are plain text among the JSON
+            other = detect_format(line)
+            return _parse_line(line, "PLAINTEXT" if other == "JSON" else other)
         return LogEntry(
             timestamp="",
             level="INFO",
@@ -757,6 +835,9 @@ _CONTINUATION_RE = re.compile(
     r"(?::\s|:?$)"
     r"|^During handling of the above exception"
     r"|^The above exception was the direct cause"
+    # What PostgreSQL adds to an error on lines of their own.
+    r"|^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? [A-Z+-]\S{1,200} ?(?:\[\d+(?:-\d+)?\]:? ?)?(?:\S{1,100} )?"
+    r"(?:DETAIL|HINT|STATEMENT|CONTEXT|QUERY|LOCATION):  "
 )
 
 _MAX_CONTINUATION = 200

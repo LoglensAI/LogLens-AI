@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import functools
 import hashlib
 import os
@@ -43,6 +44,10 @@ class VaultError(Exception):
     """An encrypted file could not be read or written."""
 
 
+class FolderError(VaultError, OSError):
+    """The folder for what LogLens keeps cannot be written to."""
+
+
 class KeyFileError(VaultError):
     """The key that LogLens made for itself cannot be read any more."""
 
@@ -55,7 +60,16 @@ def private_dir(path: str | os.PathLike) -> str:
     """Make a folder that only this user can open."""
     path = os.fspath(path)
     if not os.path.isdir(path):
-        os.makedirs(path, mode=0o700, exist_ok=True)
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            who = f"user {os.getuid()}" if hasattr(os, "getuid") else "this user"
+            raise FolderError(
+                f"LogLens ({who}) cannot write to {path}. Let it write there (for a volume of a "
+                "container: chown it, or set fsGroup), or name another folder in LOGLENS_STATE_DIR."
+            ) from None
     return path
 
 

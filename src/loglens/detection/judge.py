@@ -31,11 +31,12 @@ from loglens.detection.grouping import program
 from loglens.detection.live_sessions import SessionWatch
 from loglens.detection.normal import alike, unpack
 from loglens.detection.run import RunConfig, run
+from loglens.detection.sequence import session_of
 from loglens.detection.spans import Spans, duration_of, in_words
 from loglens.detection.taught import PROBLEM, Taught
 from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
-from loglens.domain.scoring import has_failure, is_settled, tells_of_none
+from loglens.domain.scoring import has_failure, is_settled, only_counts, tells_of_none
 from loglens.domain.severity import get_severity
 
 if TYPE_CHECKING:
@@ -47,9 +48,14 @@ MAX_PROGRAMS = 5_000
 REMIND = (300.0, 1_800.0, 10_800.0, 86_400.0)
 FOLD = 10.0  # seconds in which state lines belong to a crash
 DUMP = 300.0  # and the longest that all of it may take
+SAME = 45.0  # seconds in which other words for the same failure wait
+GOES_ON = 60.0  # after the end of that failure; what still comes then is told
+CALM = 90.0  # seconds without an error after which it is over
+BACK_LINES, BACKS = 5, 3  # so many lines, and it is back; told so often in an hour
 SETTLE = 2.0  # seconds to wait for the line that says what went wrong
 LONG_AGO = 3_600.0
 BACK, MORE = "back after", "times more often than usual"
+ON = "it goes on"
 WARM = 200  # lines before an INFO line with a failure in it is news
 # Not a failure by itself, but many of these are.
 _TROUBLE = re.compile(
@@ -78,6 +84,7 @@ class Kind:
     failing: bool = False  # says that something failed, and not that it is over
     state: bool = False  # only says "name: value"
     trouble: bool = False
+    counts: bool = False  # only says how often another line came
     count: int = 0
     rate: float = 0.0  # lines per minute, on average
     long: float = 0.0  # the same over some hours
@@ -97,8 +104,13 @@ class Kind:
     told: float | None = None
     times: int = 0  # how often it was told
     since: int = 0  # lines after that
+    again: int = 0  # lines since it was away
+    away: float = 0.0  # how long it was away
+    backs: int = 0  # how often it was told that it is back
+    follows: Kind | None = field(default=None, repr=False)  # the failure that this is a part of
     stopped: bool = False
     spans: Spans | None = None
+    symptom: bool = False  # only says that a request failed, and not why
     verdict: tuple[int, bool | None] | None = None  # what the trained model says, and which one
     said: tuple[Taught, bool | None] | None = None  # what a person said, and in which answers
     entry: LogEntry | None = field(default=None, repr=False)  # the newest line
@@ -136,6 +148,10 @@ class Judge:
         # service -> when it last said what went wrong, and when the last line of that came
         self._heads: dict[str, tuple[float, float]] = {}
         self._held: dict[str, list[tuple[Kind, LogEntry, float, str, float]]] = {}
+        # service -> the words of the new errors that were told a moment ago, and when
+        self._news: dict[str, list[_News]] = {}
+        self._waiting: list[_Waiting] = []
+        self._symptoms: list[tuple[Kind, LogEntry, float, str, float]] = []
         self.sessions = SessionWatch() if sessions else None
         self.all = Kind("", "INFO", 6, "")  # every line
         self.folded = self.repeats = 0
@@ -194,6 +210,8 @@ class Judge:
             trouble = failing or severity <= 4 or bool(_TROUBLE.search(entry.message.lower()))
             kind = Kind(key, level, severity, service, failing, state, trouble)
             kind.strange = self.model is not None and not self.model.knows(text)
+            kind.counts = only_counts(entry.message)
+            kind.symptom = severity <= 3 and bool(_status(entry.message))
             self._remember(kind)
         self.kinds[key] = kind
         if len(self.kinds) > MAX_KINDS:
@@ -293,6 +311,9 @@ class Judge:
             return
         if self.model is not None and not why[2] and self._model_says_no(kind, entry):
             return
+        if kind.symptom and kind.told is None and not why[2]:
+            self._symptoms.append((kind, entry, why[0], why[1], now))  # what caused it may follow
+            return
         if kind.state:
             begin, last = self._heads.get(kind.service, (-math.inf, -math.inf))
             if now - last <= FOLD and now - begin <= DUMP:
@@ -343,6 +364,8 @@ class Judge:
         """(score, reason, does it hold whatever a model says) if it may be worth an alert."""
         # Each time the silence must be twice as long, or what comes daily would be told daily.
         back = not first and quiet > max(LONG_AGO, 2 * kind.longest)
+        if kind.counts:
+            return None
         if kind.severity <= 3 or (kind.failing and kind.severity == 4):
             score = base_score(kind.severity)
             if first:
@@ -354,7 +377,7 @@ class Judge:
             if back and (kind.severity <= 3 or kind.told is not None):
                 return score, f"{BACK} {quiet / 3600:.0f} h without it", False
             if kind.told is not None:
-                return self._surge(kind) or (score, "it goes on", False)
+                return self._surge(kind) or (score, ON, False)
         elif kind.failing and first and self.all.count > WARM:
             return 0.7, "new kind of failure", False
         elif kind.failing and back and kind.told is not None:
@@ -392,16 +415,33 @@ class Judge:
 
     def tell(
         self, kind: Kind, entry: LogEntry, score: float, reasons: list[str], now: float,
-        out: list[Anomaly], n: int = 1, quiet: float = 0.0,
+        out: list[Anomaly], n: int = 1, quiet: float = 0.0, settled: bool = False,
     ) -> bool:  # fmt: skip
+        """``settled``: it waited for the line that says what caused it, and none came."""
         if self._said(kind) is False:
             return False
+        news = kind.told is None or settled
+        if not news and self._is_back(kind, n, quiet, now):
+            news, reasons = True, [f"{BACK} {kind.away / 60:.0f} min without it"]
+            kind.away = 0.0
+            if kind.symptom:
+                self._symptoms.append((kind, entry, score, reasons[0], now))
+                return self._not_now(kind, n)
+        waits = not news and any(s[0] is kind for s in self._symptoms)
+        if not news and reasons[0] == ON and (waits or self._may_be_back(kind, now)):
+            return self._not_now(kind, n)
+        more = MORE in reasons[0]
+        if (news or (more and kind.symptom)) and self._other_words_for_it(kind, entry, score, reasons, now, n):  # fmt: skip
+            return False
+        first = kind.follows
+        if first is not None and first is not kind and now - first.last <= GOES_ON and not more:
+            return self._not_now(kind, n)
         if reasons[0].startswith(BACK):
             kind.times = 0 if quiet > 86_400 else kind.times
-        elif kind.told is not None:
+        elif kind.told is not None and not news:
             # A warning that goes on is told once a day; an error more often at first.
             i = kind.times - 1 if kind.severity <= 3 else len(self.remind) - 1
-            wait = self.remind[0 if MORE in reasons[0] else min(max(i, 0), len(self.remind) - 1)]
+            wait = self.remind[0 if more else min(max(i, 0), len(self.remind) - 1)]
             # The second line of a rare error is no reminder yet.
             few = (
                 i <= 0
@@ -410,17 +450,100 @@ class Judge:
                 and now - kind.told < LONG_AGO
             )
             if now - kind.told < wait or few:
-                kind.since += n
-                self.repeats += n
-                return False
+                return self._not_now(kind, n)
+        if more:
+            self._remember_news(kind, entry, now)
         if kind.since:
             one = "s" if kind.since > 1 else ""
             what = f"session{one}" if kind.key.startswith("session") else f"line{one} of it"
             reasons = [*reasons, f"{kind.since:,} {what} since the last alert"]
-        kind.told, kind.since = now, 0
+        kind.told, kind.since, kind.away = now, 0, 0.0
         kind.times += 1
         out.append(_to_anomaly(entry, score, reasons, None))
         return True
+
+    def _not_now(self, kind: Kind, n: int) -> bool:
+        kind.since += n
+        self.repeats += n
+        return False
+
+    def _is_back(self, kind: Kind, n: int, quiet: float, now: float) -> bool:
+        """The database is gone again, five minutes after it came back: that is another accident,
+        and not a reminder of the first one. But what comes and goes all day is no news."""
+        if quiet >= CALM:
+            kind.again, kind.away = 0, quiet
+        kind.again += n
+        if kind.told is None or now - kind.told > LONG_AGO:
+            kind.backs = 0
+        if kind.severity > 3 or kind.about or kind.again < BACK_LINES or not kind.away or kind.backs >= BACKS:  # fmt: skip
+            return False
+        kind.backs += 1
+        return True
+
+    def _may_be_back(self, kind: Kind, now: float) -> bool:
+        """It was away and has only a few lines again. With some more it is back; if none come, it
+        is only a reminder, which can wait."""
+        if kind.told is None or kind.severity > 3 or not kind.away or kind.backs >= BACKS:
+            return False
+        return kind.again < BACK_LINES and now - kind.told < self.remind[min(1, len(self.remind) - 1)]  # fmt: skip
+
+    def _remember_news(self, kind: Kind, entry: LogEntry, now: float) -> _News | None:
+        """Returns what was told a moment ago, if this is a part of the same failure."""
+        words, message = kind.text.split(), entry.message
+        one = _News(kind, words, session_of(entry), _status(message), _library(message), now)
+        # The parts of one program log under several names, and are still one program.
+        place = "" if self.app else kind.service
+        told = [x for x in self._news.get(place, []) if now - x.when <= SAME]
+        first = next((x for x in told if x.kind is not kind and x.same(one)), None)
+        if first is None or self._said(kind) is not None:
+            self._news[place] = [*told[-20:], one]
+            if len(self._news) > MAX_PROGRAMS:
+                del self._news[next(iter(self._news))]
+            return None
+        return first
+
+    def _other_words_for_it(
+        self, kind: Kind, entry: LogEntry, score: float, reasons: list[str], now: float, n: int
+    ) -> bool:  # fmt: skip
+        """A database that is gone is told in five ways within seconds: cannot connect, starting
+        up, no such user, status 500. The first one is the alert. The others are told only if they
+        go on when that one is over."""
+        if kind.about or kind.severity < 2:
+            return False
+        if any(w.kind is kind for w in self._waiting):
+            self.folded += n
+            return True
+        first = self._remember_news(kind, entry, now)
+        if first is None:
+            return False
+        kind.follows = first.kind
+        self._waiting.append(_Waiting(kind, entry, score, reasons, now, kind.count))
+        self.folded += n
+        return True
+
+    def _tell_what_goes_on(self, now: float, out: list[Anomaly]) -> None:
+        for one in list(self._waiting):
+            kind, first = one.kind, one.kind.follows
+            assert first is not None
+            if now - first.last <= GOES_ON:
+                one.count = kind.count  # both go on: it is the same failure
+            elif kind.count - one.count >= 3 and kind.last - first.last >= GOES_ON / 2:
+                other = self._remember_news(kind, kind.entry or one.entry, now)
+                if other is not None:  # it goes on in yet other words
+                    kind.follows, one.count = other.kind, kind.count
+                    continue
+                self._waiting.remove(one)
+                kind.follows = None
+                self._tell_now(one, now, out)
+            elif now - max(kind.last, first.last) > 2 * GOES_ON:
+                self._waiting.remove(one)  # over, and part of what was told
+                kind.told, kind.times, kind.away = one.when, max(kind.times, 1), 0.0
+
+    def _tell_now(self, one: _Waiting, now: float, out: list[Anomaly]) -> None:
+        kind = one.kind
+        kind.told, kind.since, kind.away = now, 0, 0.0
+        kind.times += 1
+        out.append(_to_anomaly(kind.entry or one.entry, one.score, one.reasons, None))
 
     def about(self, name: str, level: str = "WARN", service: str = "") -> Kind:
         """A kind for something that is not one line: a session, a delay, a silence."""
@@ -433,6 +556,9 @@ class Judge:
 
     def settle(self, now: float, out: list[Anomaly], force: bool = False) -> None:
         """State lines without a line that says what went wrong: the first one stands for all."""
+        for one in [s for s in self._symptoms if force or now - s[4] >= SETTLE]:
+            self._symptoms.remove(one)
+            self.tell(one[0], one[1], one[2], [one[3]], now, out, 0, settled=True)
         for service, held in list(self._held.items()):
             if not force and now - held[0][4] < SETTLE:
                 continue
@@ -531,6 +657,8 @@ class Judge:
     def tick(self, now: float, out: list[Anomaly]) -> None:
         """Call this also when nothing comes."""
         self.settle(now, out)
+        if self._waiting:
+            self._tell_what_goes_on(now, out)
         if now - self._tick < 30:
             return
         self._tick = now
@@ -573,6 +701,69 @@ class Judge:
         if kind.stopped or kind.seen_minutes < 30 or kind.steady < 0.75 or kind.rate < 2:
             return False
         return now - max(kind.last, self._since) > max(least, 60 * 20 / kind.rate)
+
+
+_REQUEST = re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \S+ ([45])\d\d\b")
+
+
+_ANSWERED = re.compile(r"\b(?:status|code)[ =:\"']{1,3}([45])\d\d\b", re.IGNORECASE)
+_THROWN = re.compile(r"\b([a-z]\w*)\.((?:\w+\.)*)[A-Z]\w+(?=:|$)")
+_SHARED = {"java", "javax", "jakarta", "org", "com", "net", "io", "system", "microsoft"}
+
+
+def _status(message: str) -> str:
+    """ "POST /orders 500" and "GET /items/7 502" are the same failure of the server behind, and
+    they do not say which one."""
+    m = _REQUEST.match(message) or _ANSWERED.search(message[:300])
+    return m[1] if m else ""
+
+
+def _library(message: str) -> str:
+    """psycopg2 of "psycopg2.OperationalError: ...": what fails in two ways at once is one thing."""
+    m = _THROWN.search(message[:300])
+    if m is None:
+        return ""
+    return m[1] + "." + m[2] if m[1] in _SHARED else m[1]
+
+
+@dataclass(slots=True)
+class _News:
+    """What was told a moment ago, to know the same failure in other words."""
+
+    kind: Kind
+    words: list[str]
+    request: str | None
+    status: str
+    library: str
+    when: float
+
+    def same(self, other: _News) -> bool:
+        """Is ``other``, which came later, a part of this failure?"""
+        if self.request is not None and self.request == other.request:
+            return True
+        if other.status:  # "status 500" is what comes of a failure, whatever that was
+            return not self.status or self.status == other.status
+        if self.library and self.library == other.library:
+            return True
+        # After an error, what a program writes about its own end is no other problem.
+        after = self.kind.severity <= 3 and other.kind.severity > 3 and other.kind.failing
+        return after or _begin_alike(self.words, other.words)
+
+
+@dataclass(slots=True)
+class _Waiting:
+    kind: Kind
+    entry: LogEntry
+    score: float
+    reasons: list[str]
+    when: float
+    count: int  # lines of it when the failure that was told came last
+
+
+def _begin_alike(a: list[str], b: list[str]) -> bool:
+    """Do two messages say the same, up to a detail at the end?"""
+    n = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+    return n >= 4 and 3 * n >= min(len(a), len(b))
 
 
 def sort_of(reasons: Sequence[str]) -> str:

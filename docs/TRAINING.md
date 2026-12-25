@@ -6,8 +6,8 @@ LogLens finds problems without training, and it gets better on your system in th
 
 | | What you do | What it gave in our tests (F1) |
 |---|---|---|
-| It learns by itself | Nothing | 0.82 to 0.83, 0.56 to 0.57 |
-| `loglens teach` | Answer yes or no, 10 to 30 times in all | 0.82 to 0.88, 0.87 to 0.94, 0.56 to 0.83 |
+| It learns by itself | Nothing | 0.83 to 0.83, 0.65 to 0.67 |
+| `loglens teach` | Press a key, 10 to 30 times in all | 0.83 to 0.92, 0.87 to 0.94, 0.65 to 0.91 |
 | `loglens train` | Give a file with labels | up to 1.00; see [BENCHMARK.md](BENCHMARK.md#accuracy-after-training) |
 
 ## Without labels
@@ -28,16 +28,37 @@ It can't talk itself into silence:
 
 ### Tell it once: `loglens teach`
 
-```
-$ loglens teach
+One key for each answer, and you see at once what it changed:
 
-1  WARN, api, 214 times
-   cache entry 4711 is older than usual, reading it again
-   Is this a problem? y / n / s to skip / q to stop
+```
+$ loglens teach site.log
+
+11,499 lines of site.log are told as problems. Are they?
+
+1 of 10  ERROR, 781 times
+pan_ips: error -- IPS command timeout command timed out expire_time=1143929681:686387000 …
+"pan_ips" says 26 other things as well (2,835 lines).
+y a problem   n fine here   a all of these are fine   s skip   u undo   q stop
+All fine here. 3,583 lines fewer.  ━━━━━━━━━━━━━━━━━╌╌╌╌╌╌╌ 7,916 left
 ```
 
-It asks about what it reported, the messages behind most lines first. One answer counts for all messages of that kind, and for variants of it, in `analyze`, `watch`, `serve`
-and the agent, within a few seconds and without a restart.
+At the end LogLens looks at the log again with your answers, so the effect is measured and not promised:
+
+```
+Remembered 5 answers.
+site.log, looked at again:
+  before  ━━━━━━━━━━━━━━━━━━━━━━━━  11,499 lines told, 157 kinds
+  now     ━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  1,088 lines told, 125 kinds
+```
+
+(The first 60,000 lines of the second Thunderbird part. Whether an answer is right only you can know: LogLens believes you.)
+
+* **The answers that change most come first.** Ten of them are usually enough. Stop when you like and go on another day.
+* **One answer counts for many.** For all messages of that kind and for its variants, and with `a` for everything that the same part of the program says. They count in `analyze`,
+  `watch`, `serve` and the agent, within a few seconds and without a restart.
+* **Without a file** it asks about what was reported lately: after `loglens analyze app.log`, just `loglens teach`.
+* **`--web`** asks the same in the browser, with buttons or the same keys. The page is on this computer only. In VS Code: right-click a log file, *Teach What Is Fine in This Log*.
+* **Later analyses say what your answers did:** `Quiet because you said it is fine: 10,539 lines of 33 kinds`.
 
 ```bash
 loglens teach "cache entry" --fine         # without questions: a part of a message that was reported
@@ -46,7 +67,8 @@ loglens teach --list                       # everything it was told
 loglens teach --forget 3                   # take the third answer back
 ```
 
-A message that needs somebody's hand is never taken for a variant of something you called fine. Answers are kept encrypted in `~/.loglens`, with secrets masked.
+A message that needs somebody's hand, such as a full disk, is never taken for a variant or a relative of something you called fine: it stays until you answer for that message itself. Answers are
+kept encrypted in `~/.loglens`, with secrets masked.
 
 ### The default model
 
@@ -72,13 +94,18 @@ asked twice
 ```
 $ loglens train shop.log --problems problems.txt --name shop
 
-shop version 1, learned from 6,176 lines in 1 s
-Tested on the last 30%: 1,853 lines, 18 problems, which it had not seen:
+shop version 1, learned from 131,704 lines in 12 s
+Tested on the last 30%: 39,512 lines, 2,308 problems, which it had not seen:
 
-  finds       100.0%  of the problems
-  is right in 100.0%  of its alarms
-  F1           1.000   without training 0.000
+                    without    with this training
+  false alarms        2,344        47   97% fewer
+  problems missed         1         1
+  F1                  0.663     0.990
+
+It is switched on. Use it: loglens analyze NEW.log --model shop
 ```
+
+(This is a part of the public Thunderbird log.) If training does not help on your log, LogLens says so and does not switch the model on.
 
 **3. Use it.**
 
@@ -108,10 +135,11 @@ Labels inside the log work as well: `--format bgl` (the first word is `-` for no
 
 * **The test is honest.** It learns from the first part of the log and is tested on what came later, as in real use. A random split would
   show it nearly the same lines in both parts. For the final model it then learns from everything.
-* **A worse model does not take over.** Each training is a new version. If the version in use is better on the same new lines, the new one
-  is kept but not used, and LogLens tells you. `--force` uses it anyway.
+* **It has to prove that it helps.** The same later lines are judged without and with the training, and you see both. A model that does worse than LogLens without it is kept, but not switched
+  on. The same holds for a new version that does worse than the one in use, on lines that neither has learned from. `--force` uses it anyway.
 * **It is not blind for new failures.** A model only knows what it has seen. A variant of a message that it learned is judged like that one. Lines of a kind that is new to
-  it are left to the detector that needs no training, and marked as such.
+  it are left to the detector that needs no training, and marked as such. So are sessions that are made of other steps than any before. Only when a part of a program gave at least two kinds
+  of alarms and all were wrong, another one from there is taken for harmless, unless it says something like "no space left".
 * **You choose what matters more.** `--min-precision 0.95` finds as much as possible while at least 95 of 100 alarms
   are right on the test lines. Then only what the model is sure of is reported, and new kinds of failures are not.
 * **It says when it is out of date.** If more than 20% of the lines are of kinds that the model never saw, `analyze`, `watch` and the agent tell you to train again.

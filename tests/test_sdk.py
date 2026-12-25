@@ -281,12 +281,12 @@ def test_analysisresult_rca_ask_and_reports(fake_llm, tmp_path):
 
     html = tmp_path / "report.html"
     r.save_html(str(html), rca=rca)
-    text = html.read_text()
+    text = html.read_text(encoding="utf-8")
     assert "<html" in text.lower() and "Root cause" in text
 
     md = tmp_path / "rca.md"
     r.save_rca(str(md), rca=rca)
-    assert "Root cause" in md.read_text()
+    assert "Root cause" in md.read_text(encoding="utf-8")
 
 
 def test_livedetector_rca_and_html(fake_llm, tmp_path):
@@ -299,7 +299,7 @@ def test_livedetector_rca_and_html(fake_llm, tmp_path):
     rca = det.rca(source_name="docker logs -f api")
     assert rca.anomalies_sent == len(det.anomalies)
     p = det.save_html(str(tmp_path / "live.html"), rca=rca)
-    assert "Root cause" in open(p).read()
+    assert "Root cause" in open(p, encoding="utf-8").read()
 
 
 def test_watch_cli_html_report(fake_llm, tmp_path):
@@ -333,5 +333,5 @@ def test_watch_cli_html_report(fake_llm, tmp_path):
     )
     assert "3 lines, 2 told" in proc.stdout, proc.stdout + proc.stderr
     assert "Root cause" in proc.stdout
-    assert out_html.exists() and "Root cause" in out_html.read_text()
+    assert out_html.exists() and "Root cause" in out_html.read_text(encoding="utf-8")
     assert out_md.exists()

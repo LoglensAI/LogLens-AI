@@ -129,7 +129,7 @@ def serve(
         places.save()
         return
 
-    on_error, on_anomaly = _alerting(alert, alert_to) if alert or alert_to else (None, None)
+    on_error, on_anomaly = _aloud(*(_alerting(alert, alert_to) if alert or alert_to else (None, None)))  # fmt: skip
     store = MetricsStore(db or None)
     logs = None if no_logs else LogStore()
     if model and no_model:
@@ -255,6 +255,34 @@ def _portions(lines: list[bytes], many: int = 5_000, large: int = 4_000_000) -> 
         size += len(line)
     if begin < len(lines):
         yield begin, len(lines)
+
+
+def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
+    """What is found is also a line of the server's own output, so that it can be seen without any
+    channel: in the terminal, or with `docker logs` and `kubectl logs`."""
+    from loglens.detection.judge import sort_of
+    from loglens.domain.models import Anomaly
+    from loglens.domain.redact import redact
+    from loglens.domain.severity import get_severity
+    from loglens.interface.report import clean, essence, plain
+
+    def say(app: str, level: str, text: str, why: str) -> None:
+        line = essence(clean(redact(text)))[:500]
+        ui.out.print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {app}: {level.upper()} {line}{f' ({why})' if why else ''}",
+                     markup=False, highlight=False, soft_wrap=True)  # fmt: skip
+
+    def error(app: str, entry: dict[str, Any]) -> None:
+        say(app, "ERROR", entry["error"], "came back" if entry.get("came_back") else "")
+        if on_error is not None:
+            on_error(app, entry)
+
+    def unusual(app: str, a: Anomaly) -> None:
+        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD:
+            say(app, a.level, a.message, "; ".join(plain(a.reasons)))
+        if on_anomaly is not None:
+            on_anomaly(app, a)
+
+    return error, unusual
 
 
 def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any]:

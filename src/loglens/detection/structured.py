@@ -79,8 +79,12 @@ def _failure(value: Any) -> str:
     lines = [x for x in value.strip().splitlines() if x.strip()]
     if not lines:
         return ""
-    # Python writes the exception at the end of a stack trace, the others at the beginning.
-    return (lines[-1] if lines[0].startswith("Traceback") else lines[0]).strip()[:_LONGEST]
+    # Python writes the exception behind a stack trace, the others before it. Its text can have
+    # several lines, of which the first says most, and one exception can lead to the next.
+    begins = [i for i, x in enumerate(lines) if x.startswith("Traceback (most recent call last)")]
+    if begins:
+        lines = [x for x in lines[begins[-1] + 1 :] if x[:1] not in " \t"] or lines[-1:]
+    return lines[0].strip()[:_LONGEST]
 
 
 def _when(value: Any) -> str:

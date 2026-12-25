@@ -172,10 +172,12 @@ function activate(context) {
   add("loglens.undo", () => run(["undo"]));
   add("loglens.rewind", () => run(["rewind"]));
   add("loglens.logcheck", () => run(["logcheck", "."]));
-  add("loglens.explainLog", async (uri) => {
+  const withLog = (args) => async (uri) => {
     const [file] = uri && uri.fsPath ? [uri] : await vscode.window.showOpenDialog({ title: "Which log?", defaultUri: folder() ? vscode.Uri.file(folder()) : undefined }) || [];
-    if (file) run(["analyze", file.fsPath]);
-  });
+    if (file) run(args(file.fsPath));
+  };
+  add("loglens.explainLog", withLog((log) => ["analyze", log]));
+  add("loglens.teach", withLog((log) => ["teach", log, "--web"]));
   const api = { command: () => command, folder, install, run, guessTests, open: openError, errors: () => errors.items };
   api.runs = new Runs(context, () => api.window.both({ runs: api.runs.list() }));
   api.live = require("./src/live").register(context, api);

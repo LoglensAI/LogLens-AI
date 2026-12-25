@@ -87,7 +87,7 @@ FAILURE_PATTERNS = [
     r"\bexpired\b",
     r"\blost\b",
     r"too many",
-    r"\bdown\b",
+    r"(?<!shutting )(?<!shut )(?<!slow )(?<!count )(?<!going )\bdown\b|\bshutting down (?:due|because)\b|\bnot properly shut down\b",
     r"not responding",
 ]
 _FAILURE_RE = re.compile("|".join(FAILURE_PATTERNS))
@@ -151,6 +151,19 @@ def is_settled(message: str) -> bool:
     """Says itself that it is over: "3 errors detected and corrected", "connection restored"."""
     text = message.lower()
     return bool(_SETTLED_RE.search(text)) and not _NOT_SETTLED_RE.search(text)
+
+
+_COUNTS_RE = re.compile(
+    r"\bpreviously skipped \S{1,20} similar messages?\b|\blast message repeated \S{1,20} times?\b"
+    r"|\bsuppressed \S{1,20} (?:similar )?(?:messages?|callbacks?|lines?)\b|\b\S{1,20} (?:messages?|callbacks?|lines?) suppressed\b"
+    r"|\brepeated \S{1,20} times?\W*$"
+)
+
+
+def only_counts(message: str) -> bool:
+    """Says how often another line came, and not what happened: "last message repeated 3 times"."""
+    text = message.lower()
+    return any(w in text for w in ("repeated", "suppressed", "skipped")) and bool(_COUNTS_RE.search(text))  # fmt: skip
 
 
 @dataclass(frozen=True)

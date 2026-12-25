@@ -7,16 +7,19 @@ Encrypted like everything that is learned from your logs. ``analyze``, ``watch``
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from loglens import _vault
 from loglens.application.audit import _Lock
 from loglens.detection.kinds import Kinds
-from loglens.detection.taught import Answer, Taught, template_of
+from loglens.detection.reads_bad import reads_bad
+from loglens.detection.taught import Answer, Taught, family_of, template_of
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import LogEntry
 from loglens.domain.redact import redact
@@ -37,10 +40,13 @@ def path() -> Path:
 def _read() -> dict[str, Any]:
     file = path()
     if not file.is_file():
-        return {"answers": [], "asked": {}}
+        return {"answers": [], "asked": {}, "log": ""}
     try:
         data = json.loads(_vault.load(file, _KIND))
-        return {"answers": list(data["answers"]), "asked": dict(data["asked"])}
+        return {
+            "answers": list(data["answers"]), "asked": dict(data["asked"]),
+            "log": str(data.get("log", "")),  # the file that was analysed last
+        }  # fmt: skip
     except (ValueError, KeyError, TypeError):
         raise LogLensError(f"{file} can't be read by this version of LogLens.") from None
 
@@ -88,18 +94,19 @@ def current() -> Taught:
     return taught
 
 
-def answer(message: str, bad: bool, app: str = "") -> Answer:
-    """Remember what somebody said about this kind of message."""
+def answer(message: str, bad: bool, app: str = "", family: str = "") -> Answer:
+    """Remember what somebody said about this kind of message, or about its whole family."""
     global _seen
     template = template_of(message)
     if not _has_words(template):
         raise LogLensError("There are no words in this message to know it by.")
-    said = Answer(template, bad, redact(message.strip())[:300], app)
+    said = Answer(template, bad, redact(message.strip())[:300], app, family=family)
     with _alone():
         data = _read()
         data["answers"] = [
-            a for a in data["answers"] if (a["template"], a["app"]) != (template, app)
-        ]
+            a for a in data["answers"]
+            if (a["template"], a["app"], a.get("family", "")) != (template, app, family)
+        ]  # fmt: skip
         data["answers"].append(said.__dict__)
         data["asked"].pop(template, None)
         _write(data)
@@ -120,8 +127,20 @@ def forget(number: int) -> Answer:
     return gone
 
 
-def note(found: Iterable[LogEntry | Any], app: str = "", times: Sequence[int] = ()) -> None:
-    """Somebody was told about these. They can be asked whether it was right."""
+def take_back(said: Answer) -> None:
+    """The last answer was a slip of the finger: it can be asked again."""
+    global _seen
+    with _alone():
+        data = _read()
+        data["answers"] = [a for a in data["answers"] if a != said.__dict__]
+        _write(data)
+    _seen = (-1e9, None, Taught())
+
+
+def rows_of(
+    found: Iterable[LogEntry | Any], app: str = "", times: Sequence[int] = ()
+) -> dict[str, dict[str, Any]]:
+    """What was told, by kind."""
     rows: dict[str, dict[str, Any]] = {}
     for i, e in enumerate(found):
         template = template_of(e.message or "")
@@ -129,11 +148,30 @@ def note(found: Iterable[LogEntry | Any], app: str = "", times: Sequence[int] = 
             continue
         row = rows.setdefault(template, {"level": e.level, "app": app, "sample": redact(e.message)[:300], "count": 0, "last": 0.0})  # fmt: skip
         row["count"] += times[i] if times else 1
+    return rows
+
+
+def told(app: str = "") -> dict[str, dict[str, Any]]:
+    """What somebody was told about lately, by kind."""
+    asked: dict[str, dict[str, Any]] = _read()["asked"]
+    return {t: r for t, r in asked.items() if not app or r["app"] == app}
+
+
+def last_log() -> str:
+    return str(_read()["log"])
+
+
+def note(
+    found: Iterable[LogEntry | Any], app: str = "", times: Sequence[int] = (), log: str = ""
+) -> None:
+    """Somebody was told about these. They can be asked whether it was right. ``log``: the file."""
+    rows = rows_of(found, app, times)
     if not rows:
         return
     now = time.time()
     with _alone():
         data = _read()
+        data["log"] = log or data["log"]
         said = {a["template"] for a in data["answers"]}
         for template, row in rows.items():
             if template not in said:
@@ -145,10 +183,25 @@ def note(found: Iterable[LogEntry | Any], app: str = "", times: Sequence[int] = 
 def open_questions(limit: int = 5, app: str = "") -> list[dict[str, Any]]:
     """What to ask, the kinds behind most lines first. Variants of one another are one question."""
     data = _read()
-    taught = Taught(Answer(**row) for row in data["answers"])
+    return questions(data["asked"], Taught(Answer(**row) for row in data["answers"]), limit, app)
+
+
+def questions(
+    rows: Mapping[str, dict[str, Any]], taught: Taught, limit: int = 5, app: str = ""
+) -> list[dict[str, Any]]:
+    """The answers that change most come first: many lines, a large family, and a message that does
+    not already read like a failure."""
+    families = Counter(family_of(t) for t in rows)
+    families[""] = 1
+
+    def worth(template: str) -> float:
+        lines = math.log2(1 + rows[template]["count"]) + math.log2(families[family_of(template)])
+        return lines * (1.3 - 0.6 * reads_bad(template))
+
     out: list[dict[str, Any]] = []
     asked = Kinds.learn({})
-    for template, row in sorted(data["asked"].items(), key=lambda kv: (-kv[1]["count"], kv[0])):
+    for template in sorted(rows, key=lambda t: (-worth(t), t)):
+        row = rows[template]
         if app and row["app"] != app:
             continue
         if taught.says(template, row["app"]) is not None or asked.like(template) is not None:

@@ -33,6 +33,8 @@ MAX_FORMS = 50_000
 SAMPLE = 1_500  # lines of the closer look
 ALIKE = 12  # of one form in the sample, per batch
 
+_OUR_ALERT = b'"reasons": ['
+
 
 class StreamWatch:
     def __init__(
@@ -53,6 +55,10 @@ class StreamWatch:
 
     def feed(self, blob: bytes) -> list[Anomaly]:
         """Lines, separated by line breaks."""
+        if _OUR_ALERT in blob:
+            # A program that prints the alerts it gets from LogLens: telling these again would
+            # make more of them for ever.
+            blob = b"\n".join(b"" if _OUR_ALERT in x and b'"score": ' in x else x for x in blob.split(b"\n"))  # fmt: skip
         lines = blob.split(b"\n")
         forms = _IDS.sub(b"0", with_levels_as_letters(blob)).split(b"\n")
         if self._fmt is None:

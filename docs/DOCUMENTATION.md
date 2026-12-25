@@ -121,7 +121,9 @@ per-request values), so they are capped. Logs below the caps are unaffected.
 ## `teach`
 
 ```bash
-loglens teach                              # yes or no for what was reported lately
+loglens teach app.log                      # one key per answer; shows at once what it changed
+loglens teach                              # the same for what was reported lately
+loglens teach app.log --web                # in the browser
 loglens teach "disk quota" --fine          # do not report this kind of message
 loglens teach "refund" --problem --app pay # always report it, for one program
 loglens teach --list                       # and --forget 3

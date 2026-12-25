@@ -13,7 +13,7 @@ from loglens.detection.forms import without_ids
 from loglens.detection.forms import zeros as with_zeros
 from loglens.detection.limits import available_memory
 from loglens.detection.templates import template_key
-from loglens.domain.scoring import Signals, has_failure, needs_a_hand, threshold_for
+from loglens.domain.scoring import Signals, has_failure, needs_a_hand, only_counts, threshold_for
 from loglens.domain.scoring import score as policy_score
 from loglens.domain.severity import get_severity
 
@@ -271,7 +271,8 @@ def score_templates(
     steps that many sessions have."""
     if total == 0:
         return []
-    from loglens.detection.detector import TAUGHT_BAD, USUAL_STEP
+    from loglens.detection.detector import COUNTS, TAUGHT_BAD, USUAL_STEP
+    from loglens.detection.taught import FINE
 
     threshold = threshold_for(sensitivity)
     # Per-level totals let the policy judge "rare within this level".
@@ -322,7 +323,11 @@ def score_templates(
         over[i].score = min(over[i].score, 0.45)
         over[i].reasons = ["state printed along with a crash; the crash line is flagged"]
     for t in out:
+        if only_counts(t.sample):
+            t.score = min(t.score, COUNTS)
         if known is not None and (said := known.about(t.level, t.template)) is not None:
+            if said[1] == FINE and t.is_anomaly():
+                known.hushed[t.template] += t.count
             t.score = max(t.score, TAUGHT_BAD) if said[0] else min(t.score, USUAL_STEP)
             t.reasons = [said[1], *t.reasons]
     out.sort(key=lambda t: (-t.score, t.level, t.service, t.template))

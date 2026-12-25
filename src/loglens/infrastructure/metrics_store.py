@@ -11,6 +11,7 @@ import os
 import sqlite3
 import threading
 import time
+import weakref
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -31,6 +32,12 @@ CREATE INDEX IF NOT EXISTS samples_ts ON samples(ts);
 MAX_SERIES = 200_000
 
 
+class _Db(sqlite3.Connection):
+    """One that can be known to its store without being kept alive by it."""
+
+    __slots__ = ("__weakref__",)
+
+
 def default_path() -> Path:
     named = os.environ.get("LOGLENS_METRICS_DB")
     return Path(named) if named else _vault.home() / "metrics.db"
@@ -41,6 +48,7 @@ class MetricsStore:
         self.path = Path(path) if path else default_path()
         _vault.private_dir(self.path.parent)
         self._local = threading.local()
+        self._all: weakref.WeakSet[_Db] = weakref.WeakSet()  # of all threads
         self._ids: dict[tuple[str, str], int] = {}
         self._lock = threading.Lock()
         self.dropped = 0  # samples of new series after MAX_SERIES
@@ -52,17 +60,22 @@ class MetricsStore:
     def _db(self) -> sqlite3.Connection:
         db = getattr(self._local, "db", None)
         if db is None:
-            db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+            db = sqlite3.connect(
+                self.path, timeout=30, isolation_level=None, factory=_Db, check_same_thread=False
+            )
+            self._all.add(db)
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")
             self._local.db = db
         return db
 
     def close(self) -> None:
-        db = getattr(self._local, "db", None)
-        if db is not None:
-            db.close()
-            self._local.db = None
+        """Of all threads: Windows lets nobody move or delete a file that is still open."""
+        with self._lock:
+            for db in list(self._all):
+                db.close()
+            self._all.clear()
+            self._local = threading.local()
 
     # -- writing ---------------------------------------------------------------
 

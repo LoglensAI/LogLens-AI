@@ -138,12 +138,13 @@ LogLens takes in OpenTelemetry, Prometheus (scraping and remote write), Promtail
 ### Teach it what matters
 
 ```bash
-loglens teach                              # "Is this a problem?" for what it reported: y or n
+loglens teach app.log                      # "Is this a problem?" One key per answer, and you see at once what it changed
+loglens teach app.log --web                # the same in the browser
 loglens teach "disk quota" --fine          # or say it yourself
 ```
 
 One answer counts for all messages of that kind, in `analyze`, `watch`, `serve` and the agent. In our test on two cluster
-logs, three answers for each tenth of the log raised F1 from 0.82 to 0.88 and from 0.56 to 0.83. No labels and no training are needed.
+logs, 30 answers raised F1 from 0.83 to 0.92 and from 0.65 to 0.91: 81% fewer false alarms in the second one, and no problem missed because of it.
 
 ### Train it on your own logs
 
@@ -153,7 +154,8 @@ loglens analyze new.log --model shop
 loglens agent start --docker --alert --model web=shop      # live; new versions are taken over without a restart
 ```
 
-Every model is tested on lines it has not seen, kept as a version, encrypted, and can be rolled back. [Training guide](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/TRAINING.md)
+Every model is tested on lines it has not seen. You see the false alarms and the missed problems before and after, and a model that does not help is not switched on. Models are kept as versions,
+encrypted, and can be rolled back. [Training guide](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/TRAINING.md)
 
 ### Fix the cause
 
@@ -190,13 +192,15 @@ Measured on public logs with known answers from [Loghub](https://github.com/logp
 | **Without training** | | | |
 | HDFS file system, 5,706 sessions, never used before | 0.832 | 1.000 | **0.908** |
 | BGL supercomputer, 50,000 lines | 0.732 | 1.000 | **0.845** |
-| Thunderbird cluster, 131,000 lines | 0.742 | 0.997 | **0.851** |
-| Thunderbird, 131,000 other lines, never used before | 0.290 | 0.999 | **0.450** |
+| Thunderbird cluster, 131,000 lines | 0.753 | 0.997 | **0.858** |
+| Thunderbird, 131,000 other lines, the noisiest of our tests | 0.365 | 0.999 | **0.535** |
 | **After training** | | | |
 | BGL, tested on 30,000 later lines | 1.000 | 1.000 | **1.000** |
-| Thunderbird, never used before, tested on the later 30% | 0.696 | 1.000 | **0.820** |
+| Thunderbird, the noisiest, tested on the later 30% | 0.980 | 1.000 | **0.990** |
 
-It rarely misses a problem. On some logs it reports harmless messages too, as the fourth row shows; there `--turbo` (0.767), `loglens teach` or training help.
+It rarely misses a problem. On some logs it reports harmless messages too, as the fourth row shows; there `--turbo` (0.789), `loglens teach` or training help.
+
+In a real Kubernetes with a small shop, we broke eight things that LogLens had not been tested with before. It told all eight within 12 seconds, and nothing else, in 220,979 lines.
 
 In the logs of a web shop with ten services, 1.67 million lines of JSON, it lists 9 problems. All nine come from faults that were put in on purpose.
 

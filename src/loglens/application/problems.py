@@ -9,23 +9,25 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from loglens.detection.grouping import AnomalyGroup, program
 from loglens.detection.sequence import session_of
-from loglens.detection.taught import FINE
+from loglens.detection.taught import FINE, family_of
 from loglens.detection.templates import key_of, template_key
 from loglens.detection.timeutil import time_of
 from loglens.domain.models import LogEntry
+from loglens.domain.scoring import needs_a_hand
 from loglens.domain.severity import get_severity
 
 SESSION = "STEPS"  # shown in the place of the level
 _SESSION = re.compile(r"^anomalous session (\S+): (.*)$", re.DOTALL)
 _REPEATED = re.compile(r"(<\w+>)(?:[ ,]+\1)+")
 _KEEP = 5_000
+SMALLEST_FAMILY = 3  # messages
 
 
 @dataclass
@@ -43,6 +45,8 @@ class Problem:
     sessions: int = 0  # requests or jobs that went this other way
     new: bool = False  # not in the runs before
     hosts: frozenset[str] = frozenset()  # machines, if the lines name them
+    family: str = ""  # the part of the program that says this and ``relatives``
+    relatives: list[Problem] = field(default_factory=list)
 
     @property
     def usual(self) -> bool:
@@ -98,6 +102,28 @@ def merge(problems: Iterable[Problem]) -> list[Problem]:
                 break
         else:
             alike.append((words, p))
+            out.append(p)
+    return out
+
+
+def by_family(problems: Sequence[Problem]) -> list[Problem]:
+    """What one part of a program says in twenty ways ("pan_ips: ...") is read as one problem: the
+    first of them, with the others behind it. What needs a hand, is fatal or is new stays."""
+    of: dict[tuple[str, str, str], list[Problem]] = defaultdict(list)
+    names = {}
+    for p in problems:
+        template = p.template or template_key(p.text)
+        family = family_of(template)
+        if family and not p.sessions and not p.new and get_severity(p.level) > 2 and not needs_a_hand(template):  # fmt: skip
+            names[id(p)] = key = (p.level, p.service, family)
+            of[key].append(p)
+    out = []
+    for p in problems:
+        same = of[names[id(p)]] if id(p) in names else []
+        if len(same) < SMALLEST_FAMILY:
+            out.append(p)
+        elif p is same[0]:
+            p.family, p.relatives = names[id(p)][2], same[1:]
             out.append(p)
     return out
 
@@ -159,6 +185,18 @@ def counts_whole(level: str, reasons: Iterable[str]) -> bool:
     return get_severity(level) <= 4 and not any(r.startswith("rate burst") for r in reasons)
 
 
+_REQUEST = re.compile(r"^[A-Z]{3,7} \S+ (\d{3})$")
+
+
+def _typical(message: str, lines: Sequence[LogEntry]) -> str:
+    """Of requests with 4,000 times status 500 and once 502, one with 500 is shown."""
+    if not _REQUEST.match(message):
+        return message
+    status = Counter(m[1] for e in lines if (m := _REQUEST.match(e.message)))
+    most = status.most_common(1)[0][0] if status else ""
+    return next((e.message for e in lines if e.message.endswith(f" {most}")), message)
+
+
 def problems_of(
     anomalies: Sequence[LogEntry], groups: Sequence[AnomalyGroup],
     entries: Iterable[LogEntry] = (),
@@ -183,7 +221,7 @@ def problems_of(
         first, last = _times(lines)
         reasons = [r for r in g.reasons or () if not _SESSION.match(r)]
         out.append(Problem(
-            g.level, anomalies[places[0]].message, len(lines), program(g.service), first, last,
+            g.level, _typical(anomalies[places[0]].message, lines), len(lines), program(g.service), first, last,
             reasons, g.max_score, g.template,
             hosts=frozenset(h for i in places if (h := (anomalies[i].metadata or {}).get("host"))),
         ))  # fmt: skip
@@ -194,6 +232,8 @@ def left_out(entries: Iterable[LogEntry], anomalies: Iterable[LogEntry]) -> list
     """Errors that are not reported because they come all the time. A person should know that
     they are there."""
     told = {id(a) for a in anomalies}
+    # Of a kind that is told, the rest is counted there.
+    known = {(a.level, program(a.service), key_of(a)) for a in anomalies}
     kinds: dict[tuple[str, str, str], Problem] = {}
     for e in entries:
         if id(e) in told or get_severity(e.level) > 3:
@@ -202,6 +242,8 @@ def left_out(entries: Iterable[LogEntry], anomalies: Iterable[LogEntry]) -> list
             continue
         service = program(e.service)
         key = (e.level, service, key_of(e))
+        if key in known:
+            continue
         if key in kinds:
             kinds[key].count += 1
         else:

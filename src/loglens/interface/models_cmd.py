@@ -135,7 +135,8 @@ def train(
         ui.stop(
             "Every line is marked as a problem. A log without labels needs --problems FILE."
             if found
-            else "No line is marked as a problem, so there is nothing to learn."
+            else "No line is marked as a problem, so there is nothing to learn.\n"
+            f"Without labels it is easier to answer a few questions: loglens teach {dataset}"
         )
     with ui.err.status(f"Learning from {len(entries):,} lines, {found:,} of them problems"):
         try:
@@ -154,22 +155,44 @@ def train(
     say = ui.out.print
     say(f"\n[bold]{escape(name)}[/bold] version {done.version}, learned from {i.lines:,} lines in {time.perf_counter() - began:.0f} s")  # fmt: skip
     if i.f1 is not None:
-        say(f"Tested on {i.tested_on}, which it had not seen:\n")
-        say(f"  finds       {_percent(i.recall):>6}  of the problems")
-        say(f"  is right in {_percent(i.precision):>6}  of its alarms")
-        better = f"   [dim]without training {i.before:.3f}[/dim]" if i.before is not None else ""
-        say(f"  F1          {i.f1:>6.3f}{better}")
+        _effect(i)
     elif i.note:
         say(f"[yellow]Not tested: {escape(i.note)}.[/yellow]")
     if done.used:
-        say(f"\nUse it: [cyan]loglens analyze NEW.log --model {escape(name)}[/cyan]")
+        say(
+            f"\nIt is switched on. Use it: [cyan]loglens analyze NEW.log --model {escape(name)}[/cyan]"
+        )
     else:
-        say(f"\n[yellow]Kept, but not used:[/yellow] {escape(done.why)}.")
+        say(f"\n[yellow]Kept, but not switched on:[/yellow] {escape(done.why)}.")
+        if i.f1 is not None and i.before is not None and i.f1 < i.before:
+            say("What helps: labels from more days, and from every kind of problem that you have.")
         say(f"Use it anyway: [cyan]loglens models use {escape(name)} {done.version}[/cyan]")
-    if i.f1 is not None and i.before is not None and i.f1 < i.before:
-        say("[yellow]Analysis without a model does better on this log. Try more labelled lines.[/yellow]")  # fmt: skip
     if problems is not None and i.kind == "lines":
         _not_marked(entries, labels)
+
+
+def _effect(i: Any) -> None:
+    """The same lines, judged without and with this training."""
+    say = ui.out.print
+    say(f"Tested on {i.tested_on}, which it had not seen:\n")
+    with_, without = i.test, i.before_test
+    if not without:  # a model of an earlier version
+        say(f"  finds {_percent(i.recall)} of the problems, {_percent(i.precision)} of its alarms are right, F1 {i.f1:.3f}")  # fmt: skip
+        return
+    say("[dim]                    without    with this training[/dim]")
+    for what, key in (("false alarms", "fp"), ("problems missed", "fn")):
+        a, b = without[key], with_[key]
+        change = f"   [green]{_less(a, b)}[/green]" if b < a else f"   [yellow]{b - a:,} more[/yellow]" if b > a else ""  # fmt: skip
+        say(f"  {what:<16} {a:>8,}  {b:>8,}{change}", highlight=False)
+    say(f"  {'F1':<16} {without['f1']:>8.3f}  {with_['f1']:>8.3f}", highlight=False)
+    if with_ == without:
+        say(
+            "\nThis training made no difference here: LogLens judged these lines the same without it."
+        )
+
+
+def _less(a: int, b: int) -> str:
+    return "none left" if not b else f"{100 * (a - b) // a}% fewer" if a >= 10 else f"{a - b} fewer"
 
 
 def _not_marked(entries: list, labels: Any) -> None:
@@ -200,7 +223,10 @@ def _not_marked(entries: list, labels: Any) -> None:
 def _facts(i: Any) -> dict[str, Any]:
     return {
         "judges": i.kind, "lines": i.lines, "problems": i.problems, "precision": i.precision,
-        "recall": i.recall, "f1": i.f1, "f1_without_training": i.before, "tested_on": i.tested_on,
+        "recall": i.recall, "f1": i.f1, "f1_without_training": i.before,
+        "false_alarms": i.test.get("fp"), "false_alarms_without_training": i.before_test.get("fp"),
+        "missed": i.test.get("fn"), "missed_without_training": i.before_test.get("fn"),
+        "tested_on": i.tested_on,
         "threshold": round(i.threshold, 4), "data": i.data, "trained": int(i.trained),
         "loglens": i.version, "note": i.note,
     }  # fmt: skip

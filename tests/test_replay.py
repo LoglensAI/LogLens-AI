@@ -4,6 +4,7 @@ debugger that editors talk to."""
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import textwrap
@@ -163,7 +164,7 @@ def test_something_else_than_a_recording(tmp_path, junk, env):
 
 def test_replay_in_the_terminal(run, shop, env):
     done = subprocess.run([*CLI, "replay", str(shop / "run.json")], env=env, capture_output=True, text=True, timeout=60)  # fmt: skip
-    assert "→ cost = None" in done.stdout and "The cause  app.py:12" in done.stdout
+    assert re.search(r"(→|->) cost = None", done.stdout) and "The cause  app.py:12" in done.stdout
     done = subprocess.run([*CLI, "replay", str(shop / "run.json"), "--var", "total.cost"], env=env, capture_output=True, text=True, timeout=60)  # fmt: skip
     assert done.stdout.split() == ["total:19", "3", "total:19", "7", "total:19", "None"]
 

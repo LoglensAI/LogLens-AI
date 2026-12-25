@@ -11,7 +11,7 @@ from typing import Any
 from rich.console import Console
 from rich.text import Text
 
-from loglens.application.problems import SESSION, Problem, in_order, merge
+from loglens.application.problems import SESSION, Problem, by_family, in_order, merge
 from loglens.detection.grouping import program
 from loglens.detection.timeutil import time_of
 from loglens.domain.models import Anomaly
@@ -21,11 +21,11 @@ from loglens.domain.wording import plain
 # Time, level and place are on the screen already. The rest of the line is what tells something.
 _STAMP = re.compile(
     r"^\W{0,2}(?:\d{9,13}\s+\d{4}\.\d\d\.\d\d\s+(\S+)\s+\d{4}-\d\d-\d\d-[\d.]+\s+\1\s+(?:RAS\s+)?"
-    r"|\d{4}[-/]\d\d[-/]\d\d[T ][\d:]{5,8}(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\W{1,3}"
+    r"|\d{4}[-/]\d\d[-/]\d\d[T ][\d:]{5,8}(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?[^\w\[(<{\"'*/]{1,3}"
     r"|[A-Z][a-z]{2}\s+\d{1,2}\s+\d\d:\d\d:\d\d\s+)"
 )
 _LEVEL = re.compile(
-    r"^(?:\w+\s+)??\[?(?:FATAL|CRITICAL|ERROR|ERR|SEVERE|WARN|WARNING|INFO|DEBUG|FAILURE)\]?\b\W*"
+    r"^(?:\w+\s+)??\[?(?:FATAL|CRITICAL|ERROR|ERR|SEVERE|WARN|WARNING|INFO|DEBUG|FAILURE)\b\]?[^\w\[(\"'/<{]*"
 )
 # Further lines of an entry, such as its stack trace. `explain` shows them.
 _MORE_LINES = re.compile(r" \| (?=Traceback |File \"|\s*at |Caused by|\.\.\. )")
@@ -53,6 +53,11 @@ _IDS_FIRST = re.compile(
     r"^\[?(?:(?:trace|span|request|req|correlation)[ _-]?id\s{0,3}[:=]\s{0,3}(?:<\w{1,9}>|[\w-]{8,64})[\],;]{0,2}\s{1,3}){1,4}",
     re.IGNORECASE,
 )
+
+
+def spoken(family: str) -> str:
+    """ "thh(<num>):" as a person would write it."""
+    return re.sub(r"<\w+>", "…", family).rstrip(":")
 
 
 def clean(text: str) -> str:
@@ -105,6 +110,8 @@ def show(
     left_out = 0 if total is None else total - len(problems)
     if left_out <= 0:
         problems = in_order(merge(problems), order)
+        if not verbose:
+            problems = by_family(problems)
     total = len(problems) + max(0, left_out)
     out.print()
     out.print(headline(total, sum(p.new for p in problems), lines))
@@ -144,6 +151,9 @@ def show(
         if p.new:
             row = Text.assemble(" " * (number + 2), ("NEW  ", "bold yellow"), row.plain.strip())
         out.print(row, soft_wrap=not out.is_terminal)
+        if p.relatives:
+            more = f"{len(p.relatives)} more messages from {spoken(p.family)}, {sum(r.count for r in p.relatives):,} lines"
+            out.print(Text(" " * (number + 2) + f"and {more} (-v lists them)", style="dim"), soft_wrap=not out.is_terminal)  # fmt: skip
     if total > len(shown):
         out.print(f"\n[dim]{total - len(shown):,} more: --limit {max(total, limit * 2)}[/dim]")
     if always:

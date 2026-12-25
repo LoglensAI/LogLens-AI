@@ -21,7 +21,7 @@ import numpy as np
 
 from loglens import _vault
 from loglens.application.audit import _Lock
-from loglens.detection.log_model import LogModel, ModelInfo, measure
+from loglens.detection.log_model import LogModel, ModelInfo, measure, some_lines
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import LogEntry
 
@@ -99,6 +99,11 @@ class Registry:
     def path(self, name: str, version: int = 0) -> Path:
         version = version or self.current(name)
         path = self._dir(name) / f"v{version:04d}.model"
+        if not version and (there := self.versions(name)):
+            raise LogLensError(
+                f"The model {name} is not switched on: in its test it did not help. "
+                f"To use it anyway: loglens models use {name} {there[-1]}"
+            )
         if not path.is_file():
             known = ", ".join(self.names()) or "none"
             raise LogLensError(f"There is no model {name!r} here. Known: {known}.")
@@ -150,34 +155,48 @@ class Registry:
         self, name: str, model: LogModel, entries: Sequence[LogEntry] = (),
         labels: np.ndarray | None = None, *, force: bool = False,
     ) -> Trained:  # fmt: skip
-        """Keep a new version, and use it unless the one in use is better on the same data."""
+        """Keep a new version. It is used if it does better in the test than LogLens without any
+        training, and not worse than the version in use."""
         folder = Path(_vault.private_dir(self._dir(name)))
         now = self.current(name)
         used, why = True, "the first version"
+        i = model.info
+        worse = i.f1 is not None and i.before is not None and i.f1 < i.before - 0.001
         if now:
             why = "asked for" if force else "at least as good as the version before"
             tested = self.info(name, now).f1 is not None
             if not force and model.info.f1 is None and tested:
                 used, why = False, f"it could not be tested, and version {now} was"
             if not force and entries and labels is not None and model.info.f1 is not None:
-                old = self._on_later_part(self.load(name, now), entries, labels)
+                old = self._on_later_part(self.load(name, now), model, entries, labels)
                 if old is not None and model.info.f1 < old - 0.005:
                     used = False
                     why = f"version {now} is better on the same lines (F1 {old:.3f} and {model.info.f1:.3f})"  # fmt: skip
+        if worse and not force:
+            used = False
+            why = f"LogLens does better on this log without it (F1 {i.before:.3f} and {i.f1:.3f})"
         with _Lock(folder / "models"):
             version = max([0, *self.versions(name)]) + 1
             _write(model, folder / f"v{version:04d}.model")
-            i = model.info
             self._note(name, "train", version, f1=i.f1, lines=i.lines, data=i.data)
         if used:
             self.use(name, version)
         return Trained(version, model, used, why)
 
     @staticmethod
-    def _on_later_part(old: LogModel, entries: Sequence[LogEntry], y: np.ndarray) -> float | None:
+    def _on_later_part(
+        old: LogModel, new: LogModel, entries: Sequence[LogEntry], y: np.ndarray
+    ) -> float | None:
+        """How the version in use does on the lines that the new one was tested on. None: it learned
+        from some of them, so its answers there would say nothing."""
+        if old.info.data == new.info.data:
+            return old.info.f1  # tested on the very same lines
         for share in (0.3, 0.4, 0.5, 0.2):  # the parts that training tests on
             cut = int(len(entries) * (1 - share))
             if min(y[:cut].sum(), y[cut:].sum()) >= 5:
+                marks = some_lines(entries[cut:]).values()
+                if len(set(old.info.lines_seen).intersection(marks)) > 0.02 * len(marks):
+                    return None
                 return measure(old, entries[cut:], y[cut:]).f1
         return None
 
