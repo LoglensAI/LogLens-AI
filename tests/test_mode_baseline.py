@@ -75,7 +75,7 @@ def test_turbo_output_is_repeatable(tmp_path):
         ("clean.log", 200, 0, 0),
         ("incident_heavy.log", 250, 34, 34),
         ("param_anomaly.log", 200, 1, 0),
-        ("big.log", 50_000, 5, 29),
+        ("big.log", 50_000, 5, 5),
     ],
 )
 def test_real_fixture_mode_baseline(fixture, expected_lines, fast_anomalies, turbo_anomalies):

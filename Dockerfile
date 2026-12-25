@@ -24,7 +24,7 @@ RUN python -m venv /opt/build && /opt/build/bin/pip install --no-cache-dir --req
 FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS runtime
 
 LABEL org.opencontainers.image.title="LogLens AI" \
-      org.opencontainers.image.description="Local AI log analyzer: finds what is wrong in your logs and containers and explains it in plain words." \
+      org.opencontainers.image.description="AI log analyzer: anomaly detection and root cause analysis for Docker, Kubernetes, nginx and application logs. Self-hosted, works offline, no cloud." \
       org.opencontainers.image.url="https://loglensai.com" \
       org.opencontainers.image.source="https://github.com/LoglensAI/LogLens-AI" \
       org.opencontainers.image.documentation="https://loglensai.com/docs" \

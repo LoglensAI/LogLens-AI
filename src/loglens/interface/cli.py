@@ -15,7 +15,6 @@ from urllib.error import URLError
 
 import typer
 from rich.console import Console
-from rich.markdown import Markdown
 from rich.markup import escape as escape_markup
 from rich.panel import Panel
 from rich.table import Table
@@ -23,8 +22,6 @@ from rich.table import Table
 from loglens import __version__
 from loglens._policy import PolicyError
 from loglens._vault import DamagedError, KeyFileError, VaultError
-from loglens.application.problems import Problem, left_out, problems_of, remember, same_text
-from loglens.application.stored_data import keep_policy
 from loglens.detection.filetype import InvalidSourceError
 from loglens.detection.grouping import program
 from loglens.detection.shown import is_shown as _keep_info_anomaly
@@ -51,6 +48,7 @@ from loglens.interface import (
     serve_cmd,
     ship_cmd,
     signals_cmd,
+    teach_cmd,
 )
 from loglens.interface.report import alert as show_alert
 from loglens.interface.report import explain as show_incident
@@ -122,15 +120,17 @@ if TYPE_CHECKING:
     # These names are injected into module globals at runtime by _load() to keep
     # CLI startup fast (heavy imports deferred). Declared here so type-checkers
     # and IDEs can resolve them without importing at runtime.
-    from loglens.application.live import LiveDetector
-    from loglens.detection.benchmark import (
-        run_benchmark,
+    from loglens.application.problems import (
+        SESSION,
+        Problem,
+        left_out,
+        problems_of,
+        remember,
     )
     from loglens.detection.detector import cluster_summary
     from loglens.detection.grouping import group_anomalies
     from loglens.detection.ingestion import AsyncCommandReader, CommandError, stream_lines
-    from loglens.detection.parser import parse_line, sniff_format
-    from loglens.detection.speedbench import bench_file, to_markdown
+    from loglens.detection.parser import sniff_format
     from loglens.detection.turbo import scan_file as turbo_scan
     from loglens.infrastructure.llm import LLMConfig, LLMError, run_ask, run_rca, save_report
     from loglens.infrastructure.output.html_report import render_html_report
@@ -143,8 +143,14 @@ def _load():
     if _LOADED:
         return
     g = globals()
-    from loglens.application.live import LiveDetector  # noqa: F401
-    from loglens.detection.benchmark import run_benchmark  # noqa: F401
+    from loglens.application.problems import (  # noqa: F401
+        SESSION,
+        Problem,
+        left_out,
+        problems_of,
+        remember,
+        same_text,
+    )
     from loglens.detection.detector import cluster_summary  # noqa: F401
     from loglens.detection.grouping import group_anomalies  # noqa: F401
     from loglens.detection.ingestion import (  # noqa: F401
@@ -153,7 +159,6 @@ def _load():
         stream_lines,
     )
     from loglens.detection.parser import parse_line, sniff_format  # noqa: F401
-    from loglens.detection.speedbench import bench_file, to_markdown  # noqa: F401
     from loglens.detection.turbo import scan_file as turbo_scan  # noqa: F401
     from loglens.infrastructure.llm import (  # noqa: F401
         LLMConfig,
@@ -195,6 +200,12 @@ _details = False
 def _show_details(on: bool) -> None:
     global _details
     _details = on
+
+
+def _markdown(text: str) -> Any:
+    from rich.markdown import Markdown  # it takes as long to load as everything of ours
+
+    return Markdown(text)
 
 
 def _detail(*what: object, **how: Any) -> None:
@@ -309,7 +320,9 @@ async def _collect_entries(
     of falling back to ``service=unknown``. Returns
     ``(entries, line_count, fmt, confidence, layout)``.
     """
+    from loglens.detection.fastparse import FastParser
     from loglens.detection.parser import _MAX_CONTINUATION, attach_continuation, is_continuation
+    from loglens.detection.run import no_gc
 
     line_count = 0
     entries: list[Any] = []
@@ -318,36 +331,40 @@ async def _collect_entries(
     confidence = 0.0
     layout: dict[str, Any] = {}
     run = 0  # continuation lines attached to the current entry
+    read = FastParser("PLAINTEXT").parse
 
     def _add(raw_line: str) -> None:
         # Stack frames and exception lines join the entry they belong to, so an
         # ERROR keeps its trace and frames don't become separate INFO entries.
-        nonlocal run
+        nonlocal run, read
         if entries and run < _MAX_CONTINUATION and is_continuation(raw_line):
             attach_continuation(entries[-1], raw_line, into_message=False)
             run += 1
             return
-        e = parse_line(raw_line, fmt or "PLAINTEXT", layout)
+        e = read(raw_line)
         if e is not None:
             entries.append(e)
             run = 0
 
-    async for line in stream_lines(source):
-        line_count += 1
-        if fmt is None:
-            sample_buf.append(line)
-            if len(sample_buf) >= sniff_n:
-                fmt, confidence, layout = sniff_format(sample_buf)
-                for buffered in sample_buf:
-                    _add(buffered)
-                sample_buf = []
-            continue
-        _add(line)
+    with no_gc():
+        async for line in stream_lines(source):
+            line_count += 1
+            if fmt is None:
+                sample_buf.append(line)
+                if len(sample_buf) >= sniff_n:
+                    fmt, confidence, layout = sniff_format(sample_buf)
+                    read = FastParser(fmt, layout).parse
+                    for buffered in sample_buf:
+                        _add(buffered)
+                    sample_buf = []
+                continue
+            _add(line)
 
-    if fmt is None:  # source smaller than the sniff window
-        fmt, confidence, layout = sniff_format(sample_buf)
-        for buffered in sample_buf:
-            _add(buffered)
+        if fmt is None:  # source smaller than the sniff window
+            fmt, confidence, layout = sniff_format(sample_buf)
+            read = FastParser(fmt, layout).parse
+            for buffered in sample_buf:
+                _add(buffered)
 
     return entries, line_count, fmt or "PLAINTEXT", confidence, layout
 
@@ -365,7 +382,7 @@ def _family_item(
     # trace-reconstructed version lives in `loglens explain`).
     from loglens.detection.diagnosis import diagnose as _diagnose
 
-    _d = _diagnose(g.sample, [], level=g.level)
+    _d = _diagnose(g.sample[:4_000], [], level=g.level)
 
     confidence = None
     r_status = "unknown"
@@ -717,7 +734,7 @@ def _do_rca(rca_input, scores, reasons, source, provider, llm_model, api_key, rc
         console.print()
         console.print(
             Panel(
-                Markdown(result.report),
+                _markdown(result.report),
                 title=f"🧠 AI Root-Cause Analysis ({result.provider} / {result.model})",
                 border_style="cyan",
             )
@@ -940,6 +957,7 @@ def _run_parallel(
     started: float,
     model: str = "",
     sort_by: str = "severity",
+    learn: bool = True,
 ) -> None:
     import time as _time
 
@@ -985,9 +1003,12 @@ def _run_parallel(
             workers=nw,
             limit=limit,
             model=model,
+            answers=known.taught.answers if known else (),
             on_progress=progress,
             on_event=None,
         )
+
+    known = _what_is_known(None) if learn else None
 
     # Retry with fewer workers on a total failure: halving concurrency roughly
     # halves peak memory, so an OOM-killed scan usually succeeds on the retry.
@@ -1061,17 +1082,19 @@ def _run_parallel(
         )
     _warn_model_found_nothing(model, result["family_count"])
     incident, _score, why = _assess_incident(result["families"], result["lines_parsed"])
+    problems = [
+        Problem(
+            str(f.get("level", "")), str(f.get("sample", "")), int(f.get("count", 1)),
+            ", ".join(f.get("services", []))[:24], score=float(f.get("score", 0.0)),
+            reasons=list(f.get("reasons", [])),
+            first=_from_epoch(f.get("first_epoch")), last=_from_epoch(f.get("last_epoch")),
+        )
+        for f in result["families"]
+    ]  # fmt: skip
+    if learn:
+        _note_reported(problems)
     show_report(
-        console,
-        [
-            Problem(
-                str(f.get("level", "")), str(f.get("sample", "")), int(f.get("count", 1)),
-                ", ".join(f.get("services", []))[:24], score=float(f.get("score", 0.0)),
-                reasons=list(f.get("reasons", [])),
-                first=_from_epoch(f.get("first_epoch")), last=_from_epoch(f.get("last_epoch")),
-            )
-            for f in result["families"]
-        ],
+        console, problems,
         order=sort_by,
         lines=result["lines_parsed"], limit=result.get("display_limit", limit),
         note=f"Incident: {'; '.join(why)}" if incident else "",
@@ -1253,6 +1276,8 @@ def analyze(
 
         _choice(provider, SUPPORTED_PROVIDERS, "--provider")
     _apply_cap_flags(max_cluster_groups, max_synonym_vocab)
+    from loglens.application.stored_data import keep_policy
+
     keep_policy()
     source = source or path or ""
     if not source:
@@ -1343,6 +1368,7 @@ def analyze(
             started=_run_start,
             model="" if deep else model_path,
             sort_by=sort_by.strip().lower(),
+            learn=learn,
         )
         return
 
@@ -1360,7 +1386,10 @@ def analyze(
                 res = await loop.run_in_executor(
                     None,
                     functools.partial(
-                        turbo_scan, source, workers=(eff_workers if eff_workers else None)
+                        turbo_scan,
+                        source,
+                        workers=(eff_workers if eff_workers else None),
+                        known=_what_is_known(None) if learn else None,
                     ),
                 )
             _detail(f"Workers: [bold]{res.workers}[/bold]")
@@ -1385,7 +1414,7 @@ def analyze(
                 show_report(
                     console,
                     [
-                        Problem(a.level, a.sample, a.count, program(a.service), reasons=list(a.reasons or []))
+                        Problem(SESSION if a.sessions else a.level, a.sample, a.count, program(a.service), reasons=list(a.reasons or []), sessions=a.sessions)
                         for a in anomalies
                     ],
                     lines=res.parsed_lines, limit=limit,
@@ -1525,8 +1554,9 @@ def analyze(
         doing = "🧠 Reading with the neural model" if deep else "🔍 Detecting anomalies"
         with console.status(f"[bold cyan]{doing}…[/bold cyan]", spinner="dots"):
             _det = run(
-                entries, RunConfig(mode="deep" if deep else "fast", seed=seed), baseline=_baseline
-            )
+                entries, RunConfig(mode="deep" if deep else "fast", seed=seed), baseline=_baseline,
+                known=_what_is_known(_baseline) if learn else None,
+            )  # fmt: skip
         anomalies, labels = _det.anomalies, _det.labels
         _detail(f"Unique templates: [bold]{_det.meta.get('unique_templates', 0):,}[/bold]")
         summary = cluster_summary(labels)
@@ -1609,7 +1639,7 @@ def analyze(
 
         _rmap = compute_routineness(entries, baseline=_baseline)
 
-        problems = problems_of(filtered_anomalies, groups)
+        problems = problems_of(filtered_anomalies, groups, entries)
         if _updated is not None:
             _updated["problems"] = remember(
                 problems, _baseline.get("problems") if _baseline else None, time.time()
@@ -1622,12 +1652,16 @@ def analyze(
                 )
             except OSError as _exc:
                 console.print(f"[yellow]What was learned could not be saved:[/yellow] {_esc(_exc)}")
+        if learn and problems:
+            _note_reported(problems)
         if not as_json:
             show_report(
                 console, problems, lines=max(line_count, len(entries)), limit=limit, order=sort_by.strip().lower(),
                 note=f"Incident: {'; '.join(inc_reasons)}" if incident else "",
                 always=[] if model_path else left_out(entries, anomalies), verbose=verbose,
             )  # fmt: skip
+            if learn and problems and console.is_terminal and not _det.meta.get("taught"):
+                console.print("[dim]Not a problem? Say it once: loglens teach[/dim]")
         _gtimes = {id(g): [time_of(filtered_anomalies[i]) for i in g.indices] for g in groups}
         if groups:
             suppressed = len(anomalies) - len(filtered_anomalies)
@@ -1725,6 +1759,9 @@ def analyze(
     from loglens.detection.run import no_gc
 
     with no_gc():
+        from loglens.detection.run import no_gc
+
+    with no_gc():  # hundreds of thousands of entries are made, and none of them is a cycle
         asyncio.run(_run())
     _elapsed = time.perf_counter() - _run_start
     _detail(
@@ -2084,7 +2121,7 @@ def ask(
             console.print()
             console.print(
                 Panel(
-                    Markdown(result.report),
+                    _markdown(result.report),
                     title=f"💬 {question[:80]}",
                     border_style="cyan",
                 )
@@ -2115,6 +2152,8 @@ def benchmark(
 ):
     """Measure detection accuracy (precision/recall/F1) on a labeled dataset."""
     fmt = _choice(fmt, _LABEL_FORMAT_CHOICES, "--format")
+    from loglens.detection.benchmark import run_benchmark
+
     _load()
     console.print(f"\nBenchmarking: [yellow]{dataset}[/yellow] ([dim]format={fmt}[/dim])")
 
@@ -2177,6 +2216,8 @@ def bench(
     mode_list = [_choice(m, _BENCH_MODE_CHOICES, "--modes") for m in modes.split(",") if m.strip()]
     if not mode_list:
         raise typer.BadParameter("give at least one mode", param_hint="--modes")
+    from loglens.detection.speedbench import bench_file, to_markdown
+
     _load()
     console.print(f"\nBenchmarking [yellow]{source}[/yellow] — modes: {mode_list}")
     results = bench_file(source, mode_list, workers=workers)
@@ -2692,6 +2733,8 @@ def watch(
 
         usual.check_name(save_as)
     try:
+        from loglens.application.live import LiveDetector
+
         det = LiveDetector(window=window, mode=mode, sensitivity=sensitivity, threshold=threshold, model=model)  # fmt: skip
     except FileNotFoundError:
         console.print(f"[bold red][LogLens][/bold red] There is no model or file {_esc(model)!r}. See: loglens models list")  # fmt: skip
@@ -2835,7 +2878,7 @@ def watch(
             rca_result = det.rca(source_name=cmd)
             console.print(
                 Panel(
-                    Markdown(rca_result.report),
+                    _markdown(rca_result.report),
                     title=f"🧠 AI Root-Cause Analysis ({rca_result.provider} / {rca_result.model})",
                     border_style="cyan",
                 )
@@ -2900,6 +2943,7 @@ def analyze_multi(
     """Several logs at once, and what happened in more than one of them."""
     from loglens.application.multisource import analyze_sources
     from loglens.application.pipeline import OverflowPolicy
+    from loglens.application.problems import Problem, same_text
     from loglens.application.sources import parse_sources
 
     source = [*(paths or []), *(source or [])]
@@ -3171,6 +3215,7 @@ for _module in (
     ops_cmd,
     fleet_cmd,
     signals_cmd,
+    teach_cmd,
     machine_cmd,
     serve_cmd,
     agent_cmd,
@@ -3354,6 +3399,30 @@ def _any_letter() -> None:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper) and "utf" not in (stream.encoding or "").lower():
             stream.reconfigure(errors="replace")
+
+
+def _what_is_known(baseline: dict | None) -> Any:
+    """What people said about messages, and what this log always has."""
+    from loglens.application import baseline_store, teaching
+    from loglens.detection.taught import Known, Taught
+
+    try:
+        taught = teaching.load()
+    except (LogLensError, VaultError, OSError) as exc:
+        console.print(f"[yellow]The answers of `loglens teach` can't be used:[/yellow] {_esc(exc)}")
+        taught = Taught()
+    return Known(taught, usual=baseline_store.usual_in(baseline))
+
+
+def _note_reported(problems: list) -> None:
+    """`loglens teach` can ask about these."""
+    from loglens.application import teaching
+
+    lines = [LogEntry(level=p.level, service=p.service, message=p.text) for p in problems if p.level != SESSION][:50]  # fmt: skip
+    try:
+        teaching.note(lines, times=[p.count for p in problems if p.level != SESSION][:50])
+    except (LogLensError, VaultError, OSError) as exc:
+        _detail(f"What was reported could not be noted: {_esc(exc)}")
 
 
 def _what_was_learned(key: str, folder: str | None) -> tuple[dict | None, bool]:

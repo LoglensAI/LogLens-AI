@@ -4,18 +4,23 @@
 
 How well LogLens finds problems, how fast it is, how it compares, and how far to trust these numbers.
 
-Measured on 2026-12-23 with default settings on two processor cores. "0.13.1" is the package from PyPI, run on the same data and the same
-computer. You can repeat all of it with the commands below.
+Measured on 2026-12-25 with default settings on two processor cores. "0.13.1" is the package from PyPI, run on the same data and the same
+computer. You can repeat it with the commands below.
 
 ## Accuracy without training
 
-| Labelled data | Precision | Recall | F1 | F1 in 0.13.1 |
-|---|---:|---:|---:|---:|
-| HDFS, 7,940 blocks (104,815 lines) | 0.928 | 0.492 | **0.643** | 0.076 |
-| BGL, lines 50,001 to 100,000 of the sample | 0.732 | 1.000 | **0.845** | 0.057 |
-| BGL, lines 1 to 50,000 of the sample | 0.824 | 0.998 | **0.903** | 0.670 |
-| BGL, public 2,000 lines | 0.493 | 1.000 | **0.661** | 0.426 |
-| HDFS, half of the full data (287,530 blocks), looked at once | 0.85 | 1.000 | **0.91** | |
+| Labelled data | Precision | Recall | F1 | with `--turbo` | F1 in 0.13.1 |
+|---|---:|---:|---:|---:|---:|
+| HDFS, 5,706 blocks (109,432 lines), *not used for development* | 0.832 | 1.000 | **0.908** | 0.908 | |
+| HDFS, 5,636 blocks (109,080 lines) | 0.901 | 1.000 | **0.948** | 0.948 | |
+| HDFS, 7,940 blocks (104,815 lines) | 0.928 | 0.492 | **0.643** | 0.643 | 0.076 |
+| BGL, lines 50,001 to 100,000 of the sample | 0.732 | 1.000 | **0.845** | 0.882 | 0.057 |
+| BGL, lines 1 to 50,000 of the sample | 0.824 | 0.998 | **0.903** | 0.923 | 0.670 |
+| BGL, public 2,000 lines | 0.493 | 1.000 | **0.661** | 0.734 | 0.426 |
+| Thunderbird, 131,704 lines | 0.742 | 0.997 | **0.851** | 0.896 | |
+| Thunderbird, 131,704 other lines, *not used for development* | 0.290 | 0.999 | **0.450** | 0.767 | |
+
+HDFS and Thunderbird are cut from [Loghub](https://github.com/logpai/loghub)'s full logs. HDFS is counted by block, the others by line.
 
 ```bash
 python scripts/real_accuracy.py                                   # downloads 55 MB; fails if a result gets worse
@@ -24,14 +29,23 @@ loglens benchmark benchmarks/BGL_2k.log --format bgl              # the public 2
 
 ### Limits of these numbers
 
-* The first half of BGL was used to develop the detector. The second half was there to check it, but its false alarms were looked
-  at twice, and general rules were changed after that (repeated FATAL lines; lines that say "corrected" themselves). It is not unseen
-  data any more. The half of the full HDFS data was looked at once, at the end, and nothing was changed after it.
-* In the small HDFS sample, 138 of the 313 bad blocks have the same lines as good blocks. Without training, no tool can reach a
-  recall over 0.56 there.
+* **It finds nearly everything, but it can be noisy.** In the last row 7 of 10 alarms are wrong. Most of these lines are warnings and errors that the operators of
+  Thunderbird did not put on their list. If you see that on your log, `--turbo`, [`loglens teach`](TRAINING.md#without-labels) or training help.
+* The rows without a remark were used while the detector was made. The two others were looked at once, at the end, and nothing was changed after it.
+* In the HDFS sample of 7,940 blocks, 138 of the 313 bad ones have the same lines as good blocks. Without training, no tool can reach a recall over 0.56 there.
 * BGL's labels follow the operators' alert list. Of the 495 false alarms in the first half, 382 are FATAL lines that are not on
   it, such as "Error loading ...: No such file or directory". They count as wrong here. You may want to see them.
-* These are two kinds of systems. Your logs are different. `loglens benchmark` and `loglens train` tell you about yours.
+* These are three kinds of systems. Your logs are different. `loglens benchmark` and `loglens train` tell you about yours.
+
+## A web shop with injected faults
+
+[Nezha](https://github.com/IntelligentDDS/Nezha) holds the logs of a shop with ten services, in which faults were put on purpose, with their times. On 22 August 2022, four hours, 1,672,635 lines of
+JSON (471 MB):
+
+* LogLens lists **9 problems**. Each begins in the minute in which a fault was put in: the pages without a product id, the orders that failed, the payment service that could not be reached,
+  the card that could not be charged, the ads that did not come.
+* It finds 5 of the 6 faults in the code. The sixth leaves no error in the log. The other 18 faults slow down the processor or the network, and the log says nothing about them either.
+* On 23 August (2,235,346 lines, not looked at before) it lists 23 problems. 22 are failures, one is a healthy line. It finds 7 of the 8 faults in the code.
 
 ## Accuracy after training
 
@@ -40,18 +54,38 @@ A model learns from the first 70% of the lines and is tested on the last 30%, as
 | | Precision | Recall | F1 | Without training |
 |---|---:|---:|---:|---:|
 | BGL, 100,000 lines, tested on 30,000 | 1.000 | 1.000 | **1.000** | 0.877 |
-| HDFS, 7,940 blocks, tested on the later 30% | 1.000 | 0.455 | **0.625** | |
+| Thunderbird, 131,704 lines, tested on 39,512 | 0.521 | 0.984 | **0.682** | 0.209 |
+| Thunderbird, the lines not used for development | 0.696 | 1.000 | **0.820** | 0.561 |
+| HDFS, 5,706 blocks, not used for development | 0.875 | 1.000 | **0.933** | 0.833 |
+| HDFS, 7,940 blocks | 1.000 | 0.455 | **0.625** | 0.734 |
 | Full HDFS, trained on 2,000 blocks, tested on 60,000 others | 0.994 | 0.998 | **0.996** | 0.91 |
 | Full HDFS, trained on 20,000 blocks, tested on 60,000 others | 0.997 | 0.996 | **0.996** | 0.91 |
 
+Training does not always help: on the sample of 7,940 HDFS blocks the last part is better off without it. `loglens train` tests this and tells you.
+
 A result of 1.000 says that the last 30% of BGL has the same kinds of problems as the part before. A harder test is to learn from the first 30%
-only, when many kinds of problems come for the first time after it. Lines of kinds that the model never saw are left to the detector without
-training, so nothing is missed, but some false alarms come back:
+only, when many kinds of problems come for the first time after it. A variant of a message that the model learned is judged like that one, and what is really new is left to the
+detector without training:
 
 | Learned from the first 30% | Precision | Recall | F1 | Without training |
 |---|---:|---:|---:|---:|
-| BGL, lines 1 to 50,000, tested on 35,000 | 0.993 | 1.000 | **0.996** | 0.902 |
-| BGL, all 100,000 lines, tested on 70,000 | 0.794 | 1.000 | **0.885** | 0.718 |
+| BGL, lines 1 to 50,000, tested on 35,000 | 0.993 | 1.000 | **0.997** | 0.902 |
+| BGL, all 100,000 lines, tested on 70,000 | 0.801 | 1.000 | **0.890** | 0.718 |
+| Thunderbird, tested on 92,193 | 0.885 | 0.996 | **0.937** | 0.853 |
+| Thunderbird, not used for development | 0.528 | 0.998 | **0.690** | 0.458 |
+
+### Learning without labels
+
+A log in ten parts, one after the other; the first one is only for learning, the others are judged. A person answers questions of [`loglens teach`](TRAINING.md#without-labels) after each part, here
+with what the labels say.
+
+| F1 | Knows nothing | By itself | 1 answer for each part | 3 answers for each part |
+|---|---:|---:|---:|---:|
+| Thunderbird | 0.823 | 0.828 | 0.853 | **0.879** |
+| Thunderbird, not used for development | 0.559 | 0.574 | 0.674 | **0.830** |
+| BGL | 0.873 | 0.873 | 0.918 | **0.936** |
+
+Recall never fell.
 
 ## Live detection
 
@@ -95,12 +129,24 @@ What to know about it:
 
 | | 0.13.1 | Now |
 |---|---:|---:|
-| `loglens analyze`, 200,000 lines (BGL) | 83 s | 6.8 s |
-| the same with `--turbo` | 8.5 s | 1.9 s |
-| `analyze()` in Python, 200,000 lines | 31 s | 4.8 s |
-| the same with `mode="turbo"` | 30 s | 1.3 s |
+| `loglens analyze`, 200,000 lines (BGL) | 83 s | 3.0 s |
+| the same with `--turbo` | 8.5 s | 1.0 s |
+| `analyze()` in Python, 200,000 lines | 31 s | 2.2 s |
+| the same with `mode="turbo"` | 30 s | 1.5 s |
 | `loglens analyze` for a log of 155 lines | 1.4 s | 0.4 s |
 | Packages that `pip install` brings | 234 MB | 86 MB |
+
+Lines of JSON with the ids of requests are longer and take more. The shop's logs above, before the last changes and now:
+
+| | Before | Now |
+|---|---:|---:|
+| 172,722 lines (105 MB) | 72 s | 9.9 s |
+| the same with `--turbo` | 19 s | 5.3 s |
+| 1,672,635 lines (471 MB) | 194 s | 79 s |
+| the same with `--turbo` | 101 s | 22 s |
+| `loglens train`, 1,000,000 lines of BGL | 47 s | 25 s |
+
+A line that is made to be slow does not stop it: one megabyte of digits, brackets, blanks and 39 other things in one line take less than a second each.
 
 A log call through `LogLensHandler` takes 14 microseconds in the middle and 47 for the slowest 1%. It was up to 10 milliseconds.
 
@@ -135,10 +181,23 @@ What to know about it:
 python scripts/compare_openobserve.py ./openobserve bgl=bgl.log hdfs=hdfs.log
 ```
 
+## Load
+
+`loglens serve` on the same two cores that also run the senders, with lines pushed over Loki's API and looked at for problems:
+
+| | Lines a second | Slowest 1% of the answers | Memory |
+|---|---:|---:|---:|
+| Text, 10 programs, 4 senders, 30 seconds | 253,000 | 51 ms | 226 MB |
+| JSON with trace ids, 10 programs, 4 senders, 30 seconds | 79,000 | 58 ms | 305 MB |
+| JSON with trace ids, 500 programs, 8 senders, 40 seconds | 70,000 | 99 ms | 480 MB |
+| The same with 40 programs, 8 minutes without a pause, more than it can take | 43,000 | 69 ms | 515 to 860 MB, not growing |
+
+When it gets more than it can take, it answers 429 and the sender tries again.
+
 ## Reliability
 
 Eight programs sent lines at the same time while the server was killed three times with `kill -9`. Of 10.5 million lines that it had
-confirmed, none was missing, none was there twice and none was made up.
+confirmed, none was missing, none was there twice and none was made up. In a later test it was killed five times in the middle of writing: all 363,200 confirmed lines were there.
 
 ## Continuous checks
 

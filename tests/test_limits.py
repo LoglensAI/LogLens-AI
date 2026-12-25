@@ -16,7 +16,7 @@ def _clean_env(monkeypatch):
 
 
 def test_defaults():
-    assert limits.max_cluster_groups() == limits.DEFAULT_MAX_CLUSTER_GROUPS == 40_000
+    assert limits.max_cluster_groups() == limits.DEFAULT_MAX_CLUSTER_GROUPS == 12_000
     assert limits.max_synonym_vocab() == limits.DEFAULT_MAX_SYNONYM_VOCAB == 2_000
 
 
@@ -47,23 +47,23 @@ def test_env_overrides_are_read_at_call_time(monkeypatch):
 def test_invalid_env_falls_back_to_default(monkeypatch):
     monkeypatch.setenv(limits.ENV_MAX_CLUSTER_GROUPS, "-1")
     monkeypatch.setenv(limits.ENV_MAX_SYNONYM_VOCAB, "auto")  # auto: default for synonyms
-    assert limits.max_cluster_groups() == 40_000
+    assert limits.max_cluster_groups() == 12_000
     assert limits.max_synonym_vocab() == 2_000
 
 
 def test_auto_scales_with_sqrt_of_ram_and_is_clamped():
     gib = 1024**3
-    assert limits.auto_cluster_groups(8 * gib) == 40_000
-    assert limits.auto_cluster_groups(32 * gib) == 80_000  # 4x RAM -> 2x groups
-    assert limits.auto_cluster_groups(1 * gib // 4) == 10_000  # clamped at 1/4
-    assert limits.auto_cluster_groups(10_000 * gib) == 160_000  # clamped at 4x
-    assert limits.auto_cluster_groups(0) == 40_000
+    assert limits.auto_cluster_groups(8 * gib) == 12_000
+    assert limits.auto_cluster_groups(32 * gib) == 24_000  # 4x RAM -> 2x groups
+    assert limits.auto_cluster_groups(1 * gib // 4) == 3_000  # clamped at 1/4
+    assert limits.auto_cluster_groups(10_000 * gib) == 48_000  # clamped at 4x
+    assert limits.auto_cluster_groups(0) == 12_000
 
 
 def test_auto_env_uses_available_ram(monkeypatch):
     monkeypatch.setenv(limits.ENV_MAX_CLUSTER_GROUPS, "auto")
     monkeypatch.setattr(limits, "available_memory", lambda: 2 * 1024**3)
-    assert limits.max_cluster_groups() == 20_000
+    assert limits.max_cluster_groups() == 6_000
 
 
 def test_lowered_cluster_cap_skips_clustering(monkeypatch):

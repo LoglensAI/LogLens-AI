@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -14,15 +15,16 @@ from loglens.detection.parameters import parameter_anomaly_scores
 from loglens.detection.rate import rate_burst_scores
 from loglens.detection.safety_floor import safety_floor
 from loglens.detection.sequence import sequence_anomaly_scores
+from loglens.detection.taught import FINE, Known
 from loglens.detection.templates import TemplateRegistry, parse_timestamp
 from loglens.detection.textvec import unit_rows
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import (
     HISTORY_HEAD,
-    ScoreResult,
     Signals,
     has_catastrophe,
     has_failure,
+    needs_a_hand,
     soft_cap,  # noqa: F401  (re-exported for callers/tests)
     volume_confidence,
 )
@@ -41,7 +43,9 @@ CHRONIC_SHARE = 0.15
 CHRONIC_MIN_COUNT = 25
 CHRONIC_SPREAD = 0.50
 GLOBAL_RARE_SHARE = 0.005
-_SCORE_CACHE_ENABLED = True
+USUAL_STEP = 0.45
+TAUGHT_BAD = 0.9
+BURSTY = 0.2  # one busy minute does not make what is there all day a problem
 
 
 def otsu_threshold(
@@ -183,10 +187,31 @@ def estimate_eps(
     return float(np.clip(eps if eps > 0 else 0.5, lo, hi))
 
 
-def detect_bursts(entries: Sequence[LogEntry], cfg: DetectorConfig) -> tuple[np.ndarray, str]:
+def times_of(entries: Sequence[LogEntry]) -> np.ndarray:
+    """Seconds since 1970 of every line, NaN where it says none."""
+    known: dict[str, float] = {}
+    out = np.empty(len(entries), dtype=np.float64)
+    for i, e in enumerate(entries):
+        ts = e.timestamp
+        t = known.get(ts)
+        if t is None:
+            try:
+                found = parse_timestamp(ts) if ts else None
+            except (TypeError, ValueError):
+                found = None
+            t = known[ts] = math.nan if found is None else float(found)
+        out[i] = t
+    return out
+
+
+def detect_bursts(
+    entries: Sequence[LogEntry], cfg: DetectorConfig, times: np.ndarray | None = None,
+    severities: np.ndarray | None = None,
+) -> tuple[np.ndarray, str]:  # fmt: skip
     n = len(entries)
     burst = np.zeros(n, dtype=bool)
-    times = np.array([parse_timestamp(e.timestamp) or np.nan for e in entries])
+    if times is None:
+        times = times_of(entries)
     valid = ~np.isnan(times)
     if valid.sum() < max(cfg.burst_min * 2, 20):
         return burst, "burst detection skipped: not enough parseable timestamps"
@@ -194,7 +219,8 @@ def detect_bursts(entries: Sequence[LogEntry], cfg: DetectorConfig) -> tuple[np.
     t0 = np.nanmin(times)
     windows = np.floor((times - t0) / cfg.burst_window)
 
-    severities = np.array([get_severity(e.level) for e in entries])
+    if severities is None:
+        severities = np.array([get_severity(e.level) for e in entries])
     for sev_level in np.unique(severities):
         if sev_level > 4:  # only WARN and worse can "burst"
             continue
@@ -220,7 +246,6 @@ class _Signals:
     n: int
     registry: TemplateRegistry
     severities: np.ndarray
-    levels: np.ndarray
     level_totals: dict[str, int]
     group_labels: np.ndarray
     cluster_sizes: dict[int, float]
@@ -327,88 +352,68 @@ def _level_outliers(
 def _score_entries(
     entries: Sequence[LogEntry], sig: _Signals, cfg: DetectorConfig
 ) -> tuple[np.ndarray, list[list[str]]]:
-    n = sig.n
-    registry = sig.registry
-    levels = sig.levels
-    level_totals = sig.level_totals
-    group_labels = sig.group_labels
-    cluster_sizes = sig.cluster_sizes
-    group_outlier = sig.group_outlier
-    group_outlier_z = sig.group_outlier_z
-    group_outlier_dist = sig.group_outlier_dist
-    group_chronic = sig.group_chronic
-    group_span = sig.group_span
-    group_history = sig.group_history
-    burst_mask = sig.burst_mask
-    group_flood = sig.group_flood
-    group_recurring = sig.group_recurring
-    group_global_rare = sig.group_global_rare
-    group_novel = sig.group_novel
-    group_surge = sig.group_surge
-
-    scores = np.zeros(n, dtype=np.float64)
-    reasons: list[list[str]] = [[] for _ in range(n)]
-    conf = volume_confidence(n, cfg.rarity_confidence_k)
-
-    cache: dict[tuple[int, bool, bool, bool], ScoreResult] | None = (
-        {} if _SCORE_CACHE_ENABLED else None
-    )
-
-    for i, e in enumerate(entries):
-        gi = registry.entry_group[i]
-        g = registry.groups[gi]
-        burst_i = bool(burst_mask[i])
-
-        if cache is not None:
-            if get_severity(g.level) <= 4 and not bool(group_chronic[gi]):
-                cat = has_catastrophe(e.message)
-                fail = has_failure(e.message)
-            else:
-                cat = fail = False
-            key = (gi, burst_i, cat, fail)
-            cached = cache.get(key)
-            if cached is not None:
-                scores[i] = cached.score
-                reasons[i] = list(cached.reason_texts)
-                continue
-
-        gl = int(group_labels[gi])
-        level_total = level_totals.get(levels[i], 1)
-        sig_i = Signals(
-            level=e.level,
-            message=e.message,
-            template_count=g.count,
-            level_total=level_total,
-            file_total=n,
-            has_clusters=True,
-            cluster_label=gl,
-            cluster_size=cluster_sizes.get(gl, 0.0) if gl != -1 else 0.0,
-            rare_min=cfg.rare_min,
-            rare_pct=cfg.rare_pct,
-            safe_rarity_damp=cfg.safe_rarity_damp,
-            is_outlier=bool(group_outlier[gi]),
-            outlier_z=float(group_outlier_z[gi]),
-            outlier_dist=float(group_outlier_dist[gi]),
-            burst=burst_i,
-            burst_factor=cfg.burst_factor,
-            burst_window=cfg.burst_window,
-            is_flood=bool(group_flood[gi]),
-            is_recurring=bool(group_recurring[gi]),
-            is_global_rare=bool(group_global_rare[gi]),
-            group_span=float(group_span[gi]),
-            is_novel=bool(group_novel[gi]),
-            is_surge=bool(group_surge[gi]),
-            chronic=bool(group_chronic[gi]),
-            history_routine=float(group_history[gi]),
-            confidence=conf,
-        )
-        result = policy_score(sig_i)
-        scores[i] = result.score
-        if cache is not None:
-            cache[key] = result
-            reasons[i] = list(result.reason_texts)
+    """Lines of one kind have the same signals, except for whether they are in a burst and, where
+    names and quoted text differ, for what they say. So each case is scored once."""
+    scores = np.zeros(sig.n, dtype=np.float64)
+    reasons: list[list[str]] = [[]] * sig.n  # shared between the lines of a case, never changed
+    conf = volume_confidence(sig.n, cfg.rarity_confidence_k)
+    for gi, g in enumerate(sig.registry.groups):
+        gl = int(sig.group_labels[gi])
+        listens = get_severity(g.level) <= 4 and not bool(sig.group_chronic[gi])
+        cases: dict[tuple[bool, bool, bool], list[int]] = {}
+        # When many errors come at once, one that is there all day is not the news. Many more of
+        # itself are: the rate detector sees that.
+        in_burst = sig.burst_mask[g.indices] & (not sig.group_chronic[gi])
+        if listens and ("<str>" in g.template or "<id>" in g.template):
+            for i, hot in zip(g.indices, in_burst.tolist(), strict=True):
+                said = entries[i].message
+                cases.setdefault((hot, has_catastrophe(said), has_failure(said)), []).append(i)
         else:
-            reasons[i] = result.reason_texts
+            said = g.representative.message
+            words = (has_catastrophe(said), has_failure(said)) if listens else (False, False)
+            if in_burst.all() or not in_burst.any():
+                one = (bool(in_burst.any()), *words)
+                cases[one] = g.indices
+            else:
+                for i, hot in zip(g.indices, in_burst.tolist(), strict=True):
+                    cases.setdefault((hot, *words), []).append(i)
+        for (hot, _cat, _fail), lines in cases.items():
+            e = entries[lines[0]]
+            result = policy_score(
+                Signals(
+                    level=e.level,
+                    message=e.message,
+                    template_count=g.count,
+                    level_total=sig.level_totals.get(g.level, 1),
+                    file_total=sig.n,
+                    has_clusters=True,
+                    cluster_label=gl,
+                    cluster_size=sig.cluster_sizes.get(gl, 0.0) if gl != -1 else 0.0,
+                    rare_min=cfg.rare_min,
+                    rare_pct=cfg.rare_pct,
+                    safe_rarity_damp=cfg.safe_rarity_damp,
+                    is_outlier=bool(sig.group_outlier[gi]),
+                    outlier_z=float(sig.group_outlier_z[gi]),
+                    outlier_dist=float(sig.group_outlier_dist[gi]),
+                    burst=hot,
+                    burst_factor=cfg.burst_factor,
+                    burst_window=cfg.burst_window,
+                    is_flood=bool(sig.group_flood[gi]),
+                    is_recurring=bool(sig.group_recurring[gi]),
+                    is_global_rare=bool(sig.group_global_rare[gi]),
+                    group_span=float(sig.group_span[gi]),
+                    is_novel=bool(sig.group_novel[gi]),
+                    is_surge=bool(sig.group_surge[gi]),
+                    chronic=bool(sig.group_chronic[gi]),
+                    history_routine=float(sig.group_history[gi]),
+                    confidence=conf,
+                    needs_a_hand=listens and needs_a_hand(e.message),
+                )
+            )
+            texts = list(result.reason_texts)
+            scores[lines] = result.score
+            for i in lines:
+                reasons[i] = texts
     return scores, reasons
 
 
@@ -421,22 +426,24 @@ def _build_groups(
 ) -> list[AnomalyGroup]:
     """Collapse flagged entries into per-template anomaly groups, worst first."""
     groups: list[AnomalyGroup] = []
+    is_flagged = np.asarray(flagged).tolist()
     for g in registry.groups:
-        fidx = [i for i in g.indices if flagged[i]]
+        fidx = [i for i in g.indices if is_flagged[i]]
         if not fidx:
             continue
         merged: list[str] = []
+        before: list[str] | None = None
         for i in fidx:
-            for r in reasons[i]:
-                if r not in merged:
-                    merged.append(r)
+            if reasons[i] is not before:  # most lines share their list with the one before
+                before = reasons[i]
+                merged += [r for r in dict.fromkeys(before) if r not in merged]
         groups.append(
             AnomalyGroup(
                 level=g.level,
                 template=g.template,
                 representative=entries[fidx[0]],
                 count=len(fidx),
-                score=float(max(scores[i] for i in fidx)),
+                score=float(np.max(scores[fidx])),
                 reasons=merged,
                 services=sorted({entries[i].service for i in fidx})[:5],
                 entry_indices=fidx,
@@ -466,11 +473,39 @@ def _build_patterns(
                     count=g.count,
                     share=g.count / n,
                     services=sorted({entries[i].service for i in g.indices})[:5],
-                    flagged=bool(any(flagged[i] for i in g.indices)),
+                    flagged=bool(np.any(flagged[g.indices])),
                 )
             )
     patterns.sort(key=lambda p: (get_severity(p.level), -p.count))
     return patterns[: cfg.max_patterns]
+
+
+def _add_reasons(reasons: list[list[str]], more: Sequence[list[str]]) -> None:
+    for i, new in enumerate(more):
+        if new:
+            reasons[i] = [*reasons[i], *new]
+
+
+def _apply_known(
+    known: Known, registry: TemplateRegistry, scores: np.ndarray, reasons: list[list[str]],
+    session: np.ndarray, rate: np.ndarray, entries: Sequence[LogEntry],
+) -> None:  # fmt: skip
+    for g in registry.groups:
+        said = known.about(g.level, g.template)
+        if said is None:
+            continue
+        bad, why = said
+        if bad:
+            scores[g.indices] = np.maximum(scores[g.indices], TAUGHT_BAD)
+            for i in g.indices:
+                entries[i].metadata["taught"] = True
+        else:
+            # What is only usual is told again when there is suddenly much more of it.
+            keep = session if why == FINE else np.maximum(session, rate)
+            low = np.minimum(scores[g.indices], USUAL_STEP)
+            scores[g.indices] = np.maximum(keep[g.indices], low)
+        for i in g.indices:
+            reasons[i] = [why, *reasons[i]]
 
 
 def detect(
@@ -481,7 +516,9 @@ def detect(
     *,
     group_embeddings: np.ndarray | None = None,
     registry: TemplateRegistry | None = None,
+    known: Known | None = None,
 ) -> DetectionResult:
+    """``known``: what people said about kinds of lines, and what is usual in this log."""
     cfg = cfg or DetectorConfig()
     n = len(entries)
     if n == 0:
@@ -492,7 +529,10 @@ def detect(
     if registry is None:
         registry = TemplateRegistry(entries)
     n_groups = len(registry)
-    _tkeys = [registry.groups[gi].template for gi in registry.entry_group]
+    names = [g.template for g in registry.groups]
+    _tkeys = [names[gi] for gi in registry.entry_group]
+    of_group = np.asarray(registry.entry_group, dtype=np.int64)
+    times = times_of(entries)
 
     if group_embeddings is not None:
         group_vectors, group_counts, group_labels, cluster_sizes, eps = _cluster_templates_grouped(
@@ -504,21 +544,19 @@ def detect(
             vectors, registry, cfg
         )
 
-    severities = np.array([get_severity(e.level) for e in entries])
-    levels = np.array([e.level.upper() for e in entries])
-    level_totals: dict[str, int] = {}
-    for lv in levels:
-        level_totals[lv] = level_totals.get(lv, 0) + 1
-
     group_level = [g.level for g in registry.groups]
     group_sev = np.array([get_severity(lv) for lv in group_level])
+    severities = group_sev[of_group]
+    level_totals: dict[str, int] = {}
+    for g in registry.groups:
+        level_totals[g.level] = level_totals.get(g.level, 0) + g.count
 
     group_outlier, group_outlier_z, group_outlier_dist = _level_outliers(
         group_level, group_counts, group_vectors, n_groups
     )
 
     if cfg.enable_burst:
-        burst_mask, burst_note = detect_bursts(entries, cfg)
+        burst_mask, burst_note = detect_bursts(entries, cfg, times, severities)
     else:
         burst_mask, burst_note = np.zeros(n, dtype=bool), "burst detection disabled"
 
@@ -545,7 +583,7 @@ def detect(
     for gi, g in enumerate(registry.groups):
         if g.count > 1:
             group_span[gi] = (g.indices[-1] - g.indices[0]) / max(n - 1, 1)
-        group_history[gi] = sum(1 for i in g.indices if i < head_cut) / g.count
+        group_history[gi] = bisect_left(g.indices, head_cut) / g.count
 
     baseline_templates: dict[str, int] = {}
     baseline_total = 0
@@ -583,12 +621,14 @@ def detect(
             continue
         if group_sev[gi] == 2 and has_failure(g.representative.message):
             continue  # a FATAL failure does not become routine by happening often
+        if needs_a_hand(g.representative.message):
+            continue
         if not (g.count / n >= CHRONIC_SHARE or g.count >= CHRONIC_MIN_COUNT):
             continue
         span = (g.indices[-1] - g.indices[0]) / max(n - 1, 1)
         if span < CHRONIC_SPREAD:
             continue
-        if bool(burst_mask[g.indices].any()):
+        if float(burst_mask[g.indices].mean()) > BURSTY:
             continue
         group_chronic[gi] = True
 
@@ -596,7 +636,6 @@ def detect(
         n=n,
         registry=registry,
         severities=severities,
-        levels=levels,
         level_totals=level_totals,
         group_labels=group_labels,
         cluster_sizes=cluster_sizes,
@@ -625,16 +664,14 @@ def detect(
     # session takes an unlikely turn (order anomalies line rarity can't see) and
     # is silent when the corpus isn't session-structured.
     seq_note = ""
+    usual_steps: set[str] = set()
     if cfg.enable_sequence:
         seq_scores, seq_reasons, seq_note = sequence_anomaly_scores(
-            entries, flag_at=cfg.flag_threshold, template_keys=_tkeys
+            entries, flag_at=cfg.flag_threshold, template_keys=_tkeys, usual=usual_steps
         )
         comp_s = np.asarray(seq_scores, dtype=float)
-        for i in range(n):
-            if seq_scores[i] > scores[i]:
-                scores[i] = seq_scores[i]
-            if seq_reasons[i]:
-                reasons[i] = list(reasons[i]) + seq_reasons[i]
+        scores = np.maximum(scores, comp_s)
+        _add_reasons(reasons, seq_reasons)
 
     # P3.D: fuse in the parameter-outlier detector — a normal template carrying an
     # abnormal numeric value (latency spike, odd status code) that rarity can't see.
@@ -644,47 +681,49 @@ def detect(
             entries, flag_at=cfg.flag_threshold, template_keys=_tkeys
         )
         comp_p = np.asarray(par_scores, dtype=float)
-        for i in range(n):
-            if par_scores[i] > scores[i]:
-                scores[i] = par_scores[i]
-            if par_reasons[i]:
-                reasons[i] = list(reasons[i]) + par_reasons[i]
+        scores = np.maximum(scores, comp_p)
+        _add_reasons(reasons, par_reasons)
 
     rate_note = ""
     if cfg.enable_rate:
         rate_scores, rate_reasons, rate_note = rate_burst_scores(
-            entries, flag_at=cfg.flag_threshold, template_keys=_tkeys
+            entries, flag_at=cfg.flag_threshold, template_keys=_tkeys, times=times
         )
         comp_b = np.asarray(rate_scores, dtype=float)
-        for i in range(n):
-            if rate_scores[i] > scores[i]:
-                scores[i] = rate_scores[i]
-            if rate_reasons[i]:
-                reasons[i] = list(reasons[i]) + rate_reasons[i]
+        scores = np.maximum(scores, comp_b)
+        _add_reasons(reasons, rate_reasons)
 
     cooc_note = ""
     if cfg.enable_cooccurrence:
         _pre_cooc = scores.copy()
         scores, cooc_reasons, cooc_note = cooccurrence_boost(
-            entries, scores, flag_at=cfg.flag_threshold, template_keys=_tkeys
-        )
+            entries, scores, flag_at=cfg.flag_threshold, template_keys=_tkeys,
+            leave_out=group_chronic[of_group],
+        )  # fmt: skip
         comp_c = np.maximum(0.0, np.asarray(scores, dtype=float) - _pre_cooc)
-        for i in range(n):
-            if cooc_reasons[i]:
-                reasons[i] = list(reasons[i]) + cooc_reasons[i]
+        _add_reasons(reasons, cooc_reasons)
 
     floor_note = ""
     if cfg.enable_safety_floor:
         scores, floor_reasons, floor_note = safety_floor(
-            entries, scores, flag_at=cfg.flag_threshold
+            entries, scores, flag_at=cfg.flag_threshold, template_keys=_tkeys
         )
-        for i in range(n):
-            if floor_reasons[i]:
-                reasons[i] = list(reasons[i]) + floor_reasons[i]
+        _add_reasons(reasons, floor_reasons)
+
+    # A warning that every tenth request has is part of how this program works. What is unusual
+    # about such a line is its session, its rate or its numbers, and not that it is there.
+    for gi, g in enumerate(registry.groups):
+        if group_sev[gi] == 4 and g.template in usual_steps and not needs_a_hand(g.template):
+            own = np.maximum(np.maximum(comp_s[g.indices], comp_p[g.indices]), comp_b[g.indices])
+            scores[g.indices] = np.maximum(own, np.minimum(scores[g.indices], USUAL_STEP))
 
     scores, dump_lines, dump_note = collapse_dumps(entries, scores, flag_at=cfg.flag_threshold)
     for i in dump_lines:
         reasons[i] = [*reasons[i], "state printed along with a crash; the crash line is flagged"]
+
+    if known is not None:
+        # A line that is fine by itself can still be part of a request that went another way.
+        _apply_known(known, registry, scores, reasons, comp_s, comp_b, entries)
 
     threshold = cfg.flag_threshold
     if cfg.auto_threshold:
@@ -693,21 +732,21 @@ def detect(
             threshold = auto
     flagged = scores >= threshold
 
-    for i, e in enumerate(entries):
-        e.anomaly_score = float(scores[i])
+    parts = np.column_stack([comp_n, comp_b, comp_p, comp_c, comp_s])
+    named_rows: dict[bytes, dict[str, float]] = {}
+    for i, (e, s) in enumerate(zip(entries, scores.tolist(), strict=True)):
+        row = parts[i].tobytes()
+        named = named_rows.get(row)
+        if named is None:
+            named = named_rows[row] = dict(zip("NBPCS", [round(float(x), 4) for x in parts[i]], strict=True))  # fmt: skip
+        e.anomaly_score = s
         e.anomaly_reasons = reasons[i]
-        e.metadata["scores"] = {
-            "N": round(float(comp_n[i]), 4),
-            "B": round(float(comp_b[i]), 4),
-            "P": round(float(comp_p[i]), 4),
-            "C": round(float(comp_c[i]), 4),
-            "S": round(float(comp_s[i]), 4),
-        }
+        e.metadata["scores"] = named.copy()
 
     groups = _build_groups(registry, entries, scores, reasons, flagged)
     patterns = _build_patterns(registry, entries, group_sev, flagged, n, cfg)
 
-    entry_labels = np.array([group_labels[registry.entry_group[i]] for i in range(n)])
+    entry_labels = np.asarray(group_labels)[of_group]
 
     meta: dict[str, object] = {
         "eps": eps,
@@ -733,6 +772,8 @@ def detect(
         meta["dump_note"] = dump_note
     if floor_note:
         meta["safety_floor_note"] = floor_note
+    if known is not None and len(known.taught):
+        meta["taught"] = len(known.taught)
 
     return DetectionResult(
         entries=entries,

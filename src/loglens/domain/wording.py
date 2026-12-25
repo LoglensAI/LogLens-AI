@@ -10,6 +10,7 @@ from collections.abc import Iterable
 _SAY: list[tuple[re.Pattern[str], str, int]] = [
     (re.compile(p, re.IGNORECASE), say, rank)
     for p, say, rank in (
+        (r"^anomalous session (\S+): only ([\d.]+%) of sessions have the step .*$", r"only in \2 of the requests, such as \1", 3),
         (r"^anomalous session (\S+): (.*)$", r"\1: \2", 0),
         (r"^rate burst: this message fired (\d+)\S* in one minute vs usually ~?([\d.]+).*$", r"\1 in one minute, usually \2", 0),
         (r"^rate burst \(.*$", "comes in bursts", 2),
@@ -36,7 +37,7 @@ _SAY: list[tuple[re.Pattern[str], str, int]] = [
         (r"^trained model: (.*)$", r"your model is \1 sure", 0),
         (r"^(?:severity|level) \w+$|^\w+ severity\b.*$", "", 9),
         (r"^recurring \w+ pattern.*$|^unclustered.*$|^semantic outlier.*$|^semantically rare.*$", "", 9),
-        (r"^.*\(R=[\d.]+.*$|^failure keyword.*$|^routineness.*$|^no signals$|.*confidence.*", "", 9),
+        (r"^.*\(R=[\d.]+.*$|^failure keyword.*$|^routineness.*$|^no signals$|^.*confidence.*", "", 9),
     )
 ]  # fmt: skip
 

@@ -53,6 +53,7 @@ def rate_burst_scores(
     min_history: int = 3,
     flag_at: float = 0.70,
     template_keys: Sequence[str] | None = None,
+    times: np.ndarray | None = None,
 ) -> tuple[np.ndarray, list[list[str]], str]:
     """Score lines that belong to a burst of their own message.
 
@@ -76,7 +77,9 @@ def rate_burst_scores(
     if n < 2 * burst_min:
         return scores, reasons, ""
 
-    ts = np.fromiter((_epoch(e) for e in entries), dtype=np.float64, count=n)
+    ts = times
+    if ts is None:
+        ts = np.fromiter((_epoch(e) for e in entries), dtype=np.float64, count=n)
     if (~np.isnan(ts)).sum() < 2:
         return scores, reasons, ""
 

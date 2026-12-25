@@ -5,10 +5,13 @@ import os
 import time
 from dataclasses import asdict, dataclass, field
 
+import numpy as np
+
 from loglens.application.api import analyze_entries
+from loglens.detection.benchmark import as_labelled
 from loglens.detection.parser import parse_line, sniff_format
 from loglens.detection.run import RunConfig
-from loglens.detection.templates import template_key
+from loglens.detection.templates import key_of
 
 SCHEMA = "loglens.bench.v1"
 
@@ -167,7 +170,11 @@ def bench_file(
 
     n = len(entries)
     labeled = set(anomaly_lines)
-    flagged_lines = {a.index + 1 for a in result.anomalies if a.index is not None}
+    flagged = np.zeros(len(result.entries), dtype=bool)
+    flagged[[a.index for a in result.anomalies if a.index is not None]] = True
+    truth = [int(i + 1 in labeled) for i in range(len(result.entries))]
+    whole = as_labelled(result.entries, truth, flagged)
+    flagged_lines = {i + 1 for i in np.flatnonzero(whole).tolist()}
     tp = len(flagged_lines & labeled)
     fp = len(flagged_lines - labeled)
     fn = len(labeled - flagged_lines)
@@ -188,7 +195,7 @@ def bench_file(
     )
 
     wp, wr, wf = _window_prf(n, flagged_lines, labeled, window)
-    tmpl_of = [template_key(e.message or "") for e in entries]
+    tmpl_of = [key_of(e) for e in entries]
     tp_p, tp_r, tp_f = _template_prf(tmpl_of, flagged_lines, labeled)
     sup = _supervised_prf(entries, labeled) if supervised else None
 

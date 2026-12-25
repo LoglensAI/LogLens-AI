@@ -48,20 +48,28 @@ def span(seconds: float) -> str:
     return f"{n} second{'s' if n > 1 else ''}"
 
 
+# "TraceID: 8b51... SpanID: 69f0... Request failed": what happened comes first.
+_IDS_FIRST = re.compile(
+    r"^\[?(?:(?:trace|span|request|req|correlation)[ _-]?id\s{0,3}[:=]\s{0,3}(?:<\w{1,9}>|[\w-]{8,64})[\],;]{0,2}\s{1,3}){1,4}",
+    re.IGNORECASE,
+)
+
+
 def clean(text: str) -> str:
     """No control codes: a log line must not colour, move or clear the screen."""
     return _CONTROL.sub("", text.replace("\t", " ").replace("\n", " ⏎ "))
 
 
 def essence(text: str) -> str:
-    """The line without its time and level, if that leaves enough to read."""
+    """The line without its time, level and the ids of the request, if that leaves enough to read."""
     text = _MORE_LINES.split(text[:4_000], maxsplit=1)[
         0
     ]  # a line of a megabyte has its message at the beginning
     short = _STAMP.sub("", text, count=1)
     if short != text or text[:1].isupper():
         short = _LEVEL.sub("", short, count=1)
-    return short if len(short) >= 8 else text
+    told = _IDS_FIRST.sub("", short, count=1)
+    return told if len(told) >= 8 else short if len(short) >= 8 else text
 
 
 def _when(p: Problem, end: datetime | None) -> str:
@@ -83,7 +91,7 @@ def headline(problems: int, new: int, lines: int) -> Text:
             ("✓ Nothing unusual", "green"), f" in {lines:,} line{'' if lines == 1 else 's'}."
         )
     kinds = "1 problem" if problems == 1 else f"{problems:,} problems"
-    out = Text.assemble((kinds, "bold red"), f" in {lines:,} lines")
+    out = Text.assemble((kinds, "bold red"), f" in {lines:,} line{'' if lines == 1 else 's'}")
     if new:
         out.append(f", {'all' if new == problems else f'{new:,}'} new since the last run")
     return out
@@ -150,12 +158,15 @@ def _always(out: Console, always: Sequence[Problem], verbose: bool) -> None:
     n, kinds = sum(p.count for p in always), len(always)
     out.print(Text(
         f"Not in this list: {n:,} error line{'' if n == 1 else 's'} of {kinds:,} "
-        f"kind{'' if kinds == 1 else 's'} that come{'s' if n == 1 else ''} all the time{':' if verbose else ' (-v shows them)'}",
+        f"kind{'' if kinds == 1 else 's'} that come{'s' if n == 1 else ''} all the time:",
         style="dim",
     ))  # fmt: skip
-    for p in always[:10] if verbose else ():
+    most = 10 if verbose else 3
+    for p in always[:most]:
         service = "" if p.service in ("", "unknown") else f"{p.service}  "
         out.print(Text(f"  {p.count:>7,} x  {service}{essence(clean(p.text))[:100]}", style="dim"))
+    if len(always) > most:
+        out.print(Text(f"  and {len(always) - most:,} more kinds{'' if verbose else ' (-v)'}", style="dim"))  # fmt: skip
 
 
 _ORIGIN = {

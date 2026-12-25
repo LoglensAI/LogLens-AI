@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 _SNIFF_BYTES = 8192
 
@@ -54,7 +55,15 @@ def _looks_binary(sample: bytes) -> bool:
     if not sample:
         return False
     if b"\x00" in sample:
-        return True
+        # A crash or the rotation of a log can leave zeros in it; what is around them is text.
+        rest = sample.replace(b"\x00", b"")
+        runs = len(re.findall(rb"\x00+", sample))
+        try:
+            rest[: -4 if len(rest) > 8 else None].decode("utf-8")
+        except UnicodeDecodeError:
+            return True
+        odd = sum(c < 32 and c not in b"\t\n\r\f\v\x1b" for c in rest)
+        return len(rest) < 40 or runs > len(rest) / 20 or odd > len(rest) / 100
     try:
         sample.decode("utf-8")
         return False

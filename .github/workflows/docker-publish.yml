@@ -12,7 +12,7 @@ permissions:
 env:
   IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/loglens
   GITHUB_IMAGE: ghcr.io/loglensai/loglens
-  ABOUT: "Local AI log analyzer: finds what is wrong in your logs and containers and explains it."
+  ABOUT: "AI log analyzer: log anomaly detection for Docker, Kubernetes and app logs. Self-hosted, no cloud."
 
 jobs:
   docker:

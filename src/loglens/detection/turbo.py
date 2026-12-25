@@ -2,14 +2,29 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+from collections import Counter
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
+from itertools import accumulate
+from typing import TYPE_CHECKING
 
+from loglens.detection.forms import without_ids
+from loglens.detection.forms import zeros as with_zeros
 from loglens.detection.limits import available_memory
 from loglens.detection.templates import template_key
-from loglens.domain.scoring import Signals, threshold_for
+from loglens.domain.scoring import Signals, has_failure, needs_a_hand, threshold_for
 from loglens.domain.scoring import score as policy_score
+from loglens.domain.severity import get_severity
+
+if TYPE_CHECKING:
+    from loglens.detection.taught import Known
 
 logger = logging.getLogger("loglens.turbo")
+
+# As in the detector, which is not loaded for this.
+CHRONIC_SHARE, CHRONIC_MIN_COUNT, CHRONIC_SPREAD = 0.15, 25, 0.5
+SAFE_RARITY_DAMP = 0.5
 
 
 def mask_template(msg: str) -> str:
@@ -63,14 +78,16 @@ def split_chunks(path: str, n: int) -> list[tuple[int, int]]:
     return [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1) if bounds[i] < bounds[i + 1]]
 
 
-def file_format(path: str) -> tuple[str, dict] | None:
+def file_format(path: str) -> tuple[str, dict, bool] | None:
     """The format and layout that every chunk of ``path`` is parsed with, from the file's first
     lines, as `loglens analyze` finds them without --turbo.
 
     Finding it per chunk made results depend on where the chunks begin, so on the number of
-    workers: one that began in a stack trace read all its lines as plain text.
+    workers: one that began in a stack trace read all its lines as plain text. The last part says whether
+    the lines carry ids of sessions, with several lines for each.
     """
     from loglens.detection.parser import sniff_format
+    from loglens.detection.sequence import extract_session_key
 
     head = []
     with open(path, "rb") as f:
@@ -78,41 +95,129 @@ def file_format(path: str) -> tuple[str, dict] | None:
             s = raw.decode("utf-8", "replace").rstrip("\r\n")
             if s:
                 head.append(s)
-            if len(head) == 500:
+            if len(head) == 2_000:
                 break
     if not head:
         return None
-    fmt, _sure, layout = sniff_format(head)
-    return fmt, layout
+    fmt, _sure, layout = sniff_format(head[:500])
+    keyed = sum(extract_session_key(s) is not None for s in head)
+    return fmt, layout, keyed >= 0.5 * len(head)
 
 
-def _process_range(args) -> dict[tuple[str, ...], list]:
+_PIECE = 4 << 20  # bytes that are looked at in one go
+
+
+_PRIORITY = re.compile(rb"^<\d{1,3}>", re.MULTILINE)
+_KEEP = bytes.maketrans(b"0123456789", bytes(range(16, 26)))
+
+
+def _forms(blob: bytes) -> list[bytes]:
+    """The lines with every digit as 0, but where a digit has a meaning it stays apart: 3x is not
+    0x, and <3> in front of a line of syslog is its level."""
+    blob = without_ids(blob)
+    zeros = with_zeros(blob)
+    if b"0x" in zeros or b"0X" in zeros:
+        import numpy as np
+
+        # 1 to 9 in front of an x
+        seen = np.frombuffer(blob, np.uint8)
+        other = np.flatnonzero(((seen[1:] | 32) == 120) & (seen[:-1] - 49 < 9))
+        if len(other):
+            marked = np.frombuffer(zeros, np.uint8).copy()
+            marked[other] = 1
+            zeros = marked.tobytes()
+    if zeros.startswith(b"<0") or b"\n<0" in zeros:
+        kept = iter([m[0].translate(_KEEP) for m in _PRIORITY.finditer(blob)])
+        zeros = _PRIORITY.sub(lambda _m: next(kept), zeros)
+    return zeros.split(b"\n")
+
+
+Session = list[tuple[int, str]]  # (place in the file, step)
+
+
+def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session]]:
+    """Count the lines of each kind in a part of the file, and note the steps of each session.
+
+    Lines that differ in their digits only are one *form*, and mean the same (except for formats
+    where a number is the level). So the forms are counted, and one line of each is read.
+    """
     from loglens.detection.grouping import program
     from loglens.detection.parser import parse_line
+    from loglens.detection.sequence import session_of
 
     path, start, end, form = args
-    fmt, layout = form or ("PLAINTEXT", {})
+    fmt, layout, with_sessions = form or ("PLAINTEXT", {}, False)
+    # kind -> [how often, a message, level, program, first place, last place]
     local: dict[tuple[str, ...], list] = {}
-    # Binary mode keeps pos an exact byte offset (text mode turns CRLF into LF,
-    # so slices overlapped and double-counted lines on Windows-style files).
+    known: dict[bytes, tuple | None] = {}  # form -> its slot in local, step, where its id is
+    named: dict[bytes, tuple[int, int]] = {}  # forms with a digit in the name of the program
+    sessions: dict[str, Session] = {}
+
+    def look(raw: bytes, at: int, one: bytes) -> tuple | None:
+        text = raw.decode("utf-8", "replace").rstrip("\r\n")
+        e = parse_line(text, fmt, layout) if text else None
+        if e is None:
+            return None
+        step = mask_template(e.message)
+        key = (e.level, step, program(e.service))
+        slot = local.setdefault(key, [0, e.message, e.level, e.service, at, at])
+        found = session_of(e) if with_sessions else None
+        a = raw.find(found.encode()) if found else -1
+        if one not in named and any(c.isdigit() for c in key[2]):  # web-1 is not web-2
+            name = key[2].encode()
+            who = raw.find(name)
+            named[one] = (who, who + len(name)) if raw.count(name) == 1 else (0, len(raw))
+        return slot, step, a, a + len(found.encode()) if found else 0
+
     with open(path, "rb") as f:
         f.seek(start)
-        pos = start
-        for raw in f:
-            pos += len(raw)
-            stripped = raw.decode("utf-8", "replace").rstrip("\r\n")
-            if stripped:
-                e = parse_line(stripped, fmt, layout)
-                if e is not None:
-                    key = (e.level, mask_template(e.message), program(e.service))
-                    slot = local.get(key)
-                    if slot is None:
-                        local[key] = [1, e.message, e.level, e.service]
-                    else:
-                        slot[0] += 1
-            if pos >= end:
+        here = start
+        while here < end:
+            blob = f.read(min(_PIECE, end - here))
+            if not blob:
                 break
-    return local
+            if not blob.endswith(b"\n"):
+                blob += f.readline()  # to the end of the line
+            lines = blob.split(b"\n")
+            forms = _forms(blob)
+            starts = list(accumulate(map(len, lines), initial=0))
+            for with_names in (False, True):
+                if with_names:
+                    if not named:
+                        break
+                    forms = [
+                        f if (p := named.get(f)) is None else f + b"\0" + lines[i][p[0] : p[1]]
+                        for i, f in enumerate(forms)
+                    ]
+                last = dict(zip(forms, range(len(forms)), strict=True))
+                new = last.keys() - known.keys()
+                for i, one in enumerate(forms) if new else ():
+                    if one in new:
+                        count = one if not with_names else one.split(b"\0", 1)[0]
+                        known[one] = look(lines[i], here + starts[i] + i, count)
+                        new.discard(one)
+                        if not new:
+                            break
+            for one, n in Counter(forms).items():
+                if (what := known[one]) is not None:
+                    slot, i = what[0], last[one]
+                    slot[0] += n
+                    slot[5] = max(slot[5], here + starts[i] + i)
+            if with_sessions:
+                for i, one in enumerate(forms):
+                    what = known[one]
+                    if what is not None and what[2] >= 0:
+                        key = lines[i][what[2] : what[3]].decode("utf-8", "replace")
+                        step = (here + starts[i] + i, what[1])
+                        if key in sessions:
+                            sessions[key].append(step)
+                        else:
+                            sessions[key] = [step]
+            here += len(blob)
+            if len(known) > 200_000:  # hardly any line comes twice
+                known.clear()
+                named.clear()
+    return local, sessions
 
 
 @dataclass
@@ -125,6 +230,7 @@ class Template:
     score: float = 0.0
     reasons: list[str] = field(default_factory=list)
     threshold: float = threshold_for("normal")
+    sessions: int = 0  # it is about so many requests, jobs or blocks, and not about a line
 
     def is_anomaly(self) -> bool:
         return self.score >= self.threshold
@@ -146,28 +252,57 @@ class ScanResult:
         return [t for t in self.templates if t.is_anomaly()]
 
 
+def _always_there(level: str, count: int, sample: str, total: int, span: float) -> bool:
+    """As in the detector: errors that come all day long are how this program is."""
+    severity = get_severity(level)
+    if not 2 <= severity <= 4 or span < CHRONIC_SPREAD or needs_a_hand(sample):
+        return False
+    if severity == 2 and has_failure(sample):
+        return False
+    return count >= CHRONIC_MIN_COUNT or count >= CHRONIC_SHARE * total
+
+
 def score_templates(
-    merged: dict[tuple[str, ...], list], total: int, sensitivity: str = "normal"
-) -> list[Template]:
+    merged: Mapping[tuple[str, ...], list], total: int, sensitivity: str = "normal", *,
+    span: Mapping[tuple[str, ...], float] | None = None, usual: Collection[str] = (),
+    known: Known | None = None,
+) -> list[Template]:  # fmt: skip
+    """``span``: from the first to the last line of a kind, as a share of the file. ``usual``:
+    steps that many sessions have."""
     if total == 0:
         return []
+    from loglens.detection.detector import TAUGHT_BAD, USUAL_STEP
 
     threshold = threshold_for(sensitivity)
     # Per-level totals let the policy judge "rare within this level".
     level_totals: dict[str, int] = {}
-    for count, _sample, lvl, _svc in merged.values():
+    for count, _sample, lvl, *_more in merged.values():
         level_totals[lvl] = level_totals.get(lvl, 0) + count
 
+    # The same message of two programs is one kind, as in the detector.
+    of_kind: dict[tuple[str, ...], int] = {}
+    widest: dict[tuple[str, ...], float] = {}
+    for key, slot in merged.items():
+        of_kind[key[:2]] = of_kind.get(key[:2], 0) + slot[0]
+        if span:
+            widest[key[:2]] = max(widest.get(key[:2], 0.0), span.get(key, 0.0))
+
     out: list[Template] = []
-    for key, (count, sample, lvl, svc) in merged.items():
+    for key, (count, sample, lvl, svc, *_places) in merged.items():
+        all_of_it = of_kind[key[:2]]
         sig = Signals(
             level=lvl,
             message=sample,
-            template_count=count,
+            template_count=all_of_it,
             level_total=level_totals.get(lvl, total),
             file_total=total,
+            safe_rarity_damp=SAFE_RARITY_DAMP,
+            needs_a_hand=needs_a_hand(sample),
+            chronic=_always_there(lvl, all_of_it, sample, total, widest.get(key[:2], 0.0)),
         )
         res = policy_score(sig)
+        if key[1] in usual and get_severity(lvl) == 4 and not sig.needs_a_hand:
+            res.score = min(res.score, USUAL_STEP)
         out.append(
             Template(
                 level=lvl,
@@ -186,13 +321,42 @@ def score_templates(
     for i in state_templates([(t.service, t.level, t.sample) for t in over]):
         over[i].score = min(over[i].score, 0.45)
         over[i].reasons = ["state printed along with a crash; the crash line is flagged"]
+    for t in out:
+        if known is not None and (said := known.about(t.level, t.template)) is not None:
+            t.score = max(t.score, TAUGHT_BAD) if said[0] else min(t.score, USUAL_STEP)
+            t.reasons = [said[1], *t.reasons]
     out.sort(key=lambda t: (-t.score, t.level, t.service, t.template))
     return out
 
 
+def _odd_sessions(
+    sessions: dict[str, Session], size: int, lines: int
+) -> tuple[list[Template], set[str]]:
+    """One entry for all sessions that differ from the others in the same way."""
+    from loglens.detection.sequence import compare
+
+    odd, usual, _note = compare(sessions, 0, size, lines)
+    by: dict[str, list] = {}
+    for one in odd:
+        by.setdefault(one.why, []).append(one)
+    out = []
+    for why, found in by.items():
+        out.append(
+            Template(
+                level="WARN", template=re.sub(r"[\d.]+%", "%", why),
+                count=sum(len(sessions[s.key]) for s in found), sample=why, service="",
+                score=round(max(max(s.score for s in found), 0.7), 4),
+                reasons=[f"such as {found[0].key}"], sessions=len(found),
+            )
+        )  # fmt: skip
+    out.sort(key=lambda t: (-t.score, -t.sessions, t.template))
+    return out, usual
+
+
 def scan_file(
-    path: str, workers: int | None = None, sensitivity: str = "normal", **auto_kw
-) -> ScanResult:
+    path: str, workers: int | None = None, sensitivity: str = "normal",
+    known: Known | None = None, **auto_kw,
+) -> ScanResult:  # fmt: skip
     from loglens.detection.textio import as_plain_utf8
 
     path = as_plain_utf8(path)  # byte-range slicing needs plain UTF-8
@@ -206,20 +370,28 @@ def scan_file(
     jobs = [(path, s, e, fmt) for s, e in chunks]
 
     merged: dict[tuple[str, ...], list] = {}
+    sessions: dict[str, Session] = {}
+
+    def add(part: tuple[dict, dict]) -> None:
+        for k, v in part[0].items():
+            slot = merged.get(k)
+            if slot is None:
+                merged[k] = v
+            else:
+                slot[0] += v[0]
+                slot[4], slot[5] = min(slot[4], v[4]), max(slot[5], v[5])
+        for one, steps in part[1].items():
+            sessions.setdefault(one, []).extend(steps)
+
     if w == 1:
-        merged = _process_range(jobs[0])
+        add(_process_range(jobs[0]))
     else:
         try:
             # Not the platform default: on Linux that is fork, and scan_file runs in
             # an event-loop worker thread, so forking here could deadlock the child.
             with _mp_context().Pool(w) as pool:
-                for local in pool.imap(_process_range, jobs):
-                    for k, v in local.items():
-                        slot = merged.get(k)
-                        if slot is None:
-                            merged[k] = v
-                        else:
-                            slot[0] += v[0]
+                for part in pool.imap(_process_range, jobs):
+                    add(part)
         except Exception as exc:
             # Multiprocessing can fail (spawn issues, pickling, low memory).
             # Fall back to a serial scan so the run still completes.
@@ -228,17 +400,17 @@ def scan_file(
                 type(exc).__name__,
                 exc,
             )
-            merged = {}
+            merged.clear()
+            sessions.clear()
             for job in jobs:
-                for k, v in _process_range(job).items():
-                    slot = merged.get(k)
-                    if slot is None:
-                        merged[k] = v
-                    else:
-                        slot[0] += v[0]
+                add(_process_range(job))
 
     parsed = sum(v[0] for v in merged.values())
-    templates = score_templates(merged, parsed, sensitivity)
+    span = {k: (v[5] - v[4]) / max(1, size) for k, v in merged.items()}
+    odd, usual = _odd_sessions(sessions, size, parsed)
+    templates = odd + score_templates(
+        merged, parsed, sensitivity, span=span, usual=usual, known=known
+    )
     return ScanResult(
         total_lines=parsed,
         parsed_lines=parsed,

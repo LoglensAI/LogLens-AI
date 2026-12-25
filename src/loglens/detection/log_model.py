@@ -28,8 +28,9 @@ import numpy as np
 from loglens._version import __version__
 from loglens.detection.benchmark import Metrics, build_feature_matrix, score_prf1
 from loglens.detection.boost import Trees, fit_boost
+from loglens.detection.kinds import Kinds
 from loglens.detection.run import RunConfig, run
-from loglens.detection.sequence import extract_session_key
+from loglens.detection.sequence import session_of
 from loglens.detection.shown import is_shown
 from loglens.detection.templates import template_key
 from loglens.domain.models import LogEntry
@@ -60,6 +61,7 @@ class ModelInfo:
     before: float | None = None  # F1 of the detector without training, on the same lines
     note: str = ""
     new_kinds: bool = True  # lines of kinds it never saw are left to the detector
+    with_detector: bool = False  # sessions: what the detector finds counts as well
     known: list[int] = field(default_factory=list, repr=False)  # kinds of lines it has seen
 
 
@@ -114,6 +116,7 @@ class LogModel:
         self.trees: Trees | None = None
         self.steps: list[str] = []
         self._known: set[int] | None = None
+        self.kinds = Kinds.learn({})
 
     # -- learning -------------------------------------------------------------- #
 
@@ -122,7 +125,7 @@ class LogModel:
         """Line numbers per session, when the labels are about sessions."""
         groups: dict[str, list[int]] = defaultdict(list)
         for i, e in enumerate(entries):
-            key = extract_session_key(e.message or e.raw or "")
+            key = session_of(e)
             if key is not None:
                 groups[key].append(i)
         if len(groups) < 40 or sum(map(len, groups.values())) < 0.5 * len(entries):
@@ -152,19 +155,28 @@ class LogModel:
         info.new_kinds = not data.groups and not min_precision
         first, later, how = data.split(test_share) if test else (None, None, "")
         info.tested_on = how
-        threshold = 0.5
+        threshold, both = 0.5, False
         if first is not None and later is not None:
             # The threshold is chosen inside of the first part, never on the test lines.
             inner, tune, _how = data.split(test_share, within=first)
             # With a handful of problems a tuned threshold would only fit those.
             if inner is not None and tune is not None and data.y[tune].sum() >= 30:
                 draft = cls()._fit(data, inner)
-                threshold = _best_threshold(draft._score(data, tune), data.y[tune], min_precision)
+                sure = draft._score(data, tune)
+                threshold = _best_threshold(sure, data.y[tune], min_precision)
+                if data.groups and not min_precision:
+                    alone, found = sure >= threshold, data.untrained(tune)
+                    f1 = [score_prf1(data.y[tune], x).f1 for x in (alone, alone | found)]
+                    both = f1[1] > f1[0] + 0.01
             probe = cls()._fit(data, first)
             said = probe._score(data, later) >= threshold
             if info.new_kinds:
                 seen = {data.templates[i] for i in first.tolist()}
-                said |= data.untrained(later) & ~np.array([data.templates[i] in seen for i in later])  # fmt: skip
+                kinds = [data.templates[i] for i in later.tolist()]
+                new = np.array([t not in seen for t in kinds], dtype=bool)
+                said = np.where(new, probe._of_new_kind(kinds, new, data.untrained(later))[0], said)
+            elif both:
+                said |= data.untrained(later)
             m = score_prf1(data.y[later], said)
             info.precision, info.recall, info.f1, info.test = (
                 m.precision,
@@ -176,7 +188,7 @@ class LogModel:
         elif test:
             info.note = "too few problems, or all at one time: it could not be tested on later data"
         model = cls()._fit(data, np.arange(len(data.y)))
-        info.threshold = threshold
+        info.threshold, info.with_detector = threshold, both
         info.known = sorted({zlib.crc32(t.encode()) for t in data.templates})[:200_000]
         model.info = info
         return model
@@ -196,7 +208,21 @@ class LogModel:
             self.steps = [t for t, _n in seen.most_common(STEPS)]
         X = self._features(data, rows)
         self.trees = Trees(fit_boost(X, data.y[rows]))
+        often = sorted(kinds.items(), key=lambda k: -k[1][1])
+        self.kinds = Kinds.learn({t: bad / n for t, (bad, n) in often})
         return self
+
+    def _of_new_kind(
+        self, templates: Sequence[str], new: np.ndarray, found: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Lines of kinds that were not learned: a variant of a known kind is what that was, and
+        for the others the detector decides. Which are problems, and which of them it found."""
+        out, by_detector = np.zeros((2, len(templates)), dtype=bool)
+        for i in np.flatnonzero(new).tolist():
+            like = self.kinds.like(templates[i])
+            out[i] = found[i] if like is None else like
+            by_detector[i] = like is None and found[i]
+        return out, by_detector
 
     def _features(self, data: _Data, rows: np.ndarray) -> np.ndarray:
         if not data.groups:
@@ -244,15 +270,20 @@ class LogModel:
             for g, s in zip(data.groups, sure, strict=True):
                 out[g] = s
             sure = out
+            if self.info.with_detector:
+                odd = np.repeat(False, len(entries))
+                for g, bad in zip(data.groups, data.untrained(np.arange(data.n)), strict=True):
+                    odd[g] = bad
+                sure = np.where(odd, np.maximum(sure, self.info.threshold), sure)
         flagged, found = sure >= self.info.threshold, np.zeros(len(entries), dtype=bool)
         if self.info.new_kinds and not data.groups:
             known = set(self.info.known)
             new = np.array(
                 [zlib.crc32(t.encode()) not in known for t in data.templates], dtype=bool
             )
-            found = new & data.untrained(np.arange(data.n)) & ~flagged
-            flagged = flagged | found
-            sure = np.where(found, data.plain[:, 0], sure)
+            said, found = self._of_new_kind(data.templates, new, data.untrained(np.arange(data.n)))
+            flagged = np.where(new, said, flagged)
+            sure = np.where(new, np.where(said, np.maximum(data.plain[:, 0], self.info.threshold), 0.0), sure)  # fmt: skip
         return flagged, sure, found
 
     def judge_sessions(self, sessions: Sequence[Sequence[str]], most: Sequence[float]) -> np.ndarray:  # fmt: skip
@@ -266,9 +297,10 @@ class LogModel:
         return zlib.crc32(template.encode()) in self._known
 
     def verdict(self, entry: LogEntry, score: float) -> bool | None:
-        """Is this one line a problem? None: it never saw such a line."""
-        if not self.knows(template_key(entry.message or entry.raw or "")):
-            return None
+        """Is this one line a problem? None: it never saw such a line, nor a similar one."""
+        template = template_key(entry.message or entry.raw or "")
+        if not self.knows(template):
+            return self.kinds.like(template)
         flagged, _sure, _new = self.predict([entry], np.array([score]))
         return bool(flagged[0])
 
@@ -293,6 +325,10 @@ class LogModel:
             "word_at": used.astype(np.int32),
             "word_weight": self.words[used].astype(np.float32),
             "known": np.asarray(self.info.known, dtype=np.uint32),
+            "kind_starts": self.kinds.starts,
+            "kind_words": self.kinds.words,
+            "kind_bad": self.kinds.bad,
+            "kind_hand": self.kinds.hand,
         }
 
     @classmethod
@@ -303,7 +339,11 @@ class LogModel:
         model.info.known = a["known"].tolist()
         model.steps = json.loads(str(a["steps"]))
         model.words[a["word_at"]] = a["word_weight"]
-        own = ("model", "info", "steps", "word_at", "word_weight", "known")
+        own = {"model", "info", "steps", "word_at", "word_weight", "known"}
+        parts = ("kind_starts", "kind_words", "kind_bad", "kind_hand")
+        if all(k in a for k in parts):  # models of earlier versions do not have them
+            model.kinds = Kinds(*(a[k] for k in parts))
+        own.update(parts)
         model.trees = Trees({k: v for k, v in a.items() if k not in own})
         return model
 
@@ -325,7 +365,6 @@ class _Data:
             self.flagged = np.asarray(scores) >= threshold_for("normal")
         # Only what `analyze` shows counts as found without training.
         self.flagged = self.flagged & np.array([is_shown(e) for e in entries], dtype=bool)
-        self.plain = build_feature_matrix(entries, np.asarray(scores, dtype=np.float64))
         self.line_labels = labels if labels is not None else np.zeros(len(entries), int)
         self.groups: list[list[int]] | None = None
         if labels is not None:
@@ -333,7 +372,7 @@ class _Data:
         elif sessions:
             by: dict[str, list[int]] = defaultdict(list)
             for i, e in enumerate(entries):
-                key = extract_session_key(e.message or e.raw or "")
+                key = session_of(e)
                 if key is not None:
                     by[key].append(i)
             self.groups = list(by.values())
@@ -341,6 +380,11 @@ class _Data:
             self.y = np.array([int(self.line_labels[g].max()) for g in self.groups], dtype=int)
         else:
             self.y = self.line_labels
+        scores = np.asarray(scores, dtype=np.float64)
+        if self.groups is not None:  # of the lines of a session only the score is looked at
+            self.plain = scores.astype(np.float32)[:, None]
+        else:
+            self.plain = build_feature_matrix(entries, scores)
         self.n = len(self.groups) if self.groups is not None else len(entries)
 
     def lines_of(self, rows: np.ndarray) -> np.ndarray:

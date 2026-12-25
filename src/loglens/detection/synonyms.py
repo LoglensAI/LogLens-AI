@@ -166,7 +166,7 @@ ERROR_CODE_PATTERNS = [
     (re.compile(r"^E[A-Z]{2,10}$"), lambda m: m.group(0)[1:].lower()),
 ]
 
-CAMEL_CASE_PATTERN = re.compile(r"([a-z])([A-Z])|([A-Z]+)([A-Z][a-z])")
+CAMEL_CASE_PATTERN = re.compile(r"([a-z])([A-Z])|(?<![A-Z])([A-Z]+)([A-Z][a-z])")
 WORD_NUM_PATTERN = re.compile(r"([a-zA-Z]+)(\d+)$")
 NUM_WORD_PATTERN = re.compile(r"(\d+)([a-zA-Z]+)$")
 
@@ -176,7 +176,7 @@ _TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*|\d+")
 
 def split_camel_case(word: str) -> list[str]:
     split = re.sub(r"([a-z])([A-Z])", r"\1 \2", word)
-    split = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", split)
+    split = re.sub(r"(?<![A-Z])([A-Z]+)([A-Z][a-z])", r"\1 \2", split)
     return split.lower().split()
 
 

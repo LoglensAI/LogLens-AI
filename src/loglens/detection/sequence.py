@@ -29,7 +29,7 @@ from itertools import pairwise
 
 import numpy as np
 
-from loglens.detection.templates import template_key
+from loglens.detection.templates import key_of
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import has_failure
 
@@ -39,10 +39,24 @@ _UUID_RE = re.compile(
 )
 _IDKEY_RE = re.compile(
     r"\b(?:request|req|trace|txn|transaction|correlation|corr|session|sess|span|block|"
-    r"pod|container|job|task|flow|order|instance)[ _-]?id\b\s*[=:]?\s*([A-Za-z0-9._\-/]+)",
+    r"pod|container|job|task|flow|order|instance)[ _-]?id\b[\"']?\s*[=:]?\s*[\"']?([A-Za-z0-9._\-/]+)",
     re.IGNORECASE,
 )
+# What one request is called in all the services that it goes through.
+_TRACE_RE = re.compile(
+    r"\b(?:trace|request|req|correlation|corr|transaction|txn)[ _.-]?id\b[\"']?\s*[=:]?\s*[\"']?"
+    r"([A-Za-z0-9._\-/]{8,})",
+    re.IGNORECASE,
+)
+# An id of something that lives longer than a request: all that one user does is no session.
+_LASTING_RE = re.compile(
+    r"(?:user|account|acct|customer|tenant|client|member|product|item|device|org|organi[sz]ation|"
+    r"project|cluster|node|host|machine|agent|version|owner|author)[ _.-]?(?:uu|gu)?(?:id)?[\"']?\s*[=:]?\s*[\"'\[({<]?$",
+    re.IGNORECASE,
+)
+_NOTHING = frozenset("0-._/")
 
+MANY_KINDS = "many kinds of requests"
 _MAX_STEPS = 40  # distinct steps of one session that are compared pairwise
 
 
@@ -51,15 +65,31 @@ def extract_session_key(text: str) -> str | None:
         m = _BLK_RE.search(text)
         if m:
             return m.group(0)
+    named = "id" in text or "ID" in text or "Id" in text or "iD" in text
+    if named:
+        m = _TRACE_RE.search(text)
+        if m and not _NOTHING.issuperset(m.group(1)):
+            return m.group(1)
     if text.count("-") >= 4:
-        m = _UUID_RE.search(text)
-        if m:
-            return m.group(0)
-    if "id" in text or "ID" in text or "Id" in text or "iD" in text:
+        for m in _UUID_RE.finditer(text):
+            if not _LASTING_RE.search(text[max(0, m.start() - 24) : m.start()]):
+                return m.group(0)
+    if named:
         m = _IDKEY_RE.search(text)
-        if m:
+        if m and not (len(m.group(1)) >= 8 and _NOTHING.issuperset(m.group(1))):
             return m.group(1)
     return None
+
+
+def session_of(entry: LogEntry) -> str | None:
+    """The id of the request or job that a line belongs to. Structured logs have it in a field of
+    its own, so it is not in the message."""
+    message, raw = entry.message, entry.raw
+    if raw and '"' in raw and not raw.endswith(message) and "blk_" not in message:
+        m = _TRACE_RE.search(raw)
+        if m and not _NOTHING.issuperset(m.group(1)):
+            return m.group(1)
+    return extract_session_key(message or raw or "")
 
 
 _HEAD = re.compile(r"^(?:<\w+>\s+)*(?:info|warn|warning|error|debug|notice)\s+(?=\S+\s)")
@@ -123,7 +153,7 @@ def _belong_together(shapes: Counter, seen_in: Counter, least: int, share: float
     """step -> steps that are in (practically) every session that has it."""
     both: dict[str, Counter] = defaultdict(Counter)
     for shape, times in shapes.items():
-        steps = [t for t, _c in shape]
+        steps = sorted(t for t, _c in shape)
         if len(steps) > _MAX_STEPS:
             continue
         for a in steps:
@@ -140,27 +170,41 @@ def _belong_together(shapes: Counter, seen_in: Counter, least: int, share: float
 def _judge(
     have: dict[str, int], seen_in: Counter, n: int, limit: int, fixed: dict[str, int],
     odd: dict[str, Counter], odd_limit: float, partners: dict[str, list[str]], most: dict[str, int],
-) -> tuple[str, bool, float]:  # fmt: skip
+    failures_only: bool = False,
+) -> tuple[str, bool, float, tuple[str, ...]]:  # fmt: skip
     """Why a session with these steps is unusual ("" if it is not), whether it may just be
-    cut off, and how sure that is."""
+    cut off, how sure that is, and the steps that show it (none if something is missing)."""
     rare = [t for t in have if seen_in[t] <= limit]
+    failed = [t for t in rare if has_failure(t)]
+    rare = failed or ([] if failures_only else rare)
     if rare:
         step = min(rare, key=lambda t: seen_in[t])
         share = seen_in[step] / n
         sure = 1.0 - 0.15 * min(1.0, seen_in[step] / limit)
-        return f"only {share:.1%} of sessions have the step '{_short(step)}'", False, sure
+        return (
+            f"only {share:.1%} of sessions have the step '{_short(step)}'",
+            False,
+            sure,
+            tuple(rare),
+        )
     for step, times in sorted(fixed.items(), key=lambda f: -seen_in[f[0]]):
         mine = have.get(step, 0)
         if mine == times or odd[step][mine] > odd_limit:
             continue
         if not mine:
             share = seen_in[step] / n
-            return f"step '{_short(step)}' is missing; {share:.0%} of sessions have it", True, 0.9
+            return (
+                f"step '{_short(step)}' is missing; {share:.0%} of sessions have it",
+                True,
+                0.9,
+                (),
+            )
         word = "more" if mine > times else "less"
         return (
             f"step '{_short(step)}' happened {word} often than in other sessions",
             mine < times,
             0.85,
+            (step,),
         )
     for step in have:
         lost = next((b for b in partners.get(step, ()) if b not in have), None)
@@ -169,10 +213,16 @@ def _judge(
                 f"'{_short(step)}' without '{_short(lost)}', which always come together",
                 True,
                 0.85,
+                (step,),
             )
         if have[step] >= most.get(step, 1 << 30):
-            return f"step '{_short(step)}' happened many times more often than usual", False, 0.8
-    return "", False, 0.0
+            return (
+                f"step '{_short(step)}' happened many times more often than usual",
+                False,
+                0.8,
+                (step,),
+            )
+    return "", False, 0.0, ()
 
 
 @dataclass(frozen=True)
@@ -185,6 +235,7 @@ class Limits:
     failing_share: float = 0.10
     min_regular: float = 0.6
     min_pair: int = 15
+    varied_share: float = 0.03
     # How long to wait for the next step: this percentile of the usual waits, times that.
     patience: float = 90.0
     stretch: float = 1.0
@@ -198,6 +249,11 @@ class OddSession:
     key: str
     why: str
     score: float
+    steps: tuple[str, ...] = ()  # the ones that show it; none if a step is missing
+
+    def lines(self, events: Sequence[tuple[int, str]]) -> list[int]:
+        """The lines to look at. Of a request with thirty lines, twenty-nine are often healthy."""
+        return [i for i, t in events if t in self.steps] or [events[-1][0]]
 
 
 def odd_sessions(
@@ -205,8 +261,9 @@ def odd_sessions(
     begin: int,
     end: int,
     limits: Limits | None = None,
-) -> tuple[list[OddSession], str]:
-    """The sessions that did not go like the others, and a note ("" if they can be compared).
+) -> tuple[list[OddSession], str, bool]:
+    """The sessions that did not go like the others, a note ("" if they can be compared), and
+    whether the program does many different things.
 
     ``sessions`` has (number of the line, step) for each session, in order. Lines from ``begin``
     to ``end`` were seen: what is close to these may have begun before or may still go on.
@@ -221,7 +278,7 @@ def odd_sessions(
         shapes = _shapes(sessions, False)
         sizes, regular = _usual_shapes(shapes, limit)
     if regular < at.min_regular:
-        return [], "too different from each other to compare"
+        return [], "too different from each other to compare", False
 
     seen_in: Counter = Counter(t for shape in shapes.values() for t, _c in shape)
     # How many lines pass after (before) a step until the next (previous) one: a session
@@ -269,15 +326,33 @@ def odd_sessions(
         if 0 < few <= max(1, min(3, total // 20), int(total * at.rare_share)):
             never[wrong] = 1.0 - few / total
 
+    # When many sessions have a step that few others have, the program does many different things:
+    # then such a step says something only if it reads like a failure.
+    rarely = {t for t, c in seen_in.items() if c <= limit}
+    healthy = {t for t in rarely if not has_failure(t)}
+    with_one = sum(
+        times for shape, times in sizes.items() if healthy and any(t in healthy for t, _c in shape)
+    )
+    varied = with_one > max(3, at.varied_share * ns)
+
     found: list[OddSession] = []
-    judged: dict[Shape, tuple[str, bool, float]] = {}
+    judged: dict[Shape, tuple[str, bool, float, tuple[str, ...]]] = {}
     for key, events in sessions.items():
         shape = shapes[key]
         if shape not in judged:
             judged[shape] = _judge(
-                dict(shape), seen_in, ns, limit, fixed, odd, at.odd_share * ns, partners, most
+                dict(sorted(shape)),
+                seen_in,
+                ns,
+                limit,
+                fixed,
+                odd,
+                at.odd_share * ns,
+                partners,
+                most,
+                varied,
             )
-        why, incomplete, score = judged[shape]
+        why, incomplete, score, tells = judged[shape]
         if (
             why.startswith("only ")
             and ns < at.min_rare
@@ -286,7 +361,7 @@ def odd_sessions(
             why = ""
         if incomplete:
             first, last = events[0][0], events[-1][0]
-            if last + wait_after.get(events[-1][1], 0) >= end or begin < first <= (
+            if last + wait_after.get(events[-1][1], 0) >= end or begin <= first <= (
                 begin + wait_before.get(events[0][1], 0)
             ):
                 why = ""  # it may have begun before this log, or go on after it
@@ -295,8 +370,8 @@ def odd_sessions(
             if odd_step is not None:
                 share = seen_in[odd_step] / ns
                 why = f"only {share:.1%} of sessions have the step '{_short(odd_step)}'"
-                score = 0.9
-        if not why and never:
+                score, tells = 0.9, (odd_step,)
+        if not why and never and not varied:
             order = orders[key]
             for i, a in enumerate(order):
                 hit = next((b for b in order[i + 1 :] if (a, b) in never), None)
@@ -306,11 +381,37 @@ def odd_sessions(
                         f"'{_short(a)}' came before '{_short(hit)}'; "
                         f"in {share:.0%} of sessions it is the other way round"
                     )
-                    score = share
+                    score, tells = share, (a, hit)
                     break
         if why:
-            found.append(OddSession(key, why, score))
-    return found, ""
+            found.append(OddSession(key, why, score, tells))
+    return found, "", varied
+
+
+def compare(
+    sessions: Mapping[str, Sequence[tuple[int, str]]], begin: int, end: int, lines: int,
+    *, min_sessions: int = 5, min_coverage: float = 0.5, limits: Limits | None = None,
+) -> tuple[list[OddSession], set[str], str]:  # fmt: skip
+    """The odd sessions of a log of so many lines, the steps that many sessions have, and a note.
+    Nothing is said when too few of the lines belong to sessions, or these can't be compared."""
+    ns, coverage = len(sessions), sum(map(len, sessions.values())) / max(1, lines)
+    if ns < min_sessions or coverage < min_coverage:
+        note = (
+            f"sequence detection skipped: only {ns} session(s) / "
+            f"{coverage:.0%} of lines keyed (need ≥{min_sessions} and ≥{min_coverage:.0%})"
+        )
+        return [], set(), note
+    odd, note, varied = odd_sessions(sessions, begin, end, limits)
+    head = f"sequence: {ns} sessions ({coverage:.0%} of lines keyed)"
+    if note:
+        return [], set(), f"{head}, {note}"
+    usual = set()
+    if ns >= 20:
+        seen_in = Counter(t for ev in sessions.values() for t in {t for _i, t in ev})
+        often = (limits or Limits()).failing_share * ns
+        usual = {t for t, c in seen_in.items() if c > often}
+    note = f"{head}, {len(odd)} with an anomalous order"
+    return odd, usual, f"{note}, {MANY_KINDS}" if varied else note
 
 
 def sequence_anomaly_scores(
@@ -321,7 +422,9 @@ def sequence_anomaly_scores(
     flag_at: float = 0.70,
     limits: Limits | None = None,
     template_keys: Sequence[str] | None = None,
+    usual: set[str] | None = None,
 ) -> tuple[np.ndarray, list[list[str]], str]:
+    """``usual`` gets the steps that many sessions have, when the sessions can be compared."""
     n = len(entries)
     scores = np.zeros(n, dtype=np.float64)
     reasons: list[list[str]] = [[] for _ in range(n)]
@@ -329,34 +432,26 @@ def sequence_anomaly_scores(
         return scores, reasons, ""
 
     sessions: dict[str, list[tuple[int, str]]] = defaultdict(list)
-    keyed = 0
+    # Only names and quoted text decide whether a line of one kind has an id and another not.
+    without: dict[str, bool] = {}
     for i, e in enumerate(entries):
-        key = extract_session_key(e.message or e.raw or "")
-        if key is None:
+        if template_keys is not None and without.get(template_keys[i]):
             continue
-        keyed += 1
-        step = template_keys[i] if template_keys is not None else template_key(e.message or "")
+        key = session_of(e)
+        if key is None:
+            if template_keys is not None and (t := template_keys[i]) not in without:
+                without[t] = "<id>" not in t and "<str>" not in t and '"' not in (e.raw or '"')
+            continue
+        step = template_keys[i] if template_keys is not None else key_of(e)
         sessions[key].append((i, step))
 
-    coverage = keyed / n
-    ns = len(sessions)
-    if ns < min_sessions or coverage < min_coverage:
-        return (
-            scores,
-            reasons,
-            (
-                f"sequence detection skipped: only {ns} session(s) / "
-                f"{coverage:.0%} of lines keyed (need ≥{min_sessions} and ≥{min_coverage:.0%})"
-            ),
-        )
-
-    odd, note = odd_sessions(sessions, 0, n - 1, limits)
-    head = f"sequence: {ns} sessions ({coverage:.0%} of lines keyed)"
-    if note:
-        return scores, reasons, f"{head}, {note}"
+    odd, often, note = compare(
+        sessions, 0, n - 1, n, min_sessions=min_sessions, min_coverage=min_coverage, limits=limits
+    )
+    if usual is not None:
+        usual |= often
     for one in odd:
-        events = sessions[one.key]
-        for i, _t in events:
-            scores[i] = max(scores[i], one.score, flag_at)
-        reasons[events[0][0]].append(f"anomalous session {one.key}: {one.why}")
-    return scores, reasons, f"{head}, {len(odd)} with an anomalous order"
+        places = one.lines(sessions[one.key])
+        scores[places] = np.maximum(scores[places], max(one.score, flag_at))
+        reasons[places[0]].append(f"anomalous session {one.key}: {one.why}")
+    return scores, reasons, note

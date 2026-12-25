@@ -15,8 +15,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from loglens.detection.grouping import AnomalyGroup, program
-from loglens.detection.sequence import extract_session_key
-from loglens.detection.templates import template_key
+from loglens.detection.sequence import session_of
+from loglens.detection.taught import FINE
+from loglens.detection.templates import key_of, template_key
 from loglens.detection.timeutil import time_of
 from loglens.domain.models import LogEntry
 from loglens.domain.severity import get_severity
@@ -121,7 +122,7 @@ def _by_session(anomalies: Sequence[LogEntry]) -> tuple[list[Problem], set[int]]
         parts = (a.metadata or {}).get("scores") or {}
         alone = max((float(parts.get(k, 0.0)) for k in "NBPC"), default=1.0)
         if get_severity(a.level) > 3 and alone < 0.7:
-            key = extract_session_key(a.message or a.raw or "")
+            key = session_of(a)
             if key in why:
                 lines[why[key]].append(i)
     out, used = [], set()
@@ -129,7 +130,7 @@ def _by_session(anomalies: Sequence[LogEntry]) -> tuple[list[Problem], set[int]]
         used.update(places)
         members = [anomalies[i] for i in places]
         first, last = _times(members)
-        keys = list(dict.fromkeys(extract_session_key(a.message or a.raw or "") for a in members))
+        keys = list(dict.fromkeys(session_of(a) for a in members))
         out.append(Problem(
             SESSION, reason, len(places), first=first, last=last, sessions=len(keys),
             reasons=[f"such as {keys[0]}"], template=re.sub(r"[\d.]+%", "%", reason),
@@ -138,17 +139,51 @@ def _by_session(anomalies: Sequence[LogEntry]) -> tuple[list[Problem], set[int]]
     return out, used
 
 
-def problems_of(anomalies: Sequence[LogEntry], groups: Sequence[AnomalyGroup]) -> list[Problem]:
-    """``groups`` hold the places of their lines in ``anomalies``."""
+def whole_kinds(
+    entries: Iterable[LogEntry], wanted: set[tuple[str, str, str]]
+) -> dict[tuple[str, str, str], list[LogEntry]]:
+    """All lines of these kinds (level, program, template), also the ones nothing was special about."""
+    out: dict[tuple[str, str, str], list[LogEntry]] = {k: [] for k in wanted}
+    templates = {k[2] for k in wanted}
+    for e in entries if wanted else ():
+        if (template := key_of(e)) in templates:
+            key = (e.level.upper(), program(e.service), template)
+            if key in out:
+                out[key].append(e)
+    return out
+
+
+def counts_whole(level: str, reasons: Iterable[str]) -> bool:
+    """A warning or an error came as often as its lines are there. Of a burst, or of a healthy line
+    in a strange place, only those count that belong to it."""
+    return get_severity(level) <= 4 and not any(r.startswith("rate burst") for r in reasons)
+
+
+def problems_of(
+    anomalies: Sequence[LogEntry], groups: Sequence[AnomalyGroup],
+    entries: Iterable[LogEntry] = (),
+) -> list[Problem]:  # fmt: skip
+    """``groups`` hold the places of their lines in ``anomalies``; ``entries`` are all lines."""
     out, used = _by_session(anomalies)
+    whole = whole_kinds(
+        entries,
+        {
+            (g.level, g.service, g.template)
+            for g in groups
+            if counts_whole(g.level, g.reasons or ())
+        },
+    )
     for g in groups:
         places = [i for i in g.indices if i not in used]
         if not places:
             continue
-        first, last = _times(anomalies[i] for i in places)
+        lines = whole.get((g.level, g.service, g.template)) or []
+        if len(lines) <= len(places):
+            lines = [anomalies[i] for i in places]
+        first, last = _times(lines)
         reasons = [r for r in g.reasons or () if not _SESSION.match(r)]
         out.append(Problem(
-            g.level, anomalies[places[0]].message, len(places), program(g.service), first, last,
+            g.level, anomalies[places[0]].message, len(lines), program(g.service), first, last,
             reasons, g.max_score, g.template,
             hosts=frozenset(h for i in places if (h := (anomalies[i].metadata or {}).get("host"))),
         ))  # fmt: skip
@@ -163,10 +198,10 @@ def left_out(entries: Iterable[LogEntry], anomalies: Iterable[LogEntry]) -> list
     for e in entries:
         if id(e) in told or get_severity(e.level) > 3:
             continue
-        if any(r.startswith("state printed") for r in e.anomaly_reasons or ()):
+        if any(r == FINE or r.startswith("state printed") for r in e.anomaly_reasons or ()):
             continue
         service = program(e.service)
-        key = (e.level, service, template_key(e.message))
+        key = (e.level, service, key_of(e))
         if key in kinds:
             kinds[key].count += 1
         else:

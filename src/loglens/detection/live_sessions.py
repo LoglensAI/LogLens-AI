@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from loglens.detection.sequence import Limits, OddSession, extract_session_key, odd_sessions
+from loglens.detection.sequence import Limits, OddSession, odd_sessions, session_of
 from loglens.domain.models import LogEntry
 
 if TYPE_CHECKING:
@@ -66,7 +66,7 @@ class SessionWatch:
 
     def add(self, entry: LogEntry, step: str, now: float, score: float = 0.0) -> None:
         self.lines += 1
-        key = extract_session_key(entry.message)
+        key = session_of(entry)
         if key is None:
             return
         self.keyed += 1
@@ -101,7 +101,9 @@ class SessionWatch:
         """Sessions that did not go like the others and were not told yet."""
         started = time.perf_counter()
         self._fresh, self._looked = 0, now
-        found, _note = odd_sessions({k: s.steps for k, s in self.open.items()}, 0, self.lines, LIVE)
+        found, _note, _varied = odd_sessions(
+            {k: s.steps for k, s in self.open.items()}, 0, self.lines, LIVE
+        )
         out = []
         for one in found:
             session = self.open[one.key]

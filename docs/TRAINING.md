@@ -1,9 +1,59 @@
 [LogLens AI](../README.md) / [Documentation](README.md)
 
-# Training on your own logs
+# Learning on your own logs
 
-LogLens finds problems without training. With a few examples of what a problem is **for you**, it gets much better: from F1 0.91 to 0.996 on
-the HDFS logs, with 2,000 labelled blocks. Everything happens on your computer, needs no GPU, and takes seconds to a minute.
+LogLens finds problems without training, and it gets better on your system in three ways. Everything happens on your computer and needs no GPU.
+
+| | What you do | What it gave in our tests (F1) |
+|---|---|---|
+| It learns by itself | Nothing | 0.82 to 0.83, 0.56 to 0.57 |
+| `loglens teach` | Answer yes or no, 10 to 30 times in all | 0.82 to 0.88, 0.87 to 0.94, 0.56 to 0.83 |
+| `loglens train` | Give a file with labels | up to 1.00; see [BENCHMARK.md](BENCHMARK.md#accuracy-after-training) |
+
+## Without labels
+
+### What it learns by itself
+
+`analyze`, `watch`, `serve` and the agent remember what is normal in each log: which kinds of messages there are, how often they come and how fast each step is. A
+warning or an error that is there in at least half of the parts of a log, in four parts or more and over twelve hours or more, counts as usual there. It is reported again when
+there is suddenly much more of it.
+
+It can't talk itself into silence:
+
+* Messages that are CRITICAL or worse, need somebody's hand (a full disk, a refused login to the database) or read like a failure never become usual by themselves.
+* The same log looked at twice teaches nothing. Without times in the log nothing becomes usual.
+* That something comes all the time does not mean that it is fine. So this way alone changes little, as the table shows. The big step is your answer.
+
+`--no-learn` neither uses nor changes what was learned.
+
+### Tell it once: `loglens teach`
+
+```
+$ loglens teach
+
+1  WARN, api, 214 times
+   cache entry 4711 is older than usual, reading it again
+   Is this a problem? y / n / s to skip / q to stop
+```
+
+It asks about what it reported, the messages behind most lines first. One answer counts for all messages of that kind, and for variants of it, in `analyze`, `watch`, `serve`
+and the agent, within a few seconds and without a restart.
+
+```bash
+loglens teach "cache entry" --fine         # without questions: a part of a message that was reported
+loglens teach "refund" --problem --app pay # always report it, only for this program
+loglens teach --list                       # everything it was told
+loglens teach --forget 3                   # take the third answer back
+```
+
+A message that needs somebody's hand is never taken for a variant of something you called fine. Answers are kept encrypted in `~/.loglens`, with secrets masked.
+
+### The default model
+
+Many logs have no level, and many failures are told in lines marked as information. So LogLens brings a small model (59 KB) that knows what a problem reads like. It learned
+from 456,000 log messages in the source code of 124 open-source programs, where developers say with the level what is a problem, and from phrases about machines and containers. On messages
+of 20 programs that it never saw, it finds 74% of the problems, where a list of words finds 71%, with 67% instead of 65% right. It is numbers only: no pickle, no code, nothing
+to download. `scripts/train_default_model.py` makes it again, and `scripts/wording_corpus.txt` lists the programs and their licenses.
 
 ## Train a model in three steps
 
@@ -60,8 +110,8 @@ Labels inside the log work as well: `--format bgl` (the first word is `-` for no
   show it nearly the same lines in both parts. For the final model it then learns from everything.
 * **A worse model does not take over.** Each training is a new version. If the version in use is better on the same new lines, the new one
   is kept but not used, and LogLens tells you. `--force` uses it anyway.
-* **It is not blind for new failures.** A model only knows what it has seen. Lines of a kind that it never saw are left to the detector that needs no
-  training, and marked as such.
+* **It is not blind for new failures.** A model only knows what it has seen. A variant of a message that it learned is judged like that one. Lines of a kind that is new to
+  it are left to the detector that needs no training, and marked as such.
 * **You choose what matters more.** `--min-precision 0.95` finds as much as possible while at least 95 of 100 alarms
   are right on the test lines. Then only what the model is sure of is reported, and new kinds of failures are not.
 * **It says when it is out of date.** If more than 20% of the lines are of kinds that the model never saw, `analyze`, `watch` and the agent tell you to train again.
@@ -91,5 +141,5 @@ crash leaves no half model, and two trainings at the same time get two versions.
 
 ## Limits
 
-One training runs on one computer and in memory: a million lines take 50 seconds and 2 GB. There is no neural model to train, no training on many
+One training runs on one computer and in memory: a million lines take 25 seconds and 1.8 GB. There is no neural model to train, no training on many
 machines and no web page for labels.

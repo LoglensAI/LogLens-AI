@@ -32,6 +32,7 @@ from loglens.detection.live_sessions import SessionWatch
 from loglens.detection.normal import alike, unpack
 from loglens.detection.run import RunConfig, run
 from loglens.detection.spans import Spans, duration_of, in_words
+from loglens.detection.taught import PROBLEM, Taught
 from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
 from loglens.domain.scoring import has_failure, is_settled, tells_of_none
@@ -99,6 +100,7 @@ class Kind:
     stopped: bool = False
     spans: Spans | None = None
     verdict: tuple[int, bool | None] | None = None  # what the trained model says, and which one
+    said: tuple[Taught, bool | None] | None = None  # what a person said, and in which answers
     entry: LogEntry | None = field(default=None, repr=False)  # the newest line
 
     @property
@@ -120,7 +122,12 @@ class Judge:
         model: LogModel | None = None,
         normal: Normal | None = None,
         sessions: bool = True,
+        taught: Callable[[], Taught] | None = None,
+        app: str = "",
     ):
+        """``taught``: gives the answers of people about kinds of messages, always the newest."""
+        self._taught, self.app = taught, app
+        self._answers: Taught | None = None
         self.clock, self.remind = clock, tuple(remind)
         self.model: LogModel | None = None
         self._model_no = 0
@@ -280,6 +287,8 @@ class Judge:
         why = self._why(kind, first, quiet, now)
         if not first:
             kind.longest = max(kind.longest, quiet)
+        if why is None and self._said(kind):
+            why = (0.9, PROBLEM, True)
         if why is None:
             return
         if self.model is not None and not why[2] and self._model_says_no(kind, entry):
@@ -296,6 +305,15 @@ class Judge:
             self._heads[kind.service] = (now, now)
             self.folded += len(self._held.pop(kind.service, ()))
         self.tell(kind, entry, why[0], [why[1]], now, out, n, quiet)
+
+    def _said(self, kind: Kind) -> bool | None:
+        """What a person said about this kind of line, if somebody did."""
+        if self._taught is None or kind.about:
+            return None
+        answers = self._taught()
+        if kind.said is None or kind.said[0] is not answers:
+            kind.said = (answers, answers.says(kind.text, self.app))
+        return kind.said[1]
 
     @staticmethod
     def _minute(kind: Kind, minute: int) -> None:
@@ -376,6 +394,8 @@ class Judge:
         self, kind: Kind, entry: LogEntry, score: float, reasons: list[str], now: float,
         out: list[Anomaly], n: int = 1, quiet: float = 0.0,
     ) -> bool:  # fmt: skip
+        if self._said(kind) is False:
+            return False
         if reasons[0].startswith(BACK):
             kind.times = 0 if quiet > 86_400 else kind.times
         elif kind.told is not None:
@@ -561,7 +581,7 @@ def sort_of(reasons: Sequence[str]) -> str:
     for begin, word in (
         ("new", "new"), ("level", "new"), (BACK, "back"), ("it goes on", "on"), ("slower", "slower"),
         ("stopped", "stopped"), ("usually", "stopped"), ("trained model", "model"),
-        ("parameter", "value"),
+        ("parameter", "value"), ("you said", "taught"),
     ):  # fmt: skip
         if first.startswith(begin):
             return word

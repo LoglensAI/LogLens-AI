@@ -15,6 +15,10 @@ class LogEntry:
     metadata: dict[str, Any] = field(default_factory=dict)
     anomaly_score: float = 0.0
     anomaly_reasons: list[str] = field(default_factory=list)
+    # The message without its numbers and names, once somebody worked it out.
+    template: str = field(default="", repr=False, compare=False)
+    # The message with every digit as 0, if it is known.
+    shape: str = field(default="", repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -42,6 +42,11 @@ messages an hour.
 What is normal is kept over a restart (encrypted, in `~/.loglens/usual`), so an update of LogLens does not bring all known errors again.
 `--forget` starts from nothing each time.
 
+## Teach it
+
+What `watch`, `serve` and the agent report can be judged once with `loglens teach`: a problem, or fine here. They take the answer over within a few seconds, without a restart. In a container:
+`docker compose exec loglens loglens teach`. More: [TRAINING.md](TRAINING.md#without-labels).
+
 ## Your trained models
 
 ```bash

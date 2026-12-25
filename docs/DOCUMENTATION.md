@@ -9,7 +9,7 @@
 | understand a log | `analyze`, `explain`, `watch`, `analyze-multi`, `ask`, `demo` | below |
 | watch all the time | `agent`, `serve`, `logs` | [AGENT.md](AGENT.md) |
 | see it in Grafana | `grafana`, `serve` | [METRICS.md](METRICS.md) |
-| teach it your logs | `train`, `models` | [TRAINING.md](TRAINING.md) |
+| teach it your logs | `teach`, `train`, `models` | [TRAINING.md](TRAINING.md) |
 | put it into a program | `setup`, `setup-js`, `loglens.init()` | [SDK.md](SDK.md) |
 | find the cause of an error | `debug`, `dev`, `errors` | [DEBUGGING.md](DEBUGGING.md) |
 | find what broke a command | `run`, `blame`, `undo`, `fixes` | [BLAME.md](BLAME.md) |
@@ -80,14 +80,14 @@ Incident: 1 fatal problem
 
 Each problem is there once: the same message, messages that differ only in a name ("5 variants") and the lines of many machines ("on 20
 machines") are one. The second line says how often, when, and what is unusual about it, and nothing if the message says it all. From the second
-time on, `NEW` marks what was not there in the runs before. Errors that come all the time are counted at the end and not listed.
+time on, `NEW` marks what was not there in the runs before. Errors that come all the time are named at the end, the most frequent first.
 
 | Option | |
 |---|---|
 | `--limit 20` | At most this many problems |
 | `--sort-by severity` | Or `recent`, `time`, `service` |
 | `-v`, `--verbose` | How the log was read, what was measured, and the errors that always come |
-| `--turbo` | A quick look by words, level and rarity, on all processor cores. It does not see bursts, unusual numbers or sessions. |
+| `--turbo` | A quick look by words, level and rarity, on all processor cores. It sees sessions, but no bursts and no unusual numbers. |
 | `--deep` | Compares meanings with a neural model (`pip install "loglensai[deep]"`, 2 GB; not in the installers). Most logs don't need it. |
 | `--model shop` | A model of [`loglens train`](TRAINING.md); `auto` takes the newest. `--no-model` ignores the one in `.loglens.toml`. |
 | `--fail-on error` | Exit 2 for a problem of this level or worse: `fatal`, `critical`, `error`, `warning`, `any` |
@@ -108,7 +108,7 @@ per-request values), so they are capped. Logs below the caps are unaffected.
 
 | Cap | Default | What happens above it | Raise it when | Lower it when |
 |---|---|---|---|---|
-| `--max-cluster-groups` / `LOGLENS_MAX_CLUSTER_GROUPS` | 40,000 templates | Template clustering (DBSCAN, O(n²) time and memory) is skipped; each template is scored on its own | You have RAM to spare and want rare-template clusters on huge, varied logs | Runs on huge logs are slow or memory-bound |
+| `--max-cluster-groups` / `LOGLENS_MAX_CLUSTER_GROUPS` | 12,000 templates | Template clustering (DBSCAN, O(n²) time and memory) is skipped; each template is scored on its own | You have RAM to spare and want rare-template clusters on huge, varied logs | Runs on huge logs are slow or memory-bound |
 | `--max-synonym-vocab` / `LOGLENS_MAX_SYNONYM_VOCAB` | 2,000 tokens | Synonym learning (O(n²) time) only searches the most frequent tokens | You want more typo/abbreviation merges on big vocabularies | Analysis of large logs spends too long learning synonyms |
 
 - **Precedence:** command-line flag > environment variable > default.
@@ -117,6 +117,27 @@ per-request values), so they are capped. Logs below the caps are unaffected.
   not memory, so it has no `auto`.
 
 ---
+
+## `teach`
+
+```bash
+loglens teach                              # yes or no for what was reported lately
+loglens teach "disk quota" --fine          # do not report this kind of message
+loglens teach "refund" --problem --app pay # always report it, for one program
+loglens teach --list                       # and --forget 3
+```
+
+One answer counts for all messages of that kind, in `analyze`, `watch`, `serve` and the agent. More: [TRAINING.md](TRAINING.md#without-labels).
+
+## Log formats
+
+Recognized by themselves: Apache and nginx, syslog, systemd's journal, Kubernetes (CRI), HDFS, ZooKeeper, Spark, Windows CBS, logfmt, lines that begin with a time, and plain text.
+
+JSON lines are read as the common libraries write them: zap, zerolog, logrus, slog, pino, bunyan, winston, structlog, python-json-logger, Logstash, ECS, Serilog, .NET, Rust's tracing,
+OpenTelemetry, MongoDB, Docker's log files, and the access logs of nginx, Caddy and Traefik. The level can be a name or a number (`"level":50`), an error field is put behind the
+message, and a status of 500 or more counts as an error. The object may stand behind a time or a name, as `kubectl logs --prefix` and `docker compose logs` print it.
+
+Lines that carry the id of a request (`trace_id`, `request_id` and others, also in a JSON field) are compared as sessions.
 
 ## `daemon`
 

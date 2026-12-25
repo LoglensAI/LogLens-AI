@@ -13,6 +13,7 @@ from loglens.detection.detector import (
     detect,
 )
 from loglens.detection.embeddings import EmbeddingEngine
+from loglens.detection.taught import Known
 from loglens.detection.templates import TemplateRegistry
 from loglens.domain.models import LogEntry
 
@@ -50,9 +51,12 @@ def no_gc(work: int = 1 << 30) -> Iterator[None]:
         gc.enable()
 
 
-def _run_turbo(entries: list[LogEntry], cfg: RunConfig) -> DetectionResult:
+def _run_turbo(
+    entries: list[LogEntry], cfg: RunConfig, known: Known | None = None
+) -> DetectionResult:
     """Scores templates by level, rarity and wording only, like ``loglens analyze --turbo``."""
     from loglens.detection.detector import _build_groups, _build_patterns
+    from loglens.detection.sequence import sequence_anomaly_scores
     from loglens.detection.turbo import score_templates
     from loglens.domain.scoring import threshold_for
     from loglens.domain.severity import get_severity
@@ -62,10 +66,22 @@ def _run_turbo(entries: list[LogEntry], cfg: RunConfig) -> DetectionResult:
     merged: dict[tuple[str, ...], list] = {
         g.key: [g.count, g.representative.message, g.level, ""] for g in registry.groups
     }
-    found = {(t.level, t.template): t for t in score_templates(merged, n, cfg.sensitivity)}
+    places: dict[tuple[str, ...], float] = {
+        g.key: (g.indices[-1] - g.indices[0]) / max(1, n - 1) for g in registry.groups
+    }
+    usual: set[str] = set()
+    names = [registry.groups[gi].template for gi in registry.entry_group]
+    in_session, why, note = sequence_anomaly_scores(entries, template_keys=names, usual=usual)
+    found = {
+        (t.level, t.template): t
+        for t in score_templates(merged, n, cfg.sensitivity, span=places, usual=usual, known=known)
+    }
     per_group = [found[g.key] for g in registry.groups]
     scores = np.array([per_group[gi].score for gi in registry.entry_group], dtype=np.float64)
     reasons = [list(per_group[gi].reasons) for gi in registry.entry_group]
+    scores = np.maximum(scores, in_session)
+    for i in np.flatnonzero(in_session).tolist():
+        reasons[i] += why[i]
     threshold = cfg.threshold if cfg.threshold is not None else threshold_for(cfg.sensitivity)
     flagged = scores >= threshold
     for e, s, r in zip(entries, scores.tolist(), reasons, strict=True):
@@ -85,7 +101,11 @@ def _run_turbo(entries: list[LogEntry], cfg: RunConfig) -> DetectionResult:
         incident_note=f"{severe:.0%} of entries are ERROR or worse"
         if severe >= det_cfg.incident_share
         else "",
-        meta={"unique_templates": len(registry), "threshold_used": float(threshold)},
+        meta={
+            "unique_templates": len(registry),
+            "threshold_used": float(threshold),
+            "sequence_note": note,
+        },
     )
 
 
@@ -98,20 +118,23 @@ def _build_engine(mode: str):
 
 
 def run(
-    entries: Sequence[LogEntry], config: RunConfig | None = None, baseline: dict | None = None
-) -> DetectionResult:
+    entries: Sequence[LogEntry], config: RunConfig | None = None, baseline: dict | None = None,
+    known: Known | None = None,
+) -> DetectionResult:  # fmt: skip
 
     cfg = config or RunConfig()
     if cfg.mode not in MODES:
         raise ValueError(f"unknown mode {cfg.mode!r}; choose one of {', '.join(MODES)}")
     entries = list(entries)
     with no_gc(len(entries)):
-        return _run(entries, cfg, baseline)
+        return _run(entries, cfg, baseline, known)
 
 
-def _run(entries: list[LogEntry], cfg: RunConfig, baseline: dict | None) -> DetectionResult:
+def _run(
+    entries: list[LogEntry], cfg: RunConfig, baseline: dict | None, known: Known | None
+) -> DetectionResult:
     if cfg.mode == "turbo" and entries:
-        return _run_turbo(entries, cfg)
+        return _run_turbo(entries, cfg, known)
     det_cfg = DetectorConfig.from_sensitivity(
         cfg.sensitivity,
         eps=cfg.eps,
@@ -136,10 +159,11 @@ def _run(entries: list[LogEntry], cfg: RunConfig, baseline: dict | None) -> Dete
             entries,
             cfg=det_cfg,
             baseline=baseline,
+            known=known,
             group_embeddings=engine.embed_group_templates(entries, registry),
             registry=registry,
         )
 
     engine.fit(entries)
     embeddings = engine.embed(entries)
-    return detect(entries, embeddings, det_cfg, baseline=baseline)
+    return detect(entries, embeddings, det_cfg, baseline=baseline, known=known)

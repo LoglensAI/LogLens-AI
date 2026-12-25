@@ -7,6 +7,9 @@ gives the same trees as training on every line. No randomness: the same data, th
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
+
 import numpy as np
 
 BINS = 64
@@ -160,6 +163,20 @@ class Trees:
         if str(arrays["kind"]) != "boost":
             raise ValueError("not trees")
         self.arrays = arrays
+        self._lists: tuple[list, ...] | None = None
+
+    def one(self, row: Sequence[float]) -> float:
+        """:meth:`sure` for a single row, a hundred times faster than as an array of one."""
+        if self._lists is None:
+            names = ("left", "right", "feature", "threshold", "value", "roots")
+            self._lists = tuple(self.arrays[k].tolist() for k in names)
+        left, right, feature, threshold, value, roots = self._lists
+        total = float(self.arrays["base"])
+        for node in roots:
+            while (low := left[node]) >= 0:
+                node = low if row[feature[node]] <= threshold[node] else right[node]
+            total += value[node]
+        return 1.0 / (1.0 + math.exp(-total))
 
     def sure(self, X: np.ndarray) -> np.ndarray:
         """How sure they are of a yes, from 0 to 1, for every row."""

@@ -18,5 +18,9 @@ contributions by others that were made to those versions, among them by Dibya, R
 Sayan Debnath (sayandebnath-creator) and qiaobochi040726-source. The MIT License and its copyright
 notice are in the file LICENSES/MIT.txt.
 
+The default model (src/loglens/assets/reads_bad.npz) holds numbers that were learned from the log
+messages in the source code of 124 programs under the Apache, MIT, BSD and PostgreSQL licenses. It
+contains none of their code. They are listed in scripts/wording_corpus.txt.
+
 The extension for VS Code contains the font Hanken Grotesk, Copyright 2021 The Hanken Grotesk
 Project Authors, under the SIL Open Font License 1.1 (editors/vscode/media/fonts/OFL.txt).
