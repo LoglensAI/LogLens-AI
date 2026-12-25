@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from functools import lru_cache
 
 from loglens.domain.models import Anomaly, LogEntry
 
@@ -23,7 +24,7 @@ _TS_PATTERNS: tuple[str, ...] = (
 )
 
 _ISO_TZ = re.compile(r"([+-]\d{2}:?\d{2}|Z)$")
-_DUR = re.compile(r"(\d+(?:\.\d+)?)\s*([smhdw])", re.IGNORECASE)
+_DUR = re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*([smhdw])", re.IGNORECASE)
 _DUR_SECS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
 _SPARK = "▁▂▃▄▅▆▇█"
@@ -71,8 +72,33 @@ _forms: dict[str, str] = {}
 _never: dict[str, int] = {}
 
 
+_CLOCK = re.compile(r"\d\d:\d\d:\d\d", re.ASCII)
+
+
+@lru_cache(maxsize=1_024)
+def _syslog_day(text: str, _today: int) -> datetime | None:
+    """The beginning of "Dec 24", None if its year depends on the time of the day."""
+    begin = _parse_yearless(f"{text} 00:00:00", "%b %d %H:%M:%S")
+    end = _parse_yearless(f"{text} 23:59:59", "%b %d %H:%M:%S")
+    return begin if begin and end and begin.year == end.year else None
+
+
+_ISO_FORMATS = frozenset(_TS_PATTERNS[:5])
+
+
 def _by(core: str, fmt: str) -> datetime | None:
+    if fmt in _ISO_FORMATS and len(core) in (19, 23, 26):
+        try:  # the same, twenty times faster
+            return datetime.fromisoformat(core.replace(",", "."))
+        except ValueError:
+            return None
     if "%Y" not in fmt and "%y" not in fmt:
+        if fmt == "%b %d %H:%M:%S" and len(core) == 15 and core[6] == " ":  # syslog
+            day = _syslog_day(core[:6], date.today().toordinal())
+            if day is not None and _CLOCK.fullmatch(core, 7):
+                h, m, s = int(core[7:9]), int(core[10:12]), int(core[13:])
+                if h < 24 and m < 60 and s < 60:
+                    return day.replace(hour=h, minute=m, second=s)
         return _parse_yearless(core, fmt)
     try:
         return datetime.strptime(core, fmt)
@@ -93,6 +119,13 @@ def parse_ts(value: str) -> datetime | None:
             return datetime.fromtimestamp(n / 1000 if n > 10_000_000_000 else n)
         except (OverflowError, OSError, ValueError):
             return None
+    if s[4:5] == "-" and s[10:11] in ("T", " "):  # by far the most common, so without searching
+        core = s[:-1] if s[-1] == "Z" else s[:-6] if s[-6:-5] in ("+", "-") else s
+        if len(core) in (19, 23, 26):
+            try:
+                return datetime.fromisoformat(core.replace(",", "."))
+            except ValueError:
+                pass
     core = _ISO_TZ.sub("", s).strip()
     # The lines of a log all have the same form, so that is worked out only once.
     form = _SHAPE.sub("a", core.translate(_ZEROS))[:60]

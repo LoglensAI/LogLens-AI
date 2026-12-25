@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
+from loglens.application import teaching
 from loglens.application.models import Follower
 from loglens.application.reporting import ask_about_anomalies, html_for_anomalies, rca_for_anomalies
 from loglens.detection.detector import get_severity
@@ -15,6 +16,7 @@ from loglens.detection.judge import REMIND, Judge, Kind, base_score
 from loglens.detection.normal import Normal
 from loglens.detection.parser import StreamParser, parse_line
 from loglens.detection.run import RunConfig
+from loglens.detection.taught import Taught
 from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry
 
@@ -32,7 +34,8 @@ class LiveDetector:
     number. Ten thousand lines of one error are one alert, not ten thousand.
 
     ``model``: a model from ``loglens train``, by name (then a new version or a rollback is taken
-    without a restart) or as an object. ``normal``: what was usual before.
+    without a restart) or as an object. ``normal``: what was usual before. ``taught``: gives what
+    people said about kinds of messages (``loglens teach``); None to leave that out.
     """
 
     def __init__(
@@ -53,6 +56,7 @@ class LiveDetector:
         app: str = "",
         normal: Normal | None = None,
         clock: Callable[[], float] = time.monotonic,
+        taught: Callable[[], Taught] | None = teaching.current,
     ):
         self.window = window
         self.rescore_every = max(1, rescore_every)
@@ -62,7 +66,7 @@ class LiveDetector:
         self.config = config or RunConfig(mode=mode, sensitivity=sensitivity, threshold=threshold)
         self.clock = clock
         waits = (remind,) if isinstance(remind, (int, float)) else tuple(remind)
-        self.judge = Judge(clock, remind=waits, normal=normal)
+        self.judge = Judge(clock, remind=waits, normal=normal, taught=taught, app=app)
         self._parser = StreamParser(fmt=fmt, learn_layout=True)
         if normal is not None:
             self._parser.layout = normal.layout

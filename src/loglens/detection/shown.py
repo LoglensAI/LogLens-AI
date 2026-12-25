@@ -16,7 +16,7 @@ def is_shown(entry: LogEntry, flag_at: float = 0.70) -> bool:
     Non-INFO anomalies are always kept. An INFO anomaly is kept when its text has an error
     keyword, or when a specific detector flagged it on its own.
     """
-    if entry.level.upper() != "INFO":
+    if entry.level.upper() != "INFO" or (entry.metadata or {}).get("taught"):
         return True
     if any(kw in entry.message.lower() for kw in INFO_KEYWORDS):
         return True

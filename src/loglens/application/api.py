@@ -13,6 +13,7 @@ from loglens.detection.detector import DetectionResult
 from loglens.detection.ingestion import stream_command, stream_lines
 from loglens.detection.parser import StreamParser
 from loglens.detection.run import RunConfig, no_gc, run
+from loglens.detection.taught import Known
 from loglens.detection.textio import open_text
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
 from loglens.infrastructure.llm import save_report
@@ -132,9 +133,10 @@ def analyze_entries(
     config: RunConfig | None = None,
     baseline: dict | None = None,
     fmt: str | None = None,
+    known: Known | None = None,
 ) -> AnalysisResult:
     entries = list(entries)
-    det = run(entries, config or RunConfig(), baseline=baseline)
+    det = run(entries, config or RunConfig(), baseline=baseline, known=known)
     return _wrap(entries, det, fmt)
 
 

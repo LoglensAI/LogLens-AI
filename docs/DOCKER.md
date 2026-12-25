@@ -2,8 +2,8 @@
 
 # LogLens AI
 
-**The AI log analyzer that runs on your own machine.** It finds what is wrong in your logs and containers, lists each problem once, and explains it in
-plain words. No account, no cloud, no telemetry.
+**The self-hosted AI log analyzer.** Log anomaly detection and root cause analysis for Docker, Kubernetes, nginx and application logs: it reads a hundred thousand
+lines and lists the handful of problems in them, each once, in plain words. No account, no cloud, no telemetry, no GPU.
 
 ```bash
 docker run --rm -v "$PWD:/data" loglensai/loglens analyze app.log
@@ -12,6 +12,22 @@ docker run --rm -v "$PWD:/data" loglensai/loglens analyze app.log
 [Source and documentation](https://github.com/LoglensAI/LogLens-AI) · [Website](https://loglensai.com) ·
 [PyPI](https://pypi.org/project/loglensai/) · [License](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/LICENSING.md): free to use, at work too;
 source-available, only competing products are not allowed
+
+## What it is good for
+
+* **Container log monitoring.** Follows the logs of all containers and tells Slack, Teams, Discord or PagerDuty early about new errors, slower steps and jobs that stopped.
+* **AI log analysis without the cloud.** Finds rare, new and sudden messages and requests that took an unusual way. No rules to write, and no training needed.
+* **Error tracking and incident response.** What broke first, since when, how often, and what followed.
+* **All common logs.** nginx, Apache, syslog, journald, Kubernetes, logfmt, and the JSON of zap, pino, winston, logrus, slog, structlog, Logstash, Serilog and others.
+* **Your tools.** Takes in OpenTelemetry, Prometheus, Loki's push API (Promtail, Grafana Alloy), Fluent Bit, Vector and Filebeat, and is a data source for Grafana.
+
+```bash
+docker logs api 2>&1 | docker run --rm -i loglensai/loglens analyze -            # one container
+kubectl logs deploy/api | docker run --rm -i loglensai/loglens analyze -         # Kubernetes
+docker run --rm -v /var/log/nginx:/data:ro loglensai/loglens analyze access.log --no-learn   # nginx
+```
+
+A light, self-hosted alternative to Splunk, Datadog or the ELK stack when the question is "what is wrong here?". It does not replace them for terabytes a day.
 
 ## Next to your containers
 

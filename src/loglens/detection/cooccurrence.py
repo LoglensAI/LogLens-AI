@@ -5,7 +5,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from loglens.detection.templates import template_key
+from loglens.detection.templates import key_of
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import has_failure
 from loglens.domain.severity import get_severity
@@ -30,6 +30,7 @@ def cooccurrence_boost(
     boost: float = 0.30,
     flag_at: float = 0.70,
     template_keys: Sequence[str] | None = None,
+    leave_out: np.ndarray | None = None,
 ) -> tuple[np.ndarray, list[list[str]], str]:
     n = len(entries)
     scores = np.asarray(base_scores, dtype=np.float64).copy()
@@ -38,24 +39,29 @@ def cooccurrence_boost(
         return scores, reasons, ""
 
     n_bins = _bin_count(n)
-    bin_of = [min(n_bins - 1, i * n_bins // n) for i in range(n)]
-
     if template_keys is not None:
-        tmpl_of = list(template_keys)
+        tmpl_of = template_keys
     else:
-        tmpl_of = [template_key(e.message or "") for e in entries]
-    counts: dict[tuple[int, str], list[int]] = defaultdict(list)
-    per_template_total: dict[str, int] = defaultdict(int)
-    for i in range(n):
-        counts[(bin_of[i], tmpl_of[i])].append(i)
-        per_template_total[tmpl_of[i]] += 1
-
+        tmpl_of = [key_of(e) for e in entries]
+    number: dict[str, int] = {}
+    which = np.fromiter((number.setdefault(t, len(number)) for t in tmpl_of), np.int64, n)
+    names = list(number)
+    bin_of = np.minimum(n_bins - 1, np.arange(n) * n_bins // n)
+    total = np.bincount(which)
+    # Lines of one kind in one window, in the order in which the pairs come first.
+    pair = bin_of * len(names) + which
+    order = np.argsort(pair, kind="stable")
+    starts = np.flatnonzero(np.r_[True, np.diff(pair[order]) != 0])
+    sizes = np.diff(np.r_[starts, n])
+    kind = which[order[starts]]
+    high = np.flatnonzero(sizes >= np.maximum(elevate_floor, 2 * total[kind] / n_bins))
+    counts: dict[tuple[int, str], list[int]] = {}
     elevated: dict[int, list[tuple[str, set[str]]]] = defaultdict(list)
-    for (b, tmpl), idxs in counts.items():
-        avg = per_template_total[tmpl] / n_bins
-        if len(idxs) >= max(elevate_floor, 2 * avg):
-            hosts = {(entries[i].service or "unknown") for i in idxs}
-            elevated[b].append((tmpl, hosts))
+    for j in sorted(high.tolist(), key=lambda j: order[starts[j]]):
+        idxs = order[starts[j] : starts[j] + sizes[j]].tolist()
+        b, tmpl = int(bin_of[idxs[0]]), names[kind[j]]
+        counts[(b, tmpl)] = idxs
+        elevated[b].append((tmpl, {(entries[i].service or "unknown") for i in idxs}))
 
     boosted = 0
     incident_windows = 0
@@ -77,6 +83,8 @@ def cooccurrence_boost(
         partner_set = set(overlapping)
         for t in overlapping:
             for i in counts[(b, t)]:
+                if leave_out is not None and leave_out[i]:
+                    continue  # it is there all the time, so also in this moment
                 if scores[i] >= base_gate and scores[i] < 1.0 and _can_be_part(entries[i]):
                     new = min(1.0, scores[i] + boost)
                     if new > scores[i]:

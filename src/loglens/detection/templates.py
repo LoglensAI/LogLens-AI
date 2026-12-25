@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
 
+from loglens.detection.forms import without_ids_text
 from loglens.domain.models import LogEntry
 
 _MASKS: list[tuple[re.Pattern, str]] = [
@@ -77,21 +78,29 @@ def _template_key_cached(message: str) -> str:
 
 
 _ZEROS = str.maketrans("123456789", "000000000")
-_DIGIT_X = re.compile(r"[1-9][xX]")
+DIGIT_X = re.compile(r"[1-9][xX]")
 
 
 @lru_cache(maxsize=131_072)
 def shape(message: str) -> str:
-    """The message with every digit as 0. No mask looks at which digit it is, except for the 0
+    """The message with every digit as 0, and every long hex number as zeros. No mask looks at which digit it is, except for the 0
     of 0x, so lines that differ in their digits only have the same template, and the work is
     done once for all of them."""
-    if ("x" in message or "X" in message) and _DIGIT_X.search(message):
+    if ("x" in message or "X" in message) and DIGIT_X.search(message):
         return message
-    return message.translate(_ZEROS)
+    return without_ids_text(message).translate(_ZEROS)
 
 
 def template_key(message: str) -> str:
     return _template_key_cached(shape(message))
+
+
+def key_of(entry: LogEntry) -> str:
+    """The template of a line. It is worked out once and stays with the line."""
+    key = entry.template
+    if not key:
+        key = entry.template = template_key(entry.message)
+    return key
 
 
 _ISO_RE = re.compile(
@@ -115,6 +124,14 @@ _MONTHS = {
 }
 
 
+@lru_cache(maxsize=4_096)
+def _midnight(day: str) -> float | None:
+    try:
+        return datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
 @lru_cache(maxsize=65_536)
 def parse_timestamp(ts: str) -> float | None:
     if not ts:
@@ -130,11 +147,11 @@ def parse_timestamp(ts: str) -> float | None:
 
     m = _ISO_RE.search(ts)
     if m:
-        try:
-            dt = datetime.strptime(f"{m.group('date')} {m.group('time')}", "%Y-%m-%d %H:%M:%S")
-            return dt.replace(tzinfo=timezone.utc).timestamp()
-        except ValueError:
+        day, clock = _midnight(m["date"]), m["time"]
+        h, mi, s = int(clock[:2]), int(clock[3:5]), int(clock[6:])
+        if day is None or h > 23 or mi > 59 or s > 59:
             return None
+        return day + h * 3600 + mi * 60 + s
 
     m = _SYSLOG_RE.search(ts)
     if m:
@@ -183,7 +200,7 @@ class TemplateRegistry:
         self.entry_group: list[int] = [0] * len(entries)  # entry idx -> group idx
         index: dict[tuple[str, str], int] = {}
         for i, e in enumerate(entries):
-            key = (e.level.upper(), template_key(e.message))
+            key = (e.level.upper(), e.template or key_of(e))
             gi = index.get(key)
             if gi is None:
                 gi = len(self.groups)

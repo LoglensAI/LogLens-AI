@@ -161,3 +161,12 @@ def test_letters_that_the_output_does_not_know(tmp_path):
         command = [sys.executable, "-m", "loglens", "analyze", str(log), "--no-learn", *more]
         done = subprocess.run(command, env=env, capture_output=True)
         assert done.returncode == 0 and b"?? failed" in done.stdout, done
+
+
+def test_the_ids_of_a_request_do_not_stand_before_what_happened():
+    from loglens.interface.report import essence
+
+    ids = "TraceID: 8b51e36eaee3265bec099d0c5c63fd37, SpanID: 69f0ab5eab6ab97b "
+    assert essence(ids + "Could not charge the card") == "Could not charge the card"
+    assert essence("trace_id=8b51e36eaee3265b ok") == "trace_id=8b51e36eaee3265b ok"
+    assert essence("request id missing in the header") == "request id missing in the header"

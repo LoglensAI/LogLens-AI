@@ -7,8 +7,8 @@
 
 <h3>The AI log analyzer that runs on your own machine</h3>
 
-<p>Thousands of log lines in. A handful of problems out, explained in plain words.<br>
-No account, no cloud, no telemetry.</p>
+<p>Log anomaly detection and root cause analysis for application, Docker, Kubernetes, nginx and JSON logs.<br>
+A hundred thousand lines in, a handful of problems out, in plain words. No account, no cloud, no telemetry.</p>
 
 <p>
   <a href="https://pypi.org/project/loglensai/"><img src="https://img.shields.io/pypi/v/loglensai?label=PyPI&color=2563eb&logo=pypi&logoColor=white" alt="PyPI version"></a>
@@ -37,10 +37,14 @@ When something breaks, the answer is usually in the logs, between a hundred thou
 learns what is normal, finds what is not, and tells you each problem once.
 
 - **Local by design.** The detection runs on your computer, also without internet. Nothing is uploaded and there is no telemetry.
-- **Works on the first log.** No rules, no configuration, no training. About 20 log formats are recognized automatically.
+- **Works on the first log.** No rules, no configuration, no training. About 20 log formats are recognized automatically, and the JSON lines of the
+  common logging libraries: zap, zerolog, logrus, slog, pino, winston, structlog, Logstash, Serilog, .NET, Rust's tracing, OpenTelemetry and more.
+- **Knows what a problem reads like.** A small model that is part of the package learned it from 450,000 log messages of 124 open-source programs. No GPU
+  and no download.
 - **Few answers instead of many alerts.** Repeated messages, stack traces and the same crash on many machines become one problem, with how
   often, since when and why it is unusual.
-- **Learns what matters to you.** Mark a few lines, and `loglens train` builds your own model in seconds. No GPU needed.
+- **Gets better on your system.** It learns by itself what is always there, `loglens teach` asks you a few yes-or-no questions, and with labels
+  `loglens train` builds your own model in seconds.
 - **From the log to the code.** It also finds the line that caused an error and the change that broke a build.
 - **Light.** One `pip install`, 86 MB with everything it needs, and it starts in under half a second.
 
@@ -64,6 +68,17 @@ loglens analyze app.log --html report.html     # a report to share
 ```
 
 It reads plain and compressed files (`.gz`, `.bz2`, `.xz`), UTF-16 logs from Windows, URLs and standard input.
+
+### The logs you have
+
+```bash
+docker logs api 2>&1 | loglens analyze -                       # a container
+kubectl logs deploy/api --all-containers | loglens analyze -   # Kubernetes
+loglens analyze /var/log/nginx/access.log                      # nginx, Apache
+journalctl -u api --since today | loglens analyze -            # systemd
+loglens analyze app.json.log.gz                                # JSON lines, also compressed
+loglens analyze huge.log --turbo                               # millions of lines in seconds
+```
 
 ## Installation
 
@@ -120,6 +135,16 @@ lines. Logging stays fast, about 14 microseconds per call, because the work happ
 LogLens takes in OpenTelemetry, Prometheus (scraping and remote write), Promtail, Grafana Alloy, Fluent Bit, Vector, Filebeat and Logstash. In
 **Grafana** it is a data source for logs and metrics, and `loglens grafana` sets up the dashboard. [Grafana guide](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/METRICS.md)
 
+### Teach it what matters
+
+```bash
+loglens teach                              # "Is this a problem?" for what it reported: y or n
+loglens teach "disk quota" --fine          # or say it yourself
+```
+
+One answer counts for all messages of that kind, in `analyze`, `watch`, `serve` and the agent. In our test on two cluster
+logs, three answers for each tenth of the log raised F1 from 0.82 to 0.88 and from 0.56 to 0.83. No labels and no training are needed.
+
 ### Train it on your own logs
 
 ```bash
@@ -163,13 +188,20 @@ Measured on public logs with known answers from [Loghub](https://github.com/logp
 | | Precision | Recall | F1 |
 |---|---:|---:|---:|
 | **Without training** | | | |
+| HDFS file system, 5,706 sessions, never used before | 0.832 | 1.000 | **0.908** |
 | BGL supercomputer, 50,000 lines | 0.732 | 1.000 | **0.845** |
-| HDFS file system, 7,940 sessions | 0.928 | 0.492 | **0.643** |
+| Thunderbird cluster, 131,000 lines | 0.742 | 0.997 | **0.851** |
+| Thunderbird, 131,000 other lines, never used before | 0.290 | 0.999 | **0.450** |
 | **After training** | | | |
 | BGL, tested on 30,000 later lines | 1.000 | 1.000 | **1.000** |
-| HDFS, trained on 2,000 sessions, tested on 60,000 others | 0.994 | 0.998 | **0.996** |
+| Thunderbird, never used before, tested on the later 30% | 0.696 | 1.000 | **0.820** |
 
-200,000 log lines take 7 seconds on two processor cores, or 2 seconds with `--turbo`.
+It rarely misses a problem. On some logs it reports harmless messages too, as the fourth row shows; there `--turbo` (0.767), `loglens teach` or training help.
+
+In the logs of a web shop with ten services, 1.67 million lines of JSON, it lists 9 problems. All nine come from faults that were put in on purpose.
+
+200,000 log lines take 3 seconds on two processor cores, or 1 second with `--turbo`. `loglens serve` takes in and checks 43,000 lines of JSON a second without a pause, and
+250,000 short ones for a while.
 
 Your logs are different from these. [The benchmark page](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BENCHMARK.md) explains how this was measured, where LogLens is weak, and how it compares
 with OpenObserve and earlier versions. It also says how to repeat it.
@@ -183,6 +215,22 @@ with OpenObserve and earlier versions. It also says how to repeat it.
 
 Two more engines are included: `--turbo` for a quick look at huge files, and `--deep`, which compares meanings with a neural network that also runs
 locally (`pip install "loglensai[deep]"`). [Architecture](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/SYSTEM_DESIGN.md)
+
+## Questions
+
+**Is it free?** Yes, also at work and in production. The code is [source-available](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/LICENSING.md): you may read, change and share it, but not sell a competing
+product made from it.
+
+**Do my logs leave my computer?** No. The detection needs no internet. Only alerts, your own LogLens server or a language model send something, and only
+after you set them up.
+
+**Does it need ChatGPT or a GPU?** No. A language model is an option for questions in your own words.
+
+**Is it an alternative to Splunk, Datadog, ELK or Loki?** For finding what is wrong on one machine, in a few dozen containers or in a pipeline: yes, without a cluster
+to run or a bill by the gigabyte. For terabytes a day, many teams and long archives, keep those, and let LogLens read from the same collectors.
+
+**Can I use it in CI?** Yes: `loglens analyze build.log --fail-on error`. There is also a
+[GitHub Action](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AUTOMATION.md).
 
 ## Security and privacy
 

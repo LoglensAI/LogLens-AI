@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "loglensai"
 dynamic = ["version"]
-description = "Local AI log analyzer: finds what is wrong in your logs, explains it in plain words, and watches apps and containers. Runs on your machine, no cloud."
+description = "AI log analyzer and log monitoring tool. Anomaly detection and root cause analysis for application, Docker, Kubernetes, nginx and JSON logs: a handful of problems in plain words instead of a hundred thousand lines. Self-hosted, works offline, no account, no cloud."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "LicenseRef-PolyForm-Shield-1.0.0"
@@ -16,27 +16,44 @@ authors = [
 keywords = [
   "log-analyzer",
   "log-analysis",
-  "log-analytics",
+  "log-anomaly-detection",
   "log-monitoring",
-  "logging",
+  "log-management",
+  "log-analytics",
+  "log-parser",
   "logs",
+  "logging",
   "anomaly-detection",
   "root-cause-analysis",
+  "ai-log-analysis",
+  "aiops",
   "observability",
   "monitoring",
   "alerting",
+  "error-tracking",
+  "incident-response",
   "opentelemetry",
+  "docker",
   "docker-logs",
+  "container-monitoring",
   "kubernetes",
+  "kubernetes-logs",
+  "nginx",
+  "json-logs",
+  "syslog",
   "grafana",
   "loki",
+  "prometheus",
   "devops",
   "sre",
   "machine-learning",
+  "unsupervised-learning",
   "ai",
-  "local-first",
   "self-hosted",
-  "debugging"
+  "local-first",
+  "privacy",
+  "cli",
+  "debugging",
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -60,6 +77,9 @@ classifiers = [
     "Topic :: System :: Monitoring",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Debuggers",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
     "Typing :: Typed",
 ]
 dependencies = [

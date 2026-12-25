@@ -15,10 +15,13 @@ from collections import Counter, OrderedDict, deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from loglens.application import teaching
+from loglens.detection.forms import with_levels_as_letters
 from loglens.detection.judge import Judge, Kind, base_score
 from loglens.detection.normal import Normal
 from loglens.detection.parser import parse_line, sniff_format
 from loglens.detection.run import RunConfig
+from loglens.detection.taught import Taught
 from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry
 
@@ -35,9 +38,10 @@ class StreamWatch:
     def __init__(
         self, clock: Callable[[], float] = time.monotonic, deeper: bool = True,
         model: LogModel | None = None, normal: Normal | None = None,
+        taught: Callable[[], Taught] | None = teaching.current, app: str = "",
     ):  # fmt: skip
         self._clock, self._deeper = clock, deeper
-        self.judge = Judge(clock, model=model, normal=normal)
+        self.judge = Judge(clock, model=model, normal=normal, taught=taught, app=app)
         self._forms: OrderedDict[bytes, Kind] = OrderedDict()
         self._fmt: str | None = None
         self._layout: dict = {}
@@ -50,7 +54,7 @@ class StreamWatch:
     def feed(self, blob: bytes) -> list[Anomaly]:
         """Lines, separated by line breaks."""
         lines = blob.split(b"\n")
-        forms = _IDS.sub(b"0", blob).split(b"\n")
+        forms = _IDS.sub(b"0", with_levels_as_letters(blob)).split(b"\n")
         if self._fmt is None:
             self._sniff(lines)
         now, judge = self._clock(), self.judge

@@ -26,7 +26,8 @@ def _card(m: re.Match) -> str:
 
 
 # Each pattern maps a match to a stable placeholder. Order matters: more
-# specific patterns (assignments, auth headers) run before generic ones.
+# specific patterns (assignments, auth headers) run before generic ones. A pattern looks once at each
+# run of letters, so a hostile line of a megabyte takes no longer than any other megabyte.
 _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
     # -----BEGIN PRIVATE KEY----- ... (also when the log cut it off)
     (
@@ -43,8 +44,8 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
     # key/secret/password/token assignments: foo_token = "abc123", api-key: xyz
     (
         re.compile(
-            r"(?i)\b([a-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|"
-            r"client[_-]?secret|auth|credential)[a-z0-9_.-]*)\s*[:=]\s*"
+            r"(?i)(?<![a-z0-9_.-])(?=[a-z0-9_.-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|"
+            r"access[_-]?key|auth|credential))([a-z0-9_.-]+)\s*[:=]\s*"
             r"(['\"]?)([^\s'\";,]{4,})\2"
         ),
         r"\1=<redacted>",
@@ -52,7 +53,13 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
     # Authorization: Bearer <token>  /  Basic <token>
     (re.compile(r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}"), r"\1 <redacted>"),
     # JWTs: three base64url segments separated by dots
-    (re.compile(r"\beyJ[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]{5,}\b"), "<jwt>"),
+    (
+        re.compile(
+            r"(?<![a-zA-Z0-9_-])(?=[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]{5,})"
+            r"([a-zA-Z0-9_-]*?)\beyJ[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]{5,}\b"
+        ),
+        r"\1<jwt>",
+    ),
     # AWS access key IDs
     (re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}\b"), "<aws-key>"),
     # Slack / GitHub / generic prefixed tokens (xoxb-, ghp_, sk-, etc.)
@@ -63,7 +70,10 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
         "<token>",
     ),
     # Emails
-    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<email>"),
+    (
+        re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        "<email>",
+    ),
     # Card numbers: 13-16 digits whose check digit is right. Without that check, every
     # timestamp in milliseconds was hidden as a card.
     (re.compile(r"\b\d(?:[ -]?\d){12,15}\b"), _card),

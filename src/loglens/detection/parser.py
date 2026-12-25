@@ -6,9 +6,11 @@ import re
 from collections.abc import Iterable, Iterator
 from functools import lru_cache
 
+from loglens.detection import structured
 from loglens.detection.cloud import map_cloud_json
-from loglens.detection.templates import shape
+from loglens.detection.templates import shape, template_key
 from loglens.domain.models import LogEntry
+from loglens.domain.scoring import is_settled, needs_a_hand, tells_of_none
 
 logger = logging.getLogger("loglens.parser")
 
@@ -16,10 +18,10 @@ logger = logging.getLogger("loglens.parser")
 # intentionally not in this regex table — keeping every value a real Pattern.
 PATTERNS: dict[str, re.Pattern[str]] = {
     "NGINX": re.compile(
-        r'(?P<ip>\S+) - - \[(?P<time>[^\]]+)\] "(?P<method>\S+) (?P<path>\S+)[^"]*" (?P<status>\d+) (?P<bytes>\d+)'
+        r'(?P<ip>\S+) - - \[(?P<time>[^\]]+)\] "(?P<method>\S+) (?P<path>\S+)(?:\s[^"]*)?" (?P<status>\d+) (?P<bytes>\d+)'
     ),
     "APACHE": re.compile(
-        r'(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<method>\S+) (?P<path>\S+)[^"]*" (?P<status>\d+) (?P<bytes>\d+)'
+        r'(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<method>\S+) (?P<path>\S+)(?:\s[^"]*)?" (?P<status>\d+) (?P<bytes>\d+)'
     ),
     "APP_LOG": re.compile(
         r"^(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[,\.]\d+)\s+"
@@ -203,7 +205,25 @@ def _level_by_words(text: str) -> str:
         return "WARN" if named["name"].endswith("Warning") else "ERROR"
     if _FAULT_RE.search(text):
         return "ERROR"
-    return "INFO"
+    return _level_by_meaning(template_key(text))
+
+
+_SETTING = re.compile(
+    r"[\w)\]]\s*[=:]\s*(?:no|off|false|none|null|disabled|<num>|0+)\W*$", re.IGNORECASE
+)
+SURE = 0.8  # of the default model, to call a line without a level a warning
+
+
+@lru_cache(maxsize=65_536)
+def _level_by_meaning(template: str) -> str:
+    """For lines that say no level, and none of the words above: what the default model thinks."""
+    if needs_a_hand(template):
+        return "ERROR"
+    if _SETTING.search(template[-60:]) or is_settled(template) or tells_of_none(template):
+        return "INFO"
+    from loglens.detection.reads_bad import reads_bad, words
+
+    return "WARN" if len(words(template)) >= 3 and reads_bad(template) >= SURE else "INFO"
 
 
 @lru_cache(maxsize=4096)
@@ -274,6 +294,8 @@ def _is_logfmt(line: str) -> bool:
     if len(pairs) < 2:
         return False
     keys = {k.lower() for k, _ in pairs}
+    if {"method", "status"} <= keys and keys & {"path", "uri", "url"}:  # a line for each request
+        return len(pairs) >= 0.7 * len(line.split())
     if not (keys & {"level", "lvl", "severity", "msg", "message"}):
         return False
     return len(keys & _LOGFMT_KEYS) >= 2
@@ -301,7 +323,7 @@ def detect_format(line: str) -> str:
         try:
             json.loads(probe)
             return "JSON"
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
     for fmt, pattern in PATTERNS.items():
         if fmt == "JSON":
@@ -366,24 +388,14 @@ def _parse_logfmt(line: str) -> LogEntry:
         if len(v) >= 2 and v[0] in "\"'" and v[-1] == v[0]:
             v = v[1:-1]
         pairs[k.lower()] = v
-    ts = pairs.get("time") or pairs.get("ts") or pairs.get("timestamp") or ""
-    lvl_raw = pairs.get("level") or pairs.get("lvl") or pairs.get("severity") or ""
-    level = _norm_level(lvl_raw) if lvl_raw else infer_level(line)
-    service = (
-        pairs.get("service")
-        or pairs.get("logger")
-        or pairs.get("component")
-        or pairs.get("app")
-        or "unknown"
-    )
-    message = pairs.get("msg") or pairs.get("message") or ""
+    when, level, service, message = structured.read(pairs, line)
     reserved = _LOGFMT_KEYS | {"component", "app"}
     meta = {k: v for k, v in pairs.items() if k not in reserved}
     return LogEntry(
-        timestamp=ts,
-        level=level,
-        service=service,
-        message=message or line,
+        timestamp=when,
+        level=level or infer_level(message),
+        service=service or "unknown",
+        message=message,
         raw=line,
         metadata=meta,
     )
@@ -450,7 +462,45 @@ _FIRST_TIME = re.compile(
 )
 
 
+# What stands in front of a JSON line: "web-1  | {", "[pod/web-7d9/app] {", "checkout {".
+_WHO_FIRST = re.compile(r"^\W{0,2}([\w./:@-]{1,120})\]?:?$")
+
+
+def _open_json(entry: LogEntry) -> None:
+    """A message that is a JSON object by itself, as kubectl, Docker Compose and the collectors
+    that put a time and a name in front of it write it."""
+    text = entry.message
+    at = text.find("{")
+    if not 0 <= at <= 130:
+        return
+    who = _WHO_FIRST.match(text[:at].rstrip(" \t|")) if at else None
+    if at and who is None:
+        return
+    try:
+        data = json.loads(text[at:])
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(data, dict):
+        return
+    when, level, service, message = structured.read(data, "")
+    if not message:
+        return
+    entry.message = message
+    entry.level = level or infer_level(message)
+    if entry.service == "unknown" and (who or service):
+        entry.service = who[1] if who else service
+    entry.timestamp = entry.timestamp or when
+    entry.parsed = True
+
+
 def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | None:
+    entry = _parse_line(line, fmt, layout)
+    if entry is not None and entry.message[-1:] == "}" and '":' in entry.message:
+        _open_json(entry)
+    return entry
+
+
+def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | None:
     line = clip_line(line).strip()
     if not line:
         return None
@@ -462,11 +512,12 @@ def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | No
             cloud = map_cloud_json(data, line)
             if cloud is not None:
                 return cloud
+            when, level, service, message = structured.read(data, line)
             return LogEntry(
-                timestamp=str(data.get("timestamp", data.get("time", ""))),
-                level=str(data.get("level", data.get("severity", "INFO"))).upper(),
-                service=str(data.get("service", data.get("logger", "unknown"))),
-                message=str(data.get("message", data.get("msg", line))),
+                timestamp=when,
+                level=level or infer_level("" if message is line else message),
+                service=service or "unknown",
+                message=message,
                 raw=line,
                 metadata={
                     k: v
@@ -610,7 +661,7 @@ def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | No
             entry = _parse_generic(line, layout)
             if entry is not None:
                 return entry
-        when = _FIRST_TIME.match(line)
+        begins = _FIRST_TIME.match(line)
         return LogEntry(
             timestamp="",
             level=infer_level(line),
@@ -618,7 +669,7 @@ def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | No
             message=line,
             raw=line,
             parsed=False,
-            metadata={"time": when[1]} if when else {},
+            metadata={"time": begins[1]} if begins else {},
         )
     except Exception as exc:
         # Never let one malformed line abort a whole file — degrade to an
@@ -723,6 +774,7 @@ def attach_continuation(entry: LogEntry, line: str, *, into_message: bool = True
     message as the clean one-line summary and adds the line to ``raw`` only."""
     if into_message:
         entry.message += " | " + line.strip()
+        entry.template = ""
     entry.raw += "\n" + line.rstrip("\n")
 
 

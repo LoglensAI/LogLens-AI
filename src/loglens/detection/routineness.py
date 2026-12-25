@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from loglens.detection.templates import template_key
+import numpy as np
+
+from loglens.detection.templates import key_of, template_key
+from loglens.domain.models import LogEntry
 
 
 @dataclass
@@ -20,8 +24,9 @@ class Routineness:
         return sorted(self.features)
 
 
-def _entropy_norm(labels: list[str]) -> float | None:
-    counts = Counter(x for x in labels if x)
+def _entropy_norm(labels: Iterable[str]) -> float | None:
+    counts = Counter(labels)
+    counts.pop("", None)
     k = len(counts)
     if k < 2:
         return None
@@ -52,11 +57,14 @@ def compute_routineness(
         known = {k.split("|", 1)[-1] for k in baseline["templates"]}
 
     positions: dict[str, list[int]] = {}
-    services: dict[str, list[str]] = {}
+    services: dict[str, Counter] = {}
     for i, e in enumerate(entries):
-        tk = template_key(getattr(e, "message", "") or "")
-        positions.setdefault(tk, []).append(i)
-        services.setdefault(tk, []).append(getattr(e, "service", "") or "")
+        tk = key_of(e) if isinstance(e, LogEntry) else template_key(getattr(e, "message", "") or "")
+        at = positions.get(tk)
+        if at is None:
+            at, services[tk] = positions.setdefault(tk, []), Counter()
+        at.append(i)
+        services[tk][getattr(e, "service", "") or ""] += 1
 
     out: dict[str, Routineness] = {}
     for tk, pos in positions.items():
@@ -70,8 +78,8 @@ def compute_routineness(
         feats: dict[str, float] = {}
 
         nb = min(buckets, n)
-        seen_buckets = {min(int(p / n * nb), nb - 1) for p in pos}
-        feats["stationarity"] = len(seen_buckets) / nb
+        in_bucket = np.bincount(np.minimum((np.asarray(pos) / n * nb).astype(np.int64), nb - 1))
+        feats["stationarity"] = np.count_nonzero(in_bucket) / nb
 
         if host_spread_mode != "drop":
             hs = _entropy_norm(services[tk])
@@ -83,8 +91,7 @@ def compute_routineness(
         else:
             feats["age"] = (pos[-1] - pos[0]) / (n - 1)
 
-        bcounts = Counter(min(int(p / n * nb), nb - 1) for p in pos)
-        concentration = max(bcounts.values()) / c
+        concentration = int(in_bucket.max()) / c
         feats["independence"] = 1.0 - concentration
 
         r = sum(feats.values()) / len(feats)

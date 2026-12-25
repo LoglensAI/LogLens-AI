@@ -47,6 +47,7 @@ CATASTROPHE_PATTERNS = [
     r"segfault",
     r"sigsegv",
     r"data loss",
+    r"catastroph",
     r"\bcorrupt\w*",
     r"split[- ]brain",
     r"power failure",
@@ -92,12 +93,40 @@ FAILURE_PATTERNS = [
 _FAILURE_RE = re.compile("|".join(FAILURE_PATTERNS))
 
 
+# These do not go away by themselves. Seen ten thousand times, they are ten thousand times a problem
+# and not "usual".
+_NEEDS_A_HAND_RE = re.compile(
+    r"\bread-?only file ?system\b|\bno space left\b|\b(?:disk|disc|filesystem|volume|partition|quota) (?:is |was )?(?:full|exceeded)\b"
+    r"|\bout of (?:memory|disk|inodes|swap|descriptors|\w+ (?:space|memory|entries|descriptors|handles|buffers|inodes))\b"
+    r"|\btoo many open files\b|\binput/output error\b|\bi/o error\b|\bmedium error\b|\buncorrectable\b"
+    r"|\bcatastroph\w*|\bunrecoverable\b|\bdata loss\b|\bkernel panic\b|\baborted journal\b|\bjournal has aborted\b|\bdisk failure\b|\bbad sectors?\b"
+)
+_MAYBE_A_HAND = ("only", "space", "full", "exceeded", "out of", "too many", "error", "uncorr", "journal", "failure", "sector", "catas", "unrec", "loss", "panic")  # fmt: skip
+
+
+def needs_a_hand(message: str) -> bool:
+    text = message.lower()
+    return any(w in text for w in _MAYBE_A_HAND) and bool(_NEEDS_A_HAND_RE.search(text)) and not is_settled(text) and not tells_of_none(text)  # fmt: skip
+
+
 def has_catastrophe(message: str) -> bool:
     return bool(_CATASTROPHE_RE.search(message.lower()))
 
 
+# One of these is in everything that _FAILURE_RE finds. Looking for them is much quicker, and long
+# messages (a whole JSON document in a line) are common.
+_MAYBE_A_FAILURE = (
+    "fail", "out", "exhaust", "declin", "denied", "refus", "reject", "crash", "abort", "oom",
+    "unreachable", "unavailable", "dead", "can", "could not", "unable to", "space", "enospc", "expired", "lost",
+    "too many", "down", "responding",
+)  # fmt: skip
+
+
 def has_failure(message: str) -> bool:
-    return bool(_FAILURE_RE.search(message.lower()))
+    text = message.lower()
+    if "error" in text or "exception" in text:
+        return True
+    return any(w in text for w in _MAYBE_A_FAILURE) and bool(_FAILURE_RE.search(text))
 
 
 _NONE_RE = re.compile(
@@ -151,6 +180,7 @@ REASON_CODES = (
     "failure",
     "novel",
     "surge",
+    "needs_a_hand",
 )
 
 
@@ -191,6 +221,7 @@ class Signals:
     group_span_ok: bool = False
 
     confidence: float = 1.0
+    needs_a_hand: bool = False
 
     @property
     def severity(self) -> int:
@@ -370,5 +401,9 @@ def score(sig: Signals) -> ScoreResult:
     elif sig.is_surge and sev <= 4:
         total += 0.30
         reasons.append(Reason("surge", "frequency surge vs baseline (>10x)", 0.30))
+
+    if sig.needs_a_hand and sev <= 4 and total < 0.75:
+        reasons.append(Reason("needs_a_hand", "does not go away by itself", round(0.75 - total, 4)))
+        total = 0.75
 
     return ScoreResult(soft_cap(total), reasons)

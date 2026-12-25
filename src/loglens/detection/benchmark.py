@@ -143,6 +143,20 @@ def load_labeled(
     return entries, np.asarray(labels, dtype=int)
 
 
+def as_labelled(
+    entries: Sequence[LogEntry], labels: Sequence[int], flagged: np.ndarray
+) -> np.ndarray:
+    """What was flagged, in the terms of the labels. Where these are about requests, jobs or blocks
+    (all lines of one have the same label), a flagged line stands for its whole session: LogLens
+    marks the step that shows the problem and not the healthy ones around it."""
+    from loglens.detection.log_model import LogModel
+
+    out = np.array(flagged, dtype=bool)
+    for lines in LogModel.sessions_of(entries, np.asarray(labels)) or ():
+        out[lines] = out[lines].any()
+    return out
+
+
 def evaluate(
     entries: Sequence[LogEntry],
     labels: Sequence[int],
@@ -156,7 +170,7 @@ def evaluate(
     )
     vecs = engine.embed(list(entries))
     res = detect(list(entries), vecs, cfg or DetectorConfig())
-    return score_prf1(labels, res.flagged), res
+    return score_prf1(labels, as_labelled(entries, labels, res.flagged)), res
 
 
 @dataclass

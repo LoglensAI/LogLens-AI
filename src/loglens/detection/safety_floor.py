@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter
 from collections.abc import Sequence
 
 import numpy as np
 
-from loglens.detection.templates import template_key
+from loglens.detection.templates import key_of
 from loglens.domain.models import LogEntry
 from loglens.domain.severity import get_severity
 
@@ -37,6 +37,7 @@ def safety_floor(
     common_min: int = 20,
     jaccard: float = 0.8,
     flag_at: float = 0.70,
+    template_keys: Sequence[str] | None = None,
 ) -> tuple[np.ndarray, list[list[str]], str]:
     n = len(entries)
     out = np.asarray(scores, dtype=np.float64).copy()
@@ -44,22 +45,19 @@ def safety_floor(
     if n == 0:
         return out, reasons, ""
 
-    tmpl_of = [template_key(e.message or "") for e in entries]
-    counts: dict[str, int] = defaultdict(int)
-    for t in tmpl_of:
-        counts[t] += 1
+    tmpl_of = template_keys or [key_of(e) for e in entries]
+    counts = Counter(tmpl_of)
     common_tokensets = [_tokens(t) for t, c in counts.items() if c >= common_min]
 
     floor = max(flag_at, _FLOOR_SCORE) if flag_at > _FLOOR_SCORE else flag_at
     floored = 0
     surfaced_templates: set[str] = set()
-    for i, e in enumerate(entries):
-        if out[i] >= flag_at:
+    rare = {t for t, c in counts.items() if c <= rare_max}
+    for i, t in enumerate(tmpl_of):
+        if t not in rare or out[i] >= flag_at:
             continue
+        e = entries[i]
         if get_severity(e.level) > _ERROR_SEV:
-            continue
-        t = tmpl_of[i]
-        if counts[t] > rare_max:
             continue
         if _near_duplicate(_tokens(t), common_tokensets, jaccard):
             continue

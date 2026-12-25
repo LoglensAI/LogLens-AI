@@ -26,15 +26,15 @@ _VALUE = (
     r"|true|false|null|none|nil|enabled|disabled|on|off|yes|no)"
 )
 _NAMED = re.compile(
-    rf"(?:(?<=[A-Za-z)])\.+|\.{{3,}}|[:=])\s*{_VALUE}(?:\s+{_VALUE})*\s*$", re.IGNORECASE
+    rf"(?:(?<=[A-Za-z)])\.+|(?<!\.)\.{{3,}}|[:=])\s*{_VALUE}(?:\s+{_VALUE})*\s*$", re.IGNORECASE
 )
 _PAIRS = re.compile(
-    rf"^(?:\S*\s+){{0,12}}?[\w.\-]+[=:]{_VALUE}(?:[\s,;]+[\w.\-]+[=:]{_VALUE})+\s*$"
+    rf"^\s*(?:\S+\s+){{0,12}}?[\w.\-]+[=:]{_VALUE}(?:[\s,;]+[\w.\-]+[=:]{_VALUE})+\s*$"
 )
 
 
 # "data tlb error......0": the register for this error, and there was none.
-_ZERO = re.compile(r"(?:\.{3,}|[:=])\s*(?:0[xX])?0+\s*$")
+_ZERO = re.compile(r"(?:(?<!\.)\.{3,}|[:=])\s*(?:0[xX])?0+\s*$")
 
 
 def looks_like_state(message: str) -> bool:

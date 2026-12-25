@@ -63,8 +63,10 @@ def _number_places(t: str) -> tuple[tuple[int, int], ...]:
     return tuple(places)
 
 
-def numeric_slots(message: str) -> list[float]:
-    return [float(message[a:b].replace(",", "")) for a, b in _number_places(shape(message))]
+def numeric_slots(message: str, known: str = "") -> list[float]:
+    """The numbers in a message. ``known`` is its shape, if somebody worked it out already."""
+    places = _number_places(known or shape(message))
+    return [float(message[a:b].replace(",", "")) for a, b in places]
 
 
 def _fmt(x: float) -> str:
@@ -102,7 +104,7 @@ def parameter_anomaly_scores(
             continue
         if template_keys is not None and "<" not in template_keys[idxs[0]]:
             continue  # nothing varies in this message, so it holds no numbers
-        slotlists = {i: numeric_slots(entries[i].message or "") for i in idxs}
+        slotlists = {i: numeric_slots(entries[i].message or "", entries[i].shape) for i in idxs}
         counts = [len(slotlists[i]) for i in idxs]
         common = Counter(counts).most_common(1)[0][0]  # the usual slot count
         if common == 0:

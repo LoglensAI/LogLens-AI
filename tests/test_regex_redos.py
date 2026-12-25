@@ -16,6 +16,13 @@ _MODULES = [
     "loglens.detection.diagnosis",
     "loglens.domain.scoring",
     "loglens.infrastructure.alerts",
+    "loglens.detection.embeddings",
+    "loglens.detection.dumps",
+    "loglens.detection.sequence",
+    "loglens.detection.timeutil",
+    "loglens.domain.redact",
+    "loglens.domain.wording",
+    "loglens.interface.report",
 ]
 
 # Shapes that trigger catastrophic backtracking in common log regexes: long runs
@@ -45,7 +52,7 @@ def _patterns():
     for name in _MODULES:
         mod = importlib.import_module(name)
         for attr, val in vars(mod).items():
-            if isinstance(val, re.Pattern):
+            if isinstance(val, re.Pattern) and isinstance(val.pattern, str):
                 yield f"{name}.{attr}", val
             elif isinstance(val, (list, tuple)):
                 for i, item in enumerate(val):

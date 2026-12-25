@@ -3,8 +3,11 @@ from __future__ import annotations
 import math
 import os
 import time
+from collections.abc import Sequence
 from typing import Any
 
+from loglens.detection.taught import Answer
+from loglens.domain.models import Anomaly
 from loglens.infrastructure.workerpool import TaskError, run_pool
 
 _THREAD_VARS = (
@@ -18,10 +21,15 @@ _THREAD_VARS = (
 def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     from loglens.application.api import analyze_entries
     from loglens.application.results_store import canonical_bucket, hour_bucket, to_epoch
+    from loglens.detection.fastparse import FastParser
     from loglens.detection.grouping import program
-    from loglens.detection.parser import parse_line
     from loglens.detection.run import RunConfig
-    from loglens.detection.templates import template_key
+    from loglens.detection.sequence import MANY_KINDS
+    from loglens.detection.shown import is_shown
+    from loglens.detection.taught import Known, Taught
+    from loglens.detection.templates import key_of, template_key
+    from loglens.domain.scoring import has_failure
+    from loglens.domain.severity import get_severity
 
     # The worker may come from a server process that was started with other settings.
     os.environ.update(payload.get("env", {}))
@@ -31,6 +39,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
 
     t0 = time.monotonic()
     entries = []
+    read = FastParser(fmt, layout).parse
     with open(path, "rb") as fh:
         fh.seek(start)
         pos = start
@@ -38,7 +47,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
             pos += len(raw)
             s = raw.decode("utf-8", "replace").rstrip("\r\n")
             if s:
-                e = parse_line(s, fmt, layout)
+                e = read(s)
                 if e is not None:
                     entries.append(e)
             if pos >= end:
@@ -52,6 +61,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
             threshold=payload["threshold"],
         ),
         fmt=fmt,
+        known=Known(Taught(payload["answers"])) if payload["answers"] else None,
     )
 
     # Supervised head (optional): re-decide the flagged set per slice using the
@@ -65,8 +75,16 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     hist: dict[str, dict[int, int]] = {}
     min_ep: float | None = None
     max_ep: float | None = None
+    # Every warning and error, whether something was special about it here or not.
+    severe: dict[tuple[str, str], list] = {}  # kind -> [how often, first time, last time]
     for e in entries:
         ep = to_epoch(e.timestamp or "")
+        if get_severity(e.level) <= 4:
+            seen = severe.setdefault((e.level.upper(), key_of(e)), [0, None, None])
+            seen[0] += 1
+            if ep is not None:
+                seen[1] = ep if seen[1] is None else min(seen[1], ep)
+                seen[2] = ep if seen[2] is None else max(seen[2], ep)
         if ep is None:
             continue
         if min_ep is None or ep < min_ep:
@@ -77,6 +95,15 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
         hb = hour_bucket(ep)
         slot = hist.setdefault(b, {})
         slot[hb] = slot.get(hb, 0) + 1
+
+    if not model_path:  # what `analyze` would not show of a small file either
+        res.anomalies = [a for a in res.anomalies if a.entry is None or is_shown(a.entry)]
+
+    def healthy(a: Anomaly) -> bool:
+        """Is it only here because few requests have this step?"""
+        parts = (a.entry.metadata.get("scores") if a.entry else None) or {}
+        alone = max(float(parts.get(k, 0.0)) for k in "BP") if parts else 1.0
+        return get_severity(a.level) > 4 and alone < 0.7 and not has_failure(a.message)
 
     fams: dict[tuple[str, str], dict[str, Any]] = {}
     top_lines: list[dict[str, Any]] = []
@@ -99,9 +126,11 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
                 "first_epoch": ep,
                 "last_epoch": ep,
                 "reasons": list(a.reasons),
+                "healthy": healthy(a),
             }
         else:
             f["count"] += 1
+            f["healthy"] = f["healthy"] and healthy(a)
             if float(a.score) > f["score"]:
                 f["score"] = float(a.score)
                 f["sample"] = a.message
@@ -123,6 +152,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
                 "message": a.message,
                 "service": a.service,
                 "timestamp": a.timestamp or "",
+                "healthy": healthy(a),
             }
         )
 
@@ -133,10 +163,12 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     hist_out = {lvl: {str(hb): c for hb, c in slots.items()} for lvl, slots in hist.items()}
     return {
         "families": fam_list,
+        "severe": severe,
         "top_lines": top_lines,
         "lines": res.total,
         "by_level": res.by_level(),
         "incident": res.incident,
+        "many_kinds": MANY_KINDS in str(res.detection.meta.get("sequence_note", "")),
         "level_time_hist": hist_out,
         "min_epoch": min_ep,
         "max_epoch": max_ep,
@@ -170,6 +202,7 @@ def parallel_analyze_file(
     fmt: str | None = None,
     limit: int = 20,
     model: str | None = None,
+    answers: Sequence[Answer] = (),
     on_progress=None,
     on_event=None,
 ) -> dict[str, Any]:
@@ -179,6 +212,7 @@ def parallel_analyze_file(
     from the average line length of the first lines. The slice layout depends
     only on the file, so the result is the same for any ``workers`` value.
     """
+    from loglens.application.problems import counts_whole
     from loglens.detection.parser import sniff_format
     from loglens.detection.textio import as_plain_utf8
     from loglens.detection.turbo import split_chunks
@@ -215,6 +249,7 @@ def parallel_analyze_file(
             "sensitivity": sensitivity,
             "threshold": threshold,
             "model": model or "",
+            "answers": list(answers),
         }
         for s, e in chunks
     ]
@@ -242,6 +277,17 @@ def parallel_analyze_file(
 
     def _ep_max(a, b):
         return b if a is None else (a if b is None else max(a, b))
+
+    # A slice can be too short to see that this program gets many kinds of requests, of which some
+    # are seldom. Others saw it, and then a seldom step that is healthy says nothing.
+    scanned = [r for r in raw if not isinstance(r, TaskError)]
+    if 4 * sum(r["many_kinds"] for r in scanned) >= len(scanned) > 1:
+        for r in scanned:
+            r["families"] = [f for f in r["families"] if not f["healthy"]]
+            r["top_lines"] = [a for a in r["top_lines"] if not a["healthy"]]
+    for r in scanned:
+        for one in (*r["families"], *r["top_lines"]):
+            del one["healthy"]
 
     fault_reason = ""
     for r in raw:
@@ -279,6 +325,15 @@ def parallel_analyze_file(
                     m["last_ts"] = f["last_ts"]
                 m["first_epoch"] = _ep_min(m.get("first_epoch"), f.get("first_epoch"))
                 m["last_epoch"] = _ep_max(m.get("last_epoch"), f.get("last_epoch"))
+
+    for key, m in merged.items():
+        # What is a problem in one slice came as often as it is in the whole file.
+        if counts_whole(m["level"], m["reasons"]):
+            rows = [r["severe"][key] for r in scanned if key in r["severe"]]
+            m["count"] = max(m["count"], sum(n for n, _a, _b in rows))
+            for _n, begin, end in rows:
+                m["first_epoch"] = _ep_min(m.get("first_epoch"), begin)
+                m["last_epoch"] = _ep_max(m.get("last_epoch"), end)
 
     families = []
     for m in merged.values():

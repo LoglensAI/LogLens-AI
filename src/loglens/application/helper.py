@@ -20,9 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from loglens import _me, _vault
-from loglens.application import usual
+from loglens.application import teaching, usual
 from loglens.application.models import STRANGE, Follower
 from loglens.application.stream import StreamWatch
+from loglens.detection.judge import sort_of
+from loglens.domain.errors import LogLensError
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.infrastructure.log_block import levels_of
 from loglens.infrastructure.log_store import seal_file
@@ -66,7 +68,7 @@ class Looker:
         watch = self.streams.get(name)
         if watch is None:
             normal = usual.recall(name) if self.remember else None
-            watch = self.streams[name] = StreamWatch(normal=normal)
+            watch = self.streams[name] = StreamWatch(normal=normal, app=name)
         if self.models is not None:
             model = self.models.get(name)
             if model is not watch.judge.model:
@@ -75,11 +77,21 @@ class Looker:
 
     def look(self, name: str, blob: bytes) -> tuple[dict[int, int], list[Anomaly]]:
         """How many lines there are of each level, and what is unusual."""
-        return dict(Counter(levels_of(blob))), self._stream(name).feed(blob)
+        return dict(Counter(levels_of(blob))), self._noted(name, self._stream(name).feed(blob))
+
+    def _noted(self, name: str, found: list[Anomaly]) -> list[Anomaly]:
+        """What is told now can be asked about later: was it right?"""
+        lines = [a for a in found if a.entry is not None and sort_of(a.reasons) in ("new", "more", "model")]  # fmt: skip
+        if lines and self.remember:
+            try:
+                teaching.note(lines, name)
+            except (OSError, LogLensError, _vault.VaultError) as exc:
+                logger.warning("what was told can't be noted: %s", exc)
+        return found
 
     def idle(self) -> dict[str, list[Anomaly]]:
         """Every few seconds: what can only be seen when nothing comes, and other models."""
-        found = {name: self._stream(name).idle() for name in list(self.streams)}
+        found = {n: self._noted(n, self._stream(n).idle()) for n in list(self.streams)}
         for name, share in self.strange().items():
             if share > STRANGE and time.monotonic() - self._told.get(name, -math.inf) > 86_400:
                 self._told[name] = time.monotonic()

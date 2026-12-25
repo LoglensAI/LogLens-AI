@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 
 import pytest
 from typer.testing import CliRunner
@@ -63,6 +64,13 @@ def test_analyze_default_path_finds_labelled_lines(name, tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     data = json.loads(r.output[r.output.index("{") :])
     got = {ln for a in data["anomalies"] for ln in a["line_numbers"]}
-    # Whether the block that stops 60% into the file was cut short or was just not done yet
-    # cannot be told; every other labelled line must be found, and nothing else.
-    assert got <= truth and len(truth - got) <= (3 if name == "hdfs_sessions.log" else 0)
+    assert got <= truth
+    if name != "hdfs_sessions.log":
+        assert got == truth
+        return
+    # Of a block that went another way, the step that shows it is marked and not all its lines.
+    # Whether the one that stops 60% into the file was cut short or was just not done yet cannot
+    # be told; every other labelled block must be found.
+    lines = (_ROOT / "testlogs" / name).read_text().splitlines()
+    block = {n: re.findall(r"blk_-?\d+", lines[n - 1])[0] for n in truth}
+    assert len({block[n] for n in truth} - {block[n] for n in got}) <= 1
