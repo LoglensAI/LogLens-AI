@@ -106,11 +106,46 @@ def _by(core: str, fmt: str) -> datetime | None:
         return None
 
 
+_ZONE_NAME = re.compile(r"(?<=\d) ?[A-Z]{2,5}$")
+_EPOCH = re.compile(r"1\d{9}\.\d{1,9}")
+_YEAR_FIRST = re.compile(r"(\d{4})[/._](\d\d)[/._](\d\d)[T _](\d{1,2}:\d\d:\d\d)")
+_DAY_FIRST = re.compile(r"(\d\d)[-/. ](\d\d|[A-Z][a-z]{2})[-/. ](\d{4})[ :T](\d{1,2}:\d\d:\d\d)")
+_IN_ONE = re.compile(r"(\d{4})(\d\d)(\d\d)[-T _](\d{1,2}):?(\d{1,2}):?(\d{1,2})(?=\D|$)")
+_MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+_PART_OF_SECOND = re.compile(r"\s{0,3}[:.,](\d{1,9})")
+
+
+def as_iso(text: str) -> str:
+    """Times as some programs write them, in the usual form: 2026.12.25 or 2026/12/25, 25-Dec-2026,
+    25/12/2026 (the day comes first), 20261225-02:14:57:606. Others come back as they are."""
+    if m := _YEAR_FIRST.search(text):
+        year, month, day, clock = m.groups()
+    elif m := _DAY_FIRST.search(text):
+        day, name, year, clock = m.groups()
+        month = f"{_MONTHS[name]:02d}" if name in _MONTHS else name
+        if name.isdigit() and int(name) > 12:  # written the American way
+            day, month = name, day
+    elif m := _IN_ONE.search(text):
+        year, month, day = m[1], m[2], m[3]
+        clock = f"{m[4]}:{int(m[5]):02d}:{int(m[6]):02d}"
+    else:
+        return text
+    part = _PART_OF_SECOND.match(text, m.end())
+    clock = clock if len(clock) == 8 else f"0{clock}"
+    return f"{year}-{month}-{day} {clock}{f'.{part[1][:6]:0<6}' if part else ''}"
+
+
 def parse_ts(value: str) -> datetime | None:
 
     if not value:
         return None
     s = value.strip().strip("[]")
+    if s[-1:].isupper() and (zone := _ZONE_NAME.search(s)):
+        s = s[: zone.start()]
+    if s[4:5] != "-" and not s.isdigit():
+        if _EPOCH.fullmatch(s):
+            return datetime.fromtimestamp(float(s))
+        s = as_iso(s)
     if not s:
         return None
     if s.isdigit():

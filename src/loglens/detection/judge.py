@@ -30,13 +30,21 @@ from loglens.detection.dumps import looks_like_state, tells_a_failure
 from loglens.detection.grouping import program
 from loglens.detection.live_sessions import SessionWatch
 from loglens.detection.normal import alike, unpack
+from loglens.detection.parser import sounds_bad
 from loglens.detection.run import RunConfig, run
 from loglens.detection.sequence import session_of
 from loglens.detection.spans import Spans, duration_of, in_words
 from loglens.detection.taught import PROBLEM, Taught
 from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
-from loglens.domain.scoring import has_failure, is_settled, only_counts, tells_of_none
+from loglens.domain.scoring import (
+    has_catastrophe,
+    has_failure,
+    is_settled,
+    needs_a_hand,
+    only_counts,
+    tells_of_none,
+)
 from loglens.domain.severity import get_severity
 
 if TYPE_CHECKING:
@@ -52,10 +60,13 @@ SAME = 45.0  # seconds in which other words for the same failure wait
 GOES_ON = 60.0  # after the end of that failure; what still comes then is told
 CALM = 90.0  # seconds without an error after which it is over
 BACK_LINES, BACKS = 5, 3  # so many lines, and it is back; told so often in an hour
+MANY_GAPS = 6  # what was away more often comes and goes, and that is no news
 SETTLE = 2.0  # seconds to wait for the line that says what went wrong
 LONG_AGO = 3_600.0
 BACK, MORE = "back after", "times more often than usual"
 ON = "it goes on"
+ROUTINE_HOURS = 5  # an error that was there in so many different hours belongs to this program
+WEEK = 7 * 86_400.0
 WARM = 200  # lines before an INFO line with a failure in it is news
 # Not a failure by itself, but many of these are.
 _TROUBLE = re.compile(
@@ -98,6 +109,9 @@ class Kind:
     strange: bool = False  # the trained model never saw this kind
     peak: int = 0  # most lines in one minute so far
     longest: float = 0.0  # longest silence so far
+    gaps: int = 0  # how often it was away for a while
+    hours: int = 0  # in how many different hours it came
+    hour: int = -1  # the last of them
     seen_minutes: int = 0
     steady: float = 0.0  # share of the minutes in which it came
     last: float = 0.0
@@ -119,6 +133,17 @@ class Kind:
     def text(self) -> str:
         """The key without its level and its program."""
         return self.key[len(self.level) + len(self.service) + 2 :]
+
+    @property
+    def routine(self) -> bool:
+        """It was told, and it still comes hour after hour, as it always did. More of it is told, and
+        so is what kills a program or needs somebody's hand, but not that it is still there."""
+        return (
+            self.hours >= ROUTINE_HOURS
+            and self.severity >= 3
+            and not self.about
+            and not (has_catastrophe(self.text) or needs_a_hand(self.text))
+        )
 
 
 def base_score(severity: int) -> float:
@@ -200,7 +225,7 @@ class Judge:
             self.kinds.move_to_end(key)
             return kind
         severity = get_severity(level)
-        failing = self._fails(entry.message, severity)
+        failing = self._fails(entry.message, severity) or (severity > 4 and sounds_bad(text))
         kind = None
         if severity <= 3 or failing:
             kind = self._same_but_a_name(level, service, text)
@@ -294,6 +319,8 @@ class Judge:
         kind.count += n
         kind.now += n
         kind.last, kind.entry, kind.stopped = now, entry, False
+        if (hour := int(now // 3_600)) != kind.hour:
+            kind.hour, kind.hours = hour, kind.hours + 1
         self.all.count += n
         self.all.now += n
         self.all.last, self.all.stopped = now, False
@@ -363,7 +390,7 @@ class Judge:
     ) -> tuple[float, str, bool] | None:  # fmt: skip
         """(score, reason, does it hold whatever a model says) if it may be worth an alert."""
         # Each time the silence must be twice as long, or what comes daily would be told daily.
-        back = not first and quiet > max(LONG_AGO, 2 * kind.longest)
+        back = not first and quiet > max(LONG_AGO, 2 * kind.longest) and not kind.routine
         if kind.counts:
             return None
         if kind.severity <= 3 or (kind.failing and kind.severity == 4):
@@ -442,6 +469,8 @@ class Judge:
             # A warning that goes on is told once a day; an error more often at first.
             i = kind.times - 1 if kind.severity <= 3 else len(self.remind) - 1
             wait = self.remind[0 if more else min(max(i, 0), len(self.remind) - 1)]
+            if kind.routine and not more and len(self.remind) > 1:
+                wait = max(wait, WEEK)
             # The second line of a rare error is no reminder yet.
             few = (
                 i <= 0
@@ -472,10 +501,11 @@ class Judge:
         and not a reminder of the first one. But what comes and goes all day is no news."""
         if quiet >= CALM:
             kind.again, kind.away = 0, quiet
+            kind.gaps += 1
         kind.again += n
         if kind.told is None or now - kind.told > LONG_AGO:
             kind.backs = 0
-        if kind.severity > 3 or kind.about or kind.again < BACK_LINES or not kind.away or kind.backs >= BACKS:  # fmt: skip
+        if kind.severity > 3 or kind.about or kind.again < BACK_LINES or not kind.away or kind.backs >= BACKS or kind.gaps > MANY_GAPS or kind.routine:  # fmt: skip
             return False
         kind.backs += 1
         return True

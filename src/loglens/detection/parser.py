@@ -3,12 +3,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from functools import lru_cache
 
 from loglens.detection import structured
 from loglens.detection.cloud import map_cloud_json
-from loglens.detection.templates import shape, template_key
+from loglens.detection.templates import plain, shape, template_key
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import is_settled, needs_a_hand, tells_of_none
 
@@ -207,11 +207,20 @@ _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
 def infer_level(text: str) -> str:
+    text = plain(text)
     if (short := _SHORT_LEVEL.match(text)) is not None:
         return _SHORT_LEVELS[short[1]]
+    if (proxy := _PROXY_STATUS.search(text)) is not None:
+        return status_to_level(int(proxy[1]))
     return _level_by_words(shape(text))
 
 
+# Squid: "TCP_MISS/503 322 GET http://...". The number tells how it went.
+_PROXY_STATUS = re.compile(r"\b[A-Z]{3,5}_[A-Z_]{2,40}/(\d{3}) \d{1,15} [A-Z]{1,20} ")
+# "type = fail-over", "error-page": a name, not something that happened.
+_NAMES = re.compile(
+    r"-(?:over|fast|open|safe|back|closed|handler|handling|pages?|logs?|reporting|correction|rate|budget)\b"
+)
 _PROSE = {"alert", "info", "notice", "debug", "trace"}
 
 
@@ -220,6 +229,8 @@ def _level_by_words(text: str) -> str:
     found = None
     for m in _PLAINTEXT_LEVEL_RE.finditer(text):
         word = m.group(1)
+        if word.islower() and _NAMES.match(text, m.end()):
+            continue
         # "closed after an alert", "cannot get user info: error": a word, not the level.
         if word.lower() in _PROSE and not word.isupper() and text[: m.start()].strip(" \t[(<\"'"):
             before = text[m.start() - 1]
@@ -240,9 +251,10 @@ def _level_by_words(text: str) -> str:
 
 
 _SETTING = re.compile(
-    r"[\w)\]]\s*[=:]\s*(?:no|off|false|none|null|disabled|<num>|0+)\W*$", re.IGNORECASE
+    r"[\w)\]]\s*[=:]\s*(?:no|off|false|none|null|disabled|<num>|0+|not set|not defined|unset|undefined)\W*$",
+    re.IGNORECASE,
 )
-SURE = 0.8  # of the default model, to call a line without a level a warning
+SURE = 0.85  # of the default model, to call a line without a level a warning
 
 
 @lru_cache(maxsize=65_536)
@@ -255,6 +267,16 @@ def _level_by_meaning(template: str) -> str:
     from loglens.detection.reads_bad import reads_bad, words
 
     return "WARN" if len(words(template)) >= 3 and reads_bad(template) >= SURE else "INFO"
+
+
+def sounds_bad(template: str) -> bool:
+    """Does a line that its program calls harmless read like a failure? None of the words of the
+    lists has to be in it: "gave up on the order, will not be tried again"."""
+    if _SETTING.search(template[-60:]) or is_settled(template) or tells_of_none(template):
+        return False
+    from loglens.detection.reads_bad import reads_bad, words
+
+    return len(words(template)) >= 4 and reads_bad(template) >= SURE
 
 
 @lru_cache(maxsize=4096)
@@ -432,7 +454,25 @@ def _parse_logfmt(line: str) -> LogEntry:
     )
 
 
+def _parse_learned(line: str, how: dict) -> LogEntry | None:
+    from loglens.detection.layout import read
+
+    found = read(line, how)
+    if found is None:
+        return None
+    return LogEntry(
+        timestamp=found.time,
+        level=found.level,
+        service=found.service or "unknown",
+        message=found.message,
+        raw=line,
+        metadata=dict(found.more),
+    )
+
+
 def _parse_generic(line: str, layout: dict | None = None) -> LogEntry | None:
+    if layout and layout.get("line") and (entry := _parse_learned(line, layout["line"])):
+        return entry
     m = _GENERIC_TS.match(line)
     if not m:
         return None
@@ -481,7 +521,8 @@ MAX_LINE_CHARS = 65_536
 
 def clip_line(line: str) -> str:
     """Cap one log line so a pathological line (a dumped blob, minified bundle)
-    can't swamp parsing, output or memory. Marks how much was dropped."""
+    can't swamp parsing, output or memory. Marks how much was dropped. Without its colours."""
+    line = plain(line)
     if len(line) <= MAX_LINE_CHARS:
         return line
     return f"{line[:MAX_LINE_CHARS]} …[+{len(line) - MAX_LINE_CHARS:,} chars]"
@@ -792,11 +833,14 @@ def _sniff_generic_layout(samples: list[str]) -> dict:
     return {"service_col": service_col, "has_level": has_level}
 
 
-def sniff_format(lines: list[str], sample: int = 200) -> tuple[str, float, dict]:
+def sniff_format(
+    lines: list[str], sample: int = 200, *, learn: bool = True
+) -> tuple[str, float, dict]:
+    """The format, how sure that is, and the layout. ``learn``: also of formats that are unknown."""
     counts: dict[str, int] = {}
     seen: list[tuple[str, str]] = []
     for raw in lines:
-        s = raw.strip()
+        s = plain(raw).strip()
         if not s:
             continue
         f = detect_format(s)
@@ -819,7 +863,21 @@ def sniff_format(lines: list[str], sample: int = 200) -> tuple[str, float, dict]
     layout: dict = {}
     if fmt == "GENERIC":
         layout = _sniff_generic_layout([s for s, f in seen if f == "GENERIC"])
+    if learn and fmt in ("GENERIC", "PLAINTEXT", "UNKNOWN") and (learned := _learned(seen, layout)):
+        fmt, layout = "GENERIC", learned
     return fmt, confidence, layout
+
+
+def _learned(seen: Sequence[tuple[str, str]], layout: dict) -> dict | None:
+    """The order of the fields in lines that are in no known format, where that is of use."""
+    from loglens.detection.layout import learn
+
+    how = learn([s for s, _f in seen if not is_continuation(s)])
+    if how is None or (layout.get("has_level") and not (how.get("service") or how.get("request"))):
+        return None
+    if layout.get("service_col"):
+        return None
+    return {"service_col": False, "has_level": True, "line": how}
 
 
 _CONTINUATION_RE = re.compile(
@@ -865,6 +923,7 @@ class StreamParser:
         the analysis of a whole file does. ``layout`` is None until then."""
         self.forced_fmt = fmt
         self.layout: dict | None = None
+        self.may_learn = True  # also the order of the fields in an unknown format
         self._first: list[str] | None = [] if learn_layout else None
         self.sticky: str | None = fmt
         self.first_format: str | None = None
@@ -927,10 +986,18 @@ class StreamParser:
         fmt = self._format_for(line)
         if self.first_format is None:
             self.first_format = fmt
-        if fmt == "GENERIC" and self._first is not None and self.layout is None:
+        if self._first is not None and self.layout is None and fmt in ("GENERIC", "PLAINTEXT"):
             self._first.append(line.strip())
             if len(self._first) >= LAYOUT_LINES:
-                self.layout, self._first = _sniff_generic_layout(self._first), None
+                first, self._first = self._first, None
+                if fmt == "GENERIC":
+                    self.layout = _sniff_generic_layout(first)
+                if self.may_learn and (
+                    learned := _learned([(s, fmt) for s in first], self.layout or {})
+                ):
+                    self.layout = learned
+        if fmt == "PLAINTEXT" and self.layout is not None and self.layout.get("line"):
+            fmt = "GENERIC"
         entry = parse_line(line, fmt, self.layout)
         if entry is not None and not entry.parsed:
             self.stats["fallback"] += 1

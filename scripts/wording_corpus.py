@@ -1,11 +1,16 @@
 """Log messages of open-source programs, with the level that their developers gave them.
 
-    python scripts/wording_corpus.py messages.jsonl [folder]
+    python scripts/wording_corpus.py messages.jsonl                # the programs of wording_corpus.txt
+    python scripts/wording_corpus.py messages.jsonl candidates.txt # others: owner/name, one per row
 
-Clones the programs of scripts/wording_corpus.txt into ``folder`` (about 9 GB without their
-history) and writes one line for each message: [program, level, message, how often]. The programs
-have licences that allow this (Apache, MIT, BSD, PostgreSQL); files under the GPL, LGPL, CDDL, MPL
-or EPL that some of them contain are left out. ``scripts/train_default_model.py`` learns from it.
+Reads the source code of each program from GitHub without storing it, at the commit that the list
+names, and writes one line for each message: [program, level, message, how often]. It can be
+stopped and started again. Next to it, ``messages.jsonl.programs`` says for each program: commit,
+licence, how many messages, or why it was left out.
+
+Only programs whose own licence file allows it are used (Apache, MIT, BSD, ISC, PostgreSQL, zlib,
+public domain); single files under another licence in them are left out.
+``scripts/train_default_model.py`` learns from it. Needs: pip install google-re2
 """
 
 from __future__ import annotations
@@ -13,11 +18,15 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
+import tarfile
+import time
+import urllib.request
 from collections import Counter
 from multiprocessing import Pool
 from pathlib import Path
+
+import re2
 
 # fmt: off
 LEVELS = {
@@ -47,12 +56,13 @@ C_STYLE: list[tuple[re.Pattern[str], dict[str, str] | None]] = [
  (re.compile(r"\baprint_(error|normal|verbose|naive|debug)(?:_dev|_ifnet)?\s*\("),{"normal":"info","naive":"info"}),
  (re.compile(r"\b(err|warn)x?c?\s*\((?=\s*(?:\d|EX\w*|\"))"),None),
  (re.compile(r"\b(panic|fatal)x?\s*\((?=\s*\")"),None),
+ (re.compile(r"\b(?:[A-Za-z]\w{0,20}_)?(?:log|LOG)_?(fatal|error|warning|warn|info|debug|trace|crit|critical|FATAL|ERROR|WARNING|WARN|INFO|DEBUG|TRACE|CRIT|CRITICAL)[fF]?\s*\((?=\s*\")"),None),
  (re.compile(r"\b(?:TSError|Error|Fatal|Warning|Note|Status)\s*\((?=\s*\")()"),None)]
 
 STR = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'|`([^`]*)`')
 EXC = re.compile(r"\b(?:throw\s+(?:new\s+)?[\w:.]*(?:Exception|Error)\w*|raise\s+[\w.]*(?:Error|Exception|Failure|Timeout|Unavailable)\w*|errors\.(?:New|Errorf|Wrapf?)|fmt\.Errorf|[Pp]anic!?|bail!|anyhow!)\s*\(")
-ENDINGS = {".java", ".scala", ".go", ".py", ".c", ".cc", ".cpp", ".h", ".rs", ".ts", ".js", ".cs", ".rb", ".php"}
-SKIP = re.compile(r"/(?:tests?|testing|examples?|samples?|demos?|docs?|vendor|node_modules|third[_-]?party|contrib|benchmarks?|fixtures|static|dist|webui|ee)/|_test\.|test_|\.min\.|[Tt]ests?\.\w+$",re.I)
+ENDINGS = {".java", ".scala", ".go", ".py", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".ts", ".js", ".mjs", ".cs", ".rb", ".php", ".kt", ".groovy", ".ex", ".exs", ".erl", ".clj", ".lua", ".pl", ".pm", ".swift", ".m", ".dart", ".fs", ".vb"}
+SKIP = re.compile(r"/(?:tests?|testing|spec|specs|__tests__|mocks?|tutorials?|examples?|samples?|demos?|docs?|vendor|node_modules|third[_-]?party|contrib|benchmarks?|fixtures|static|dist|webui|ee)/|_test\.|test_|\.min\.|[Tt]ests?\.\w+$",re.I)
 # fmt: on
 OTHER_LICENCE = re.compile(
     r"GNU (?:Lesser |Library )?General Public|Common Development and Distribution"
@@ -97,68 +107,154 @@ def message(inner: str, ending: str) -> str:
     return "".join(out)
 
 
-def places(text: str, ending: str) -> list[tuple[str | None, int, bool]]:
-    """(level, where the brackets begin, is it LOG(ERROR) << ...)"""
-    out: list[tuple[str | None, int, bool]] = [
-        (LEVELS.get((m[1] or m[2]).lower()), m.end(), False) for m in CALL.finditer(text)
-    ]
-    if ending in (".c", ".cc", ".cpp", ".h"):
-        for pattern, own in C_STYLE:
-            for m in pattern.finditer(text):
-                word = (m[1] or "").lower()
-                level = (own or {}).get(word) or LEVELS.get("fatal" if word == "dfatal" else word)
-                out.append((level, m.end(), pattern.pattern.startswith(r"\bLOG\s")))
-    return out + [("exception", m.end(), False) for m in EXC.finditer(text)]
+# The first look is by RE2, which is a hundred times faster on this and can't look ahead.
+_AHEAD = re.compile(r"\(\?=(\\s\*(?:\(\?:[^()]*\)|\\\"))\)")
+_WORD = re2.compile(rb"(?i)(?:" + _NAMES.encode() + rb")\w{0,10}!?\s{0,20}\(")
+_THROWN = re2.compile(EXC.pattern.encode())
+_IN_C = re2.compile(b"|".join(b"(?:" + _AHEAD.sub(r"\1", c[0].pattern).encode() + b")" for c in C_STYLE))  # fmt: skip
 
 
-def messages_of(folder: str) -> list[tuple[str, str, int]]:
+def places(text: str, data: bytes, ending: str) -> list[tuple[str | None, int, bool]]:
+    """(level, where the brackets begin, is it LOG(ERROR) << ...). One character of ``text`` is one
+    byte of ``data``."""
+    out: list[tuple[str | None, int, bool]] = []
+    last = 0
+    for word in _WORD.finditer(data):
+        if word.start() < last:
+            continue
+        begin = max(0, text.rfind("\n", 0, word.start()) + 1, word.start() - 200)
+        for m in CALL.finditer(text, begin, word.end()):
+            out.append((LEVELS.get((m[1] or m[2]).lower()), m.end(), False))
+            last = m.end()
+    if ending in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".m"):
+        for at in _IN_C.finditer(data):
+            for pattern, own in C_STYLE:
+                if m := pattern.match(text, at.start()):
+                    word = (m[1] or "").lower()
+                    level = (own or {}).get(word) or LEVELS.get(
+                        "fatal" if word == "dfatal" else word
+                    )
+                    out.append((level, m.end(), pattern.pattern.startswith(r"\bLOG\s")))
+                    break
+    return out + [("exception", m.end(), False) for m in _THROWN.finditer(data)]
+
+
+def messages_in(name: str, data: bytes, got: Counter) -> None:
+    """Counts the messages of one source file."""
+    text, ending = data.decode("latin-1"), os.path.splitext(name)[1]
+    if OTHER_LICENCE.search(text[:6000]):
+        return
+    for level, begin, stream in places(text, data, ending):
+        if not level:
+            continue
+        inner = text[begin : text.find(";", begin, begin + 900)] if stream else between_brackets(text, begin)  # fmt: skip
+        said = re.sub(r"\\[nrt]", " ", message(inner, ending))
+        said = re.sub(r"\s+", " ", said.encode("latin-1").decode("utf-8", "replace")).strip()
+        if len(re.findall(r"[A-Za-z]{3,}", said)) >= 2 and len(said) < 600:
+            got[(level, said)] += 1
+
+
+LICENCES = [
+    ("Apache-2.0", r"Apache License\W+Version 2\.0|apache\.org/licenses/LICENSE-2\.0"),
+    ("MIT", r"Permission is hereby granted, free of charge, to any person"),
+    ("BSD", r"Redistributions? (?:and use )?(?:in source and binary|of source code)"),
+    ("ISC", r"Permission to use, copy, modify, and(?:/or)? distribute this software"),
+    ("PostgreSQL", r"PostgreSQL License|Permission to use, copy, modify, and distribute this software and its documentation"),
+    ("Zlib", r"This software is provided 'as-is', without any express or implied"),
+    ("Unlicense", r"This is free and unencumbered software released into the public domain"),
+    ("CC0-1.0", r"CC0 1\.0 Universal"),
+]  # fmt: skip
+NOT_THESE = re.compile(
+    r"GNU (?:AFFERO |LESSER |LIBRARY )?GENERAL PUBLIC LICENSE|Mozilla Public License|Eclipse Public License"
+    r"|Server Side Public License|Business Source License|Elastic License|Commons Clause|Functional Source License"
+    r"|PolyForm|Sustainable Use License|European Union Public",
+    re.IGNORECASE,
+)
+_LICENCE_FILE = re.compile(
+    r"^[^/]+/(?:LICEN[SC]E|COPYING|COPYRIGHT|UNLICENSE)[^/]*$", re.IGNORECASE
+)
+MOST_BYTES = 700_000_000  # of source code in one program
+
+
+def licence_of(texts: dict[str, str]) -> str:
+    """The licence of the program itself, "" if it is none of the ones above."""
+    if not texts:
+        return ""
+    names = {n: next((k for k, rule in LICENCES if re.search(rule, re.sub(r"\s+", " ", t))), "") for n, t in texts.items()}  # fmt: skip
+    if any(NOT_THESE.search(t[:3_000]) for t in texts.values()):
+        return ""
+    return next((k for k in names.values() if k), "")
+
+
+def read(program: str, commit: str = "HEAD") -> tuple[str, str, Counter]:
+    """(commit, licence or why not, messages) of a program on GitHub."""
     got: Counter = Counter()
-    for at, _dirs, files in os.walk(folder):
-        for name in files:
-            path, ending = f"{at}/{name}", os.path.splitext(name)[1]
-            if ending not in ENDINGS or SKIP.search(path) or os.path.islink(path):
-                continue
-            if os.path.getsize(path) > 1_500_000:
-                continue
-            text = Path(path).read_text(encoding="utf-8", errors="replace")
-            if OTHER_LICENCE.search(text[:6000]):
-                continue
-            for level, begin, stream in places(text, ending):
-                if not level:
+    texts: dict[str, str] = {}
+    url = f"https://codeload.github.com/{program}/tar.gz/{commit}"
+    with urllib.request.urlopen(url, timeout=60) as answer:  # noqa: S310
+        with tarfile.open(fileobj=answer, mode="r|gz") as tar:
+            size = 0
+            for item in tar:
+                commit = tar.pax_headers.get("comment", commit)
+                if not item.isfile():
                     continue
-                inner = text[begin : text.find(";", begin, begin + 900)] if stream else between_brackets(text, begin)  # fmt: skip
-                said = re.sub(r"\\[nrt]", " ", message(inner, ending))
-                said = re.sub(r"\s+", " ", said).strip()
-                if len(re.findall(r"[A-Za-z]{3,}", said)) >= 2 and len(said) < 600:
-                    got[(level, said)] += 1
-    return [(level, said, n) for (level, said), n in sorted(got.items())]
+                source = os.path.splitext(item.name)[1] in ENDINGS and item.size <= 1_500_000
+                source = source and not SKIP.search("/" + item.name.partition("/")[2])
+                licence = _LICENCE_FILE.match(item.name) and item.size < 300_000
+                if not (source or licence):
+                    continue
+                fh = tar.extractfile(item)
+                data = fh.read() if fh else b""
+                if licence:
+                    texts[item.name] = data.decode("utf-8", "replace")
+                elif (size := size + len(data)) < MOST_BYTES:
+                    messages_in(item.name, data, got)
+    found = licence_of(texts)
+    return commit, found or "no licence that allows it", got if found else Counter()
 
 
-def clone(program: str, folder: Path) -> Path:
-    to = folder / program.replace("/", "_")
-    if not to.is_dir():
-        url = f"https://github.com/{program}"
-        subprocess.run(
-            ["git", "clone", "-q", "--depth", "1", "--no-tags", url, str(to)], check=True
-        )
-    return to
-
-
-def one(job: tuple[str, Path]) -> tuple[str, list[tuple[str, str, int]]]:
-    program, folder = job
-    return program, messages_of(str(clone(program, folder)))
+def one(job: tuple[str, str]) -> tuple[str, str, str, Counter]:
+    program, commit = job
+    try:
+        return program, *read(program, commit)
+    except Exception as exc:  # noqa: BLE001 — gone, renamed, or the line broke
+        return program, commit, f"{type(exc).__name__}: {exc}"[:120], Counter()
 
 
 def main() -> None:
-    folder = Path(sys.argv[2] if len(sys.argv) > 2 else "wording-src")
-    folder.mkdir(parents=True, exist_ok=True)
-    listed = (Path(__file__).with_suffix(".txt")).read_text(encoding="utf-8").splitlines()
-    programs = [x.split()[0] for x in listed if x and x[0] != "#"]
-    with Pool(2) as pool, open(sys.argv[1], "w", encoding="utf-8") as out:
-        for program, rows in pool.imap(one, [(p, folder) for p in programs]):
-            for level, said, n in rows:
-                out.write(json.dumps([program.replace("/", "_"), level, said, n]) + "\n")
-            print(f"{program}: {len(rows):,}", flush=True)
+    target = Path(sys.argv[1])
+    listed = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).with_suffix(".txt")
+    rows = [x.split() for x in listed.read_text(encoding="utf-8").splitlines() if x and x[0] != "#"]
+    about = target.with_name(target.name + ".programs")
+    done = set()
+    if about.exists():
+        done = {x.split("\t")[0].lower() for x in about.read_text(encoding="utf-8").splitlines()}
+    jobs = [(r[0], r[2] if len(r) > 2 else "HEAD") for r in rows if r[0].lower() not in done]
+    with Pool(int(os.environ.get("JOBS", "3")), maxtasksperchild=20) as pool:
+        with (
+            open(target, "a", encoding="utf-8") as out,
+            open(about, "a", encoding="utf-8") as notes,
+        ):
+            open_ = [(job, pool.apply_async(one, (job,))) for job in jobs]
+            until = time.monotonic() + 900
+            while open_:
+                ready = next((x for x in open_ if x[1].ready()), None)
+                if ready is None and time.monotonic() < until:
+                    time.sleep(0.2)
+                    continue
+                if ready is None:  # nothing came for a quarter of an hour: these hang
+                    print(f"given up: {len(open_)}", flush=True)
+                    pool.terminate()
+                    return
+                until = time.monotonic() + 900
+                open_.remove(ready)
+                program, commit, licence, got = ready[1].get()
+                for (level, said), n in sorted(got.items()):
+                    out.write(json.dumps([program, level, said, n]) + "\n")
+                notes.write(f"{program}\t{commit}\t{licence}\t{len(got)}\n")
+                out.flush()
+                notes.flush()
+                print(f"{program}: {licence}, {len(got):,}", flush=True)
 
 
 if __name__ == "__main__":

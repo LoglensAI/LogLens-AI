@@ -10,6 +10,7 @@ import re
 import signal
 import sys
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
 from urllib.error import URLError
@@ -959,6 +960,8 @@ def _run_parallel(
     model: str = "",
     sort_by: str = "severity",
     learn: bool = True,
+    profile: str = "",
+    state_dir: str = "",
 ) -> None:
     import time as _time
 
@@ -1005,11 +1008,12 @@ def _run_parallel(
             limit=limit,
             model=model,
             answers=known.taught.answers if known else (),
+            proved=known.proved if known else None,
             on_progress=progress,
             on_event=None,
         )
 
-    known = _what_is_known(None) if learn else None
+    known = _learned_without_lines(source, profile, state_dir) if learn else None
 
     # Retry with fewer workers on a total failure: halving concurrency roughly
     # halves peak memory, so an OOM-killed scan usually succeeds on the retry.
@@ -1370,6 +1374,8 @@ def analyze(
             model="" if deep else model_path,
             sort_by=sort_by.strip().lower(),
             learn=learn,
+            profile=profile,
+            state_dir=state_dir,
         )
         return
 
@@ -1383,7 +1389,7 @@ def analyze(
                 "(skips embeddings, timing & the model)[/dim]"
             )
             loop = asyncio.get_running_loop()
-            _known = _what_is_known(None) if learn else None
+            _known = _learned_without_lines(source, profile, state_dir) if learn else None
             with console.status("[bold magenta]⚡ Turbo scanning…[/bold magenta]", spinner="dots"):
                 res = await loop.run_in_executor(
                     None,
@@ -1550,7 +1556,7 @@ def analyze(
         _bkey = _bstore.baseline_key(source, profile)
         _sdir = state_dir or None
         _baseline, learning = _what_was_learned(_bkey, _sdir) if learn else (None, False)
-        _known = _what_is_known(_baseline) if learn else None
+        _known = _what_is_known(_baseline, entries) if learn else None
 
         # --- anomaly detection ---
         from loglens.detection.run import RunConfig, run
@@ -1569,6 +1575,8 @@ def analyze(
             _anom_ids = {id(a) for a in anomalies}
             _flagged_mask = [id(e) in _anom_ids for e in entries]
             _updated = _bstore.update_baseline(_baseline, entries, _flagged_mask)
+            if _known is not None and _known.endings:
+                _updated["endings"] = _known.endings
         else:
             _updated = None
 
@@ -3418,21 +3426,38 @@ def _any_letter() -> None:
             stream.reconfigure(errors="loglens")
 
 
-def _what_is_known(baseline: dict | None) -> Any:
-    """What people said about messages, and what this log always has."""
-    from loglens.application import baseline_store, teaching
-    from loglens.detection.taught import Known, Taught
+def _what_is_known(baseline: dict | None, entries: Sequence[LogEntry] = ()) -> Any:
+    """What people said about messages, what this log always has, and how requests end."""
+    from loglens.application import self_training, teaching
+    from loglens.detection.taught import Taught
 
     try:
         taught = teaching.load()
     except (LogLensError, VaultError, OSError) as exc:
         console.print(f"[yellow]The answers of `loglens teach` can't be used:[/yellow] {_esc(exc)}")
         taught = Taught()
-    return Known(taught, usual=baseline_store.usual_in(baseline))
+    return self_training.knows(baseline, taught, entries)
+
+
+def _learned_without_lines(source: str, profile: str, folder: str | None) -> Any:
+    """For the fast ways to read a log, which do not keep its lines: what was learned before."""
+    from loglens.application import baseline_store
+
+    known = _what_is_known(
+        _what_was_learned(baseline_store.baseline_key(source, profile), folder or None)[0]
+    )
+    known.usual = {}  # "usual" needs a look at how many there are now
+    return known
 
 
 def _say_taught(known: Any, ask: bool) -> None:
     """What the answers did here, or that there is a way to give some."""
+    if known is not None and known.harmless:
+        lines, kinds = sum(known.harmless.values()), len(known.harmless)
+        console.print(
+            f"[dim]Quiet because requests with it end well: {lines:,} line{'s' * (lines != 1)} of "
+            f"{kinds:,} kind{'s' * (kinds != 1)} (loglens analyze --no-learn shows them)[/dim]", highlight=False,
+        )  # fmt: skip
     if known is not None and known.hushed:
         lines, kinds = sum(known.hushed.values()), len(known.hushed)
         console.print(

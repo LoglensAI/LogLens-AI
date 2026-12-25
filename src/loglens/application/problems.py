@@ -16,7 +16,7 @@ from datetime import datetime
 
 from loglens.detection.grouping import AnomalyGroup, program
 from loglens.detection.sequence import session_of
-from loglens.detection.taught import FINE, family_of
+from loglens.detection.taught import FINE, HARMLESS, family_of
 from loglens.detection.templates import key_of, template_key
 from loglens.detection.timeutil import time_of
 from loglens.domain.models import LogEntry
@@ -238,7 +238,9 @@ def left_out(entries: Iterable[LogEntry], anomalies: Iterable[LogEntry]) -> list
     for e in entries:
         if id(e) in told or get_severity(e.level) > 3:
             continue
-        if any(r == FINE or r.startswith("state printed") for r in e.anomaly_reasons or ()):
+        if any(
+            r == FINE or r.startswith((HARMLESS, "state printed")) for r in e.anomaly_reasons or ()
+        ):
             continue
         service = program(e.service)
         key = (e.level, service, key_of(e))

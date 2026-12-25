@@ -6,7 +6,7 @@ LogLens finds problems without training, and it gets better on your system in th
 
 | | What you do | What it gave in our tests (F1) |
 |---|---|---|
-| It learns by itself | Nothing | 0.83 to 0.83, 0.65 to 0.67 |
+| It learns by itself | Nothing | 0.83 to 0.83, 0.65 to 0.67; much more [if requests have an id and a status](#it-learns-from-how-requests-end) |
 | `loglens teach` | Press a key, 10 to 30 times in all | 0.83 to 0.92, 0.87 to 0.94, 0.65 to 0.91 |
 | `loglens train` | Give a file with labels | up to 1.00; see [BENCHMARK.md](BENCHMARK.md#accuracy-after-training) |
 
@@ -23,6 +23,43 @@ It can't talk itself into silence:
 * Messages that are CRITICAL or worse, need somebody's hand (a full disk, a refused login to the database) or read like a failure never become usual by themselves.
 * The same log looked at twice teaches nothing. Without times in the log nothing becomes usual.
 * That something comes all the time does not mean that it is fine. So this way alone changes little, as the table shows. The big step is your answer.
+
+### It learns from how requests end
+
+If the lines of a service carry the id of the request, and one of them says how it ended (`status=500`, `"status": 200`, `completed 201`), the log itself says what matters:
+
+* **A sign of failure**: a message that is there only when requests fail, whatever its level says. It is told.
+* **Harmless**: a warning or an error whose requests end well as often as others. It becomes quiet: `Quiet because requests with it end well: 613 lines of 2 kinds`.
+* A request that took another way than most and got a good answer is no longer told either.
+
+`analyze` does this by itself. To see what it learns, and to have it proved, ask for it:
+
+```
+$ loglens train shop.log
+
+Learned from 525,868 lines in 41 s, without labels
+  11,483 requests ended well, 97 failed
+
+Goes with failures
+  request orders for refresh time out:org.springframework.web.client.ResourceAcces
+    50 of 50 requests with it failed
+...
+Tested on the newest 30%, which it had not seen:
+
+                                  without    with this training
+  failed requests found, of 3            3         3
+  false alarms in good requests        154         0   none left
+  lines told as problems               188        33   82% fewer
+
+It is switched on for this log. Use it: loglens analyze shop.log
+```
+
+If the status is not in the log but in your traces, export them (CSV or JSON lines, with a trace id and a status or an error column):
+`loglens train shop.log --endings traces.csv`. It is only switched on if no failed request gets lost and something gets better. Otherwise it says why, and what would help.
+
+What it can't do: a **new** error is told even if the requests still succeed, because that is how many failures begin. A full disk and other things that need somebody's hand never become
+quiet. Without an id and a status this way teaches nothing, and a log in which every request fails has nothing to compare with. `watch`, `serve` and the agent do not use it yet:
+they tell each kind of problem once and learn what is routine from how often it comes. [Measured on three systems](BENCHMARK.md#learning-from-how-requests-end).
 
 `--no-learn` neither uses nor changes what was learned.
 
@@ -72,10 +109,22 @@ kept encrypted in `~/.loglens`, with secrets masked.
 
 ### The default model
 
-Many logs have no level, and many failures are told in lines marked as information. So LogLens brings a small model (59 KB) that knows what a problem reads like. It learned
-from 456,000 log messages in the source code of 124 open-source programs, where developers say with the level what is a problem, and from phrases about machines and containers. On messages
-of 20 programs that it never saw, it finds 74% of the problems, where a list of words finds 71%, with 67% instead of 65% right. It is numbers only: no pickle, no code, nothing
-to download. `scripts/train_default_model.py` makes it again, and `scripts/wording_corpus.txt` lists the programs and their licenses.
+Many logs have no level, and many failures are told in lines marked as information. So LogLens brings a small model (342 KB) that knows what a problem reads like. It
+is numbers only: no pickle, no code, nothing to download. It learned from
+
+* **1.7 million log messages in the source code of 3,993 open-source programs** (1.49 million different ones), where developers say with the level what is a problem. All of these
+  programs have a license that allows it (Apache-2.0, MIT, BSD, ISC, zlib, Unlicense, CC0). `scripts/wording_corpus.txt` lists each with its license and the commit that was read.
+* **the logs of real servers** (nginx, PostgreSQL, RabbitMQ, ZooKeeper and others), started, used and broken on purpose: 60 million lines of 54 servers. Most of these lines repeat: they
+  are 4,164 different ones, and the 958 in which the server itself writes a level (29 servers) teach something. What makes the model better is many different messages, not many lines.
+* phrases about machines and containers, written by hand.
+
+| Messages of programs that it never saw (157,662) | Right | Found |
+|---|---:|---:|
+| A list of words | 71.5% | 70.2% |
+| The model, 50% sure | 69.4% | 90.6% |
+| The model, 80% sure | 78.5% | 76.3% |
+
+`scripts/train_default_model.py` makes the model again, the same input gives the same file.
 
 ## Train a model in three steps
 

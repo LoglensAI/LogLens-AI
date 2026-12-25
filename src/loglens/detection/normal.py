@@ -79,6 +79,7 @@ def _pack(kind: Kind, now: float, wall: float) -> dict[str, Any]:
     row = {k: round(v, 4) if isinstance(v, float) else v for k, v in row.items()}
     row["peak"] = max(kind.peak, kind.now)
     row["count"], row["seen"] = kind.count, round(wall - (now - kind.last), 1)
+    row["hours"], row["gaps"] = kind.hours, kind.gaps
     if kind.told is not None:
         row["told"] = round(wall - (now - kind.told), 1)
     if kind.spans is not None and kind.spans.total:
@@ -92,6 +93,7 @@ def unpack(kind: Kind, row: dict[str, Any], now: float, wall: float, same_moment
         setattr(kind, k, row[k])
     kind.count = kind.before = int(row["count"])
     kind.last = now if same_moment else now - max(0.0, wall - row["seen"])
+    kind.hours, kind.gaps = int(row.get("hours", 0)), int(row.get("gaps", 0))
     if same_moment:
         kind.times = 0
     elif "told" in row:

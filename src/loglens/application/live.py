@@ -70,6 +70,7 @@ class LiveDetector:
         self._parser = StreamParser(fmt=fmt, learn_layout=True)
         if normal is not None:
             self._parser.layout = normal.layout
+            self._parser.may_learn = not normal.kinds  # or all that is known would look new
         # A name follows the version in use; a model that is given stays as it is.
         self.app, self.models = app, None  # type: str, Follower | None
         if isinstance(model, str):

@@ -37,14 +37,14 @@ When something breaks, the answer is usually in the logs, between a hundred thou
 learns what is normal, finds what is not, and tells you each problem once.
 
 - **Local by design.** The detection runs on your computer, also without internet. Nothing is uploaded and there is no telemetry.
-- **Works on the first log.** No rules, no configuration, no training. About 20 log formats are recognized automatically, and the JSON lines of the
+- **Works on the first log.** No rules, no configuration, no training. About 20 log formats are recognized automatically, the layout of others is learned from the lines, and the JSON lines of the
   common logging libraries: zap, zerolog, logrus, slog, pino, winston, structlog, Logstash, Serilog, .NET, Rust's tracing, OpenTelemetry and more.
-- **Knows what a problem reads like.** A small model that is part of the package learned it from 450,000 log messages of 124 open-source programs. No GPU
-  and no download.
+- **Knows what a problem reads like.** A small model that is part of the package learned it from 1.7 million log messages
+  of 3,993 open-source programs and the logs of real servers that were broken on purpose. No GPU and no download.
 - **Few answers instead of many alerts.** Repeated messages, stack traces and the same crash on many machines become one problem, with how
   often, since when and why it is unusual.
-- **Gets better on your system.** It learns by itself what is always there, `loglens teach` asks you a few yes-or-no questions, and with labels
-  `loglens train` builds your own model in seconds.
+- **Gets better on your system.** It learns by itself what is always there and, from how requests end, which errors do no harm.
+  `loglens train app.log` proves it on your log, without labels. `loglens teach` asks you a few yes-or-no questions.
 - **From the log to the code.** It also finds the line that caused an error and the change that broke a build.
 - **Light.** One `pip install`, 86 MB with everything it needs, and it starts in under half a second.
 

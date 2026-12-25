@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from loglens.detection.taught import Answer
@@ -61,7 +61,9 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
             threshold=payload["threshold"],
         ),
         fmt=fmt,
-        known=Known(Taught(payload["answers"])) if payload["answers"] else None,
+        known=Known(Taught(payload["answers"]), proved=payload["proved"])
+        if payload["answers"] or payload["proved"]
+        else None,
     )
 
     # Supervised head (optional): re-decide the flagged set per slice using the
@@ -203,6 +205,7 @@ def parallel_analyze_file(
     limit: int = 20,
     model: str | None = None,
     answers: Sequence[Answer] = (),
+    proved: Mapping[str, tuple[bool, str]] | None = None,
     on_progress=None,
     on_event=None,
 ) -> dict[str, Any]:
@@ -250,6 +253,7 @@ def parallel_analyze_file(
             "threshold": threshold,
             "model": model or "",
             "answers": list(answers),
+            "proved": dict(proved or {}),
         }
         for s, e in chunks
     ]

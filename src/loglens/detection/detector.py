@@ -14,8 +14,8 @@ from loglens.detection.limits import DEFAULT_MAX_CLUSTER_GROUPS, max_cluster_gro
 from loglens.detection.parameters import parameter_anomaly_scores
 from loglens.detection.rate import rate_burst_scores
 from loglens.detection.safety_floor import safety_floor
-from loglens.detection.sequence import sequence_anomaly_scores
-from loglens.detection.taught import FINE, Known
+from loglens.detection.sequence import sequence_anomaly_scores, session_of
+from loglens.detection.taught import FINE, HARMLESS, Known
 from loglens.detection.templates import TemplateRegistry, parse_timestamp
 from loglens.detection.textvec import unit_rows
 from loglens.domain.models import LogEntry
@@ -512,13 +512,33 @@ def _apply_known(
                 entries[i].metadata["taught"] = True
         else:
             # What is only usual is told again when there is suddenly much more of it.
-            keep = session if why == FINE else np.maximum(session, rate)
-            if why == FINE and (n := int((scores[g.indices] >= limit).sum())):
-                known.hushed[g.template] += n
+            # Requests that took this step ended well: that few of them do is no sign either.
+            proved = why.startswith(HARMLESS)
+            if proved and f"{g.level.upper()}|{g.template}" in known.steady:
+                keep = np.zeros(len(scores))
+            else:
+                keep = session if why == FINE else rate if proved else np.maximum(session, rate)
+            if n := int((scores[g.indices] >= limit).sum()):
+                if why == FINE:
+                    known.hushed[g.template] += n
+                elif proved:
+                    known.harmless[g.template] += n
             low = np.minimum(scores[g.indices], USUAL_STEP)
             scores[g.indices] = np.maximum(keep[g.indices], low)
         for i in g.indices:
             reasons[i] = [why, *reasons[i]]
+
+
+def _unusual_but_well(
+    well: frozenset[str], scores: np.ndarray, reasons: list[list[str]], session: np.ndarray,
+    alone: np.ndarray, entries: Sequence[LogEntry], limit: float,
+) -> None:  # fmt: skip
+    """A request that went another way than most, and got a good answer, is not a problem. Lines
+    that say themselves that something is wrong are told all the same."""
+    for i in np.flatnonzero((session >= limit) & (alone < limit)).tolist():
+        if get_severity(entries[i].level) > 4 and session_of(entries[i]) in well:
+            scores[i] = min(scores[i], USUAL_STEP)
+            reasons[i] = ["another way than most requests, but it ended well", *reasons[i]]
 
 
 def detect(
@@ -744,6 +764,9 @@ def detect(
 
     if known is not None:
         # A line that is fine by itself can still be part of a request that went another way.
+        if known.ended_well:
+            alone = np.maximum(np.maximum(comp_n, comp_c), np.maximum(comp_b, comp_p))
+            _unusual_but_well(known.ended_well, scores, reasons, comp_s, alone, entries, cfg.flag_threshold)  # fmt: skip
         _apply_known(known, registry, scores, reasons, comp_s, comp_b, entries, cfg.flag_threshold)
 
     threshold = cfg.flag_threshold

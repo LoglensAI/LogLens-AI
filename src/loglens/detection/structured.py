@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from loglens.detection.templates import plain
 from loglens.domain.severity import SEVERITY_RANK, canonical_level
 
 _WHEN = ("timestamp", "time", "@timestamp", "ts", "@t", "asctime", "datetime", "date", "timeunixnano", "observedtimestamp", "eventtime")  # fmt: skip
@@ -132,6 +133,7 @@ def read(data: dict[str, Any], line: str) -> tuple[str, str | None, str, str]:
     code = _number(status) or 0
     code = code if 100 <= code < 600 else 0
     text = said if isinstance(said, str) else "" if said is None else json.dumps(said)
+    text = plain(text)
     if code >= 500 and level in (None, "INFO", "DEBUG"):  # "request completed", but how
         level = "CRITICAL" if code in (503, 504) else "ERROR"
         text = f"{text} (status {code})" if text else ""

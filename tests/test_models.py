@@ -188,11 +188,11 @@ def test_any_log_with_a_list_of_problems(tmp_path):
     assert loglens("train", log, "--problems", problems).exit_code == 2
 
 
-def test_a_log_without_labels_is_not_learned(tmp_path):
+def test_a_log_without_labels_says_what_is_missing(tmp_path):
     log = tmp_path / "a.log"
     log.write_text("2026-01-01 INFO x\n" * 20)
     out = loglens("train", log)
-    assert out.exit_code == 1 and "--problems" in out.output
+    assert out.exit_code == 0 and "Not switched on" in out.output
 
 
 def test_training_reads_lines_as_analyze_does(tmp_path, monkeypatch):

@@ -11,6 +11,7 @@ from loglens.detection.detector import (
     DetectionResult,
     DetectorConfig,
     detect,
+    times_of,
 )
 from loglens.detection.embeddings import EmbeddingEngine
 from loglens.detection.taught import Known
@@ -127,7 +128,48 @@ def run(
         raise ValueError(f"unknown mode {cfg.mode!r}; choose one of {', '.join(MODES)}")
     entries = list(entries)
     with no_gc(len(entries)):
-        return _run(entries, cfg, baseline, known)
+        order = in_time(entries)
+        if order is None:
+            return _run(entries, cfg, baseline, known)
+        return _put_back(_run([entries[i] for i in order], cfg, baseline, known), entries, order)
+
+
+UNSORTED = 0.02  # share of the lines that are older than the one before
+
+
+def in_time(entries: Sequence[LogEntry]) -> np.ndarray | None:
+    """The places of the lines in the order of time, None if they are in it. What a log store
+    exports often begins with the newest line, and then every request would look upside down."""
+    if len(entries) < 20:
+        return None
+    step = max(1, len(entries) // 5_000)  # a look at some neighbours tells whether it is needed
+    near = times_of([e for i in range(0, len(entries) - 1, step) for e in entries[i : i + 2]])
+    pairs = near[: len(near) // 2 * 2].reshape(-1, 2)
+    known = pairs[~np.isnan(pairs).any(axis=1)]
+    if len(known) < 0.8 * len(pairs) or (known[:, 1] < known[:, 0]).mean() < UNSORTED:
+        return None
+    times = times_of(entries)
+    good = np.flatnonzero(~np.isnan(times))
+    times = np.interp(np.arange(len(times)), good, times[good])
+    # Lines of the same moment keep their order, or the opposite one in a log from new to old.
+    order = np.arange(len(times))
+    if (known[:, 1] < known[:, 0]).sum() > (known[:, 1] > known[:, 0]).sum():
+        order = order[::-1]
+    return order[np.argsort(times[order], kind="stable")]
+
+
+def _put_back(done: DetectionResult, entries: list[LogEntry], order: np.ndarray) -> DetectionResult:
+    """The result for the lines in the order in which they were given."""
+    place = np.empty(len(order), dtype=np.int64)
+    place[order] = np.arange(len(order))
+    done.entries = entries
+    done.scores, done.flagged = done.scores[place], done.flagged[place]
+    if len(done.labels) == len(order):
+        done.labels = done.labels[place]
+    done.reasons = [done.reasons[i] for i in place.tolist()] if len(done.reasons) == len(order) else done.reasons  # fmt: skip
+    for group in done.groups:
+        group.entry_indices = [int(order[i]) for i in group.entry_indices]
+    return done
 
 
 def _run(

@@ -22,7 +22,8 @@ layers may be used by all: `_vault` (encryption), `_policy` (the rule file), `_n
 
 ## From a line to a problem
 
-1. **Read** (`detection/parser.py`). The first 500 lines decide the format; about 20 are known. Lines of a stack trace join the line before them.
+1. **Read** (`detection/parser.py`). The first 500 lines decide the format; about 20 are known. Of others, `layout.py` learns the order of the fields: where the time, the level,
+   the program and the request are. Colours are taken out, and a log that is not in the order of time is judged in it. Lines of a stack trace join the line before them.
    Every way into LogLens reads lines with these functions, so that `train`, `benchmark` and `analyze` see the same.
 2. **Forms** (`templates.py`). Numbers, ids, addresses and paths are taken out. A million lines are often a few hundred forms, and nearly
    all work is done once per form.
@@ -36,6 +37,11 @@ layers may be used by all: `_vault` (encryption), `_policy` (the rule file), `_n
 
 `--turbo` skips the signals that need the whole log in memory. `--deep` compares meanings with a neural model instead of words.
 A model of `loglens train` (`log_model.py`, `boost.py`: word weights, then decision trees) decides instead of the 0.70.
+
+**What is known** (`taught.py`) changes the score at the end: what people said, what is usual (`baseline_store.py`), and how requests ended. `outcome.py` counts for each kind of message
+the requests that ended well and that failed; `application/self_training.py` learns from the first part of a log and proves the effect on the rest.
+
+**The default model** (`reads_bad.py`) says how much a message reads like a problem: for lines without a level, and live for INFO lines without any of the known words.
 
 ## Live detection
 
@@ -55,6 +61,7 @@ far it got. The SDK (`interface/handler.py`) puts a line into a queue and return
 `infrastructure/log_store.py`. New lines go to a journal, encrypted batch by batch, before the sender gets its answer. When a journal is full, a
 helper process at low priority turns it into a block (`log_block.py`): lines of the same form together, the changing parts in columns,
 compressed, encrypted. Each part of a block has a small filter of its words, so a search opens only what can fit.
+All journals together keep at most 128 MB in memory: with hundreds of programs, the biggest become blocks earlier.
 
 ## Design decisions
 

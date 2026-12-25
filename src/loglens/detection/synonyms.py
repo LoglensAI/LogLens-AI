@@ -210,6 +210,9 @@ def detect_unknown_word(word: str, synonyms: dict[str, str] | None = None) -> st
     return word.lower()
 
 
+WORTH_KEEPING = 500  # kinds of messages; fewer are learned faster than a file is read
+
+
 class _Words(dict):
     """token -> normalised token, worked out once per distinct token."""
 
@@ -341,7 +344,8 @@ class SynonymLearner:
             fingerprint += (
                 ":" + hashlib.sha1(repr(times).encode(), usedforsecurity=False).hexdigest()
             )
-        if self._load_cache(fingerprint):
+        kept = len(messages) >= WORTH_KEEPING
+        if kept and self._load_cache(fingerprint):
             return
 
         self.learned = {}
@@ -413,7 +417,8 @@ class SynonymLearner:
             if best:
                 self.learned[rare] = best
 
-        self._save_cache(fingerprint)
+        if kept:
+            self._save_cache(fingerprint)
 
     def get_all_synonyms(self) -> dict[str, str]:
         if self._merged is None or self._merged[0] is not self.learned:

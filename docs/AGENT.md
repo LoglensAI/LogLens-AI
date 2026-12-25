@@ -36,7 +36,7 @@ moment can be there twice.
 
 It learns what is normal for each program and tells you when that changes: errors of a new kind, errors that come far more often or are back,
 steps that take longer, a line or a whole program that has stopped, and requests that take another way than the rest. [What is told, and when](DOCUMENTATION.md#watch).
-The same problem comes once, then again after 5 minutes, half an hour, three hours and each day, with the number of lines since then; at most 30
+The same problem comes once, then again after 5 minutes, half an hour, three hours and each day, with the number of lines since then. An error that was there in five different hours belongs to the program: it is told again when there is much more of it, or after a week; at most 30
 messages an hour.
 
 What is normal is kept over a restart (encrypted, in `~/.loglens/usual`), so an update of LogLens does not bring all known errors again.

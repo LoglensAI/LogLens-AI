@@ -39,6 +39,7 @@ from loglens.infrastructure.log_block import (
 
 BLOCK_LINES = 65_536
 BLOCK_BYTES = 16 * 1024 * 1024
+MAX_OPEN = 128 * 1024 * 1024  # bytes of the unfinished journals of all programs together
 MAX_BEHIND = 128 * 1024 * 1024  # bytes of full journals that may wait to be made blocks
 MAX_LINE = 1024 * 1024
 _SAFE = re.compile(r"[^\w.-]+", re.ASCII)
@@ -328,6 +329,7 @@ class LogStore:
         self.folder = Path(folder) if folder else _vault.home() / "logs"
         self._lock = threading.RLock()
         self._journals: dict[str, _Journal] = {}
+        self._appends = 0
         self._stored: dict[Path, _Stored] = {}
         self._open: OrderedDict[Path, Block] = OrderedDict()  # recently searched
         self._waiting: dict[Path, _Journal] = {}  # full journals that are being made blocks
@@ -350,6 +352,21 @@ class LogStore:
             journal.append(times, blob)
             if journal.lines >= BLOCK_LINES or journal.bytes >= BLOCK_BYTES:
                 self._full(app, journal)
+            self._appends += 1
+            if self._appends % 32 == 0:
+                self._not_too_much()
+
+    def _not_too_much(self) -> None:
+        """Hundreds of programs with a half-full journal each would fill the memory: the biggest
+        ones become blocks earlier."""
+        open_ = sum(j.bytes for j in self._journals.values())
+        if open_ <= MAX_OPEN:
+            return
+        for app, journal in sorted(self._journals.items(), key=lambda kv: -kv[1].bytes):
+            open_ -= journal.bytes
+            self._full(app, journal)
+            if open_ <= 0.9 * MAX_OPEN:
+                return
 
     def _full(self, app: str, journal: _Journal) -> None:
         self._waiting[journal.path] = journal

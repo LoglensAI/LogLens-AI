@@ -101,7 +101,16 @@ def file_format(path: str) -> tuple[str, dict, bool] | None:
         return None
     fmt, _sure, layout = sniff_format(head[:500])
     keyed = sum(extract_session_key(s) is not None for s in head)
-    return fmt, layout, keyed >= 0.5 * len(head)
+    return fmt, layout, keyed >= 0.5 * len(head) and _in_time(head, fmt, layout)
+
+
+def _in_time(lines: list[str], fmt: str, layout: dict) -> bool:
+    """Turbo reads the pieces of a file side by side, so it can only compare how sessions went when
+    the lines are in the order of time."""
+    from loglens.detection.parser import parse_line
+    from loglens.detection.run import in_time
+
+    return in_time([e for x in lines if (e := parse_line(x, fmt, layout)) is not None]) is None
 
 
 _PIECE = 4 << 20  # bytes that are looked at in one go
@@ -272,7 +281,7 @@ def score_templates(
     if total == 0:
         return []
     from loglens.detection.detector import COUNTS, TAUGHT_BAD, USUAL_STEP
-    from loglens.detection.taught import FINE
+    from loglens.detection.taught import FINE, HARMLESS
 
     threshold = threshold_for(sensitivity)
     # Per-level totals let the policy judge "rare within this level".
@@ -326,8 +335,10 @@ def score_templates(
         if only_counts(t.sample):
             t.score = min(t.score, COUNTS)
         if known is not None and (said := known.about(t.level, t.template)) is not None:
-            if said[1] == FINE and t.is_anomaly():
+            if t.is_anomaly() and said[1] == FINE:
                 known.hushed[t.template] += t.count
+            elif t.is_anomaly() and said[1].startswith(HARMLESS):
+                known.harmless[t.template] += t.count
             t.score = max(t.score, TAUGHT_BAD) if said[0] else min(t.score, USUAL_STEP)
             t.reasons = [said[1], *t.reasons]
     out.sort(key=lambda t: (-t.score, t.level, t.service, t.template))

@@ -85,6 +85,8 @@ def session_of(entry: LogEntry) -> str | None:
     """The id of the request or job that a line belongs to. Structured logs have it in a field of
     its own, so it is not in the message."""
     message, raw = entry.message, entry.raw
+    if (request := (entry.metadata or {}).get("request")) and isinstance(request, str):
+        return request  # the layout of the lines says which value it is
     if raw and '"' in raw and not raw.endswith(message) and "blk_" not in message:
         m = _TRACE_RE.search(raw)
         if m and not _NOTHING.issuperset(m.group(1)):

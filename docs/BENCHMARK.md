@@ -15,10 +15,10 @@ computer. You can repeat it with the commands below.
 | HDFS, 5,636 blocks (109,080 lines) | 0.901 | 1.000 | **0.948** | 0.948 | |
 | HDFS, 7,940 blocks (104,815 lines) | 0.928 | 0.492 | **0.643** | 0.643 | 0.076 |
 | BGL, lines 50,001 to 100,000 of the sample | 0.732 | 1.000 | **0.845** | 0.882 | 0.057 |
-| BGL, lines 1 to 50,000 of the sample | 0.849 | 0.998 | **0.918** | 0.923 | 0.670 |
+| BGL, lines 1 to 50,000 of the sample | 0.858 | 0.998 | **0.923** | 0.923 | 0.670 |
 | BGL, public 2,000 lines | 0.493 | 1.000 | **0.661** | 0.734 | 0.426 |
-| Thunderbird, 131,704 lines | 0.753 | 0.997 | **0.858** | 0.898 | |
-| Thunderbird, 131,704 other lines | 0.365 | 0.999 | **0.535** | 0.789 | |
+| Thunderbird, 131,704 lines | 0.760 | 0.997 | **0.862** | 0.904 | |
+| Thunderbird, 131,704 other lines | 0.435 | 0.999 | **0.606** | 0.797 | |
 
 HDFS and Thunderbird are cut from [Loghub](https://github.com/logpai/loghub)'s full logs. HDFS is counted by block, the others by line.
 
@@ -29,10 +29,10 @@ loglens benchmark benchmarks/BGL_2k.log --format bgl              # the public 2
 
 ### Limits of these numbers
 
-* **It finds nearly everything, but it can be noisy.** In the last row 6 of 10 alarms are wrong. Most of these lines are warnings and errors that the operators of
+* **It finds nearly everything, but it can be noisy.** In the last row more than half of the alarms are wrong. Most of these lines are warnings and errors that the operators of
   Thunderbird did not put on their list. If you see that on your log, `--turbo`, [`loglens teach`](TRAINING.md#without-labels) or training help.
 * The rows without a remark were used while the detector was made. The first one was looked at once, at the end, and nothing was changed after it. The last one was unused
-  too until its false alarms were looked at to lower them: it had F1 0.450 before. The [shop in Kubernetes](#a-shop-in-kubernetes-with-broken-programs) is the newer test on unseen logs.
+  too until its false alarms were looked at to lower them: it had F1 0.450 before. How sure the default model has to be (85%) was set on messages of programs that it never saw, not on these logs. The [shop in Kubernetes](#a-shop-in-kubernetes-with-broken-programs) is the newer test on unseen logs.
 * In the HDFS sample of 7,940 blocks, 138 of the 313 bad ones have the same lines as good blocks. Without training, no tool can reach a recall over 0.56 there.
 * BGL's labels follow the operators' alert list. Of the 413 false alarms in the first half, 383 are FATAL lines that are not on
   it, such as "Error loading ...: No such file or directory". They count as wrong here. You may want to see them.
@@ -47,6 +47,28 @@ JSON (471 MB):
   the card that could not be charged, the ads that did not come.
 * It finds 5 of the 6 faults in the code. The sixth leaves no error in the log. The other 18 faults slow down the processor or the network, and the log says nothing about them either.
 * On 23 August (2,235,346 lines, not looked at before) it lists 23 problems. 22 are failures, one is a healthy line. It finds 7 of the 8 faults in the code.
+
+### A company with 300 services
+
+`python scripts/enterprise_sim.py messages.jsonl 300 3 11 --fast` makes up a company for three days: 300 services that write real messages of real programs in six formats, with
+day and night, routine warnings and errors, rushes and deployments. Then things break. Two such companies, 11.7 million lines:
+
+| | Found | Median wait |
+|---|---:|---:|
+| New error | **24 of 24** | under a minute |
+| Crash loop | **24 of 24** | under a minute |
+| Everything takes much longer | **24 of 24** | 3 minutes |
+| A known error, far more often | **23 of 24** | under a minute |
+| A service stops | **18 of 23** | 5 minutes |
+| A failure that is only said in INFO lines | **16 of 24** | under a minute |
+| Alerts that were not about one of these, after the first half day | **0.15 and 0.20** for each service a day | |
+
+* The services that stopped unnoticed write less than one line a minute: there LogLens can't tell a stop from a pause.
+* While it learns, in the first twelve hours, it tells about three things for each service.
+* This is a simulation. The messages are real, the accidents are made up.
+
+**The server under load.** 300 programs send at once over HTTP to `loglens serve` on two processor cores, which also run the senders: 39,000 lines a second for four minutes, none refused, 242 MB
+of memory for the server and about 230 MB for its helper, both without growing. Killed with `kill -9` and started again, all 9,653,500 lines were there.
 
 ## A shop in Kubernetes with broken programs
 
@@ -101,7 +123,7 @@ detector without training:
 |---|---:|---:|---:|---:|
 | BGL, lines 1 to 50,000, tested on 35,000 | 0.993 | 1.000 | **0.997** | 0.917 |
 | BGL, all 100,000 lines, tested on 70,000 | 0.801 | 1.000 | **0.890** | 0.718 |
-| Thunderbird, tested on 92,193 | 0.906 | 0.996 | **0.949** | 0.861 |
+| Thunderbird, tested on 92,193 | 0.914 | 0.996 | **0.953** | 0.861 |
 | Thunderbird, the other lines | 0.585 | 0.998 | **0.738** | 0.522 |
 
 ### Learning without labels
@@ -117,6 +139,28 @@ with what the labels say.
 
 Recall never fell. In the second row, 30 answers took the false alarms from 7,561 lines to 1,457.
 
+### Learning from how requests end
+
+[Without labels](TRAINING.md#it-learns-from-how-requests-end). What is counted here comes from the traces of the same requests: which failed, and which ended well.
+
+**A system that was not used for development**: the web service of [GAIA](https://github.com/CloudWise-OpenSource/GAIA-DataSet), 480,000 lines of July 2021. It learned from the first 70%:
+
+| The newest 30% | Without | With |
+|---|---:|---:|
+| Failed requests found, of 2,922 | 781 | **2,922** |
+| Lines told of requests that ended well | 168 | 168 |
+
+**Train Ticket**, a shop with 40 services ([DeepTraLog](https://github.com/FudanSELab/DeepTraLog)), which was used to make this. It learned from one day (141,047 lines); all other days and
+faults are new to it. For the healthy days, what it would know from a status in the log was given:
+
+| | Lines told without | With | Failed requests found |
+|---|---:|---:|---:|
+| Four healthy days, 766,637 lines | 851 | **47** | 3 of 3 |
+| Three faults with failing requests (F03, F05, F06) | 10,699 | 10,699 | 5,009 of 5,009 |
+| Two faults that slow the shop down or lose orders, while requests still succeed (F01, F02) | 7,340 | 5,941 | none failed |
+
+On the same days without a status in the log, training changed nothing on the newest part. LogLens said so and left it off.
+
 ## Live detection
 
 The same labelled logs, replayed line by line in their own time, as `loglens watch` sees them. *Right* is the share of alerts that are about a problem, *found* the
@@ -124,9 +168,9 @@ share of problems that were told. "Before" is the last state without these rules
 
 | | Alerts | before | Right | before | Found | before |
 |---|---:|---:|---:|---:|---:|---:|
-| BGL, lines 1 to 50,000 (1.7 days) | **27** | 148 | **56%** | 12% | **91%** | 82% |
-| BGL, lines 50,001 to 100,000 | **16** | 192 | **63%** | 6% | **100%** | 100% |
-| HDFS, 7,940 blocks | **24** | 11 | **87%** | 100% | **47%** | 2% |
+| BGL, lines 1 to 50,000 (1.7 days) | **25** | 148 | **52%** | 12% | **91%** | 82% |
+| BGL, lines 50,001 to 100,000 | **10** | 192 | **60%** | 6% | **100%** | 100% |
+| HDFS, 7,940 blocks | **26** | 11 | **87%** | 100% | **47%** | 2% |
 
 A made-up web program with day and night, rare errors, a worker and jobs, about 217,000 lines in three days:
 

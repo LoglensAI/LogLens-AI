@@ -186,7 +186,7 @@ What it tells, each problem once:
 | A request, job or block (lines with an id) that took other steps than the rest | when it is clear, after 200 of them |
 | What your trained model calls a problem (`--model`) | at once or after a few seconds |
 
-If it goes on, it is told again after 5 minutes, half an hour, three hours, and then once a day, with the number of lines since. Lines that a crash prints
+If it goes on, it is told again after 5 minutes, half an hour, three hours, and then once a day, with the number of lines since. An error that came in five different hours is routine for this program: then once a week, or when there is much more of it. Lines that a crash prints
 about its state belong to the crash. How right it is: [BENCHMARK.md](BENCHMARK.md#live-detection).
 
 Ctrl-C (or `kill`) ends it, stops the command, and prints a summary.
