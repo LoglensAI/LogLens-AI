@@ -8,13 +8,13 @@ _JAVA = re.compile(r"at (?P<func>[\w$.<>]+)\((?P<file>[\w$.]+\.\w+):(?P<line>\d+
 _NODE = re.compile(
     r"at (?:(?P<func>[^\s(]+) )?\(?(?P<file>(?:/|\.|[A-Za-z]:\\)[^\s():]+):(?P<line>\d+)(?::\d+)?\)?"
 )
-# Path patterns start only at a path-run boundary (same matches); otherwise a long
-# run of path characters is rescanned from every position, which is quadratic.
-_GO = re.compile(r"(?<![\w./-])(?P<file>[\w./-]+\.go):(?P<line>\d+)")
-_GENERIC = re.compile(
-    r"(?<![\w./\\-])"
-    r"(?P<file>(?:[\w./\\-]*[/\\])?[\w.-]+\.(?:py|js|ts|go|rb|java|rs|c|cc|cpp|h|hpp|php|cs|kt|scala|swift|ex|exs)):(?P<line>\d+)"
-)
+# "shop/cart.go:12". Whole words of path characters are taken one after the other, and then looked
+# at: one pattern for all of it would have to try many ways to read a long run of them.
+_WORD = re.compile(r"[\w./\\-]+")
+_LINE_NUMBER = re.compile(r":(\d+)")
+_SOURCE = frozenset(
+    "py js ts go rb java rs c cc cpp h hpp php cs kt scala swift ex exs".split()
+)  # fmt: skip
 _FRAME_HINT = re.compile(r'^\s*(?:at |File ")|^\s*\.{3}|Traceback|Caused by:')
 _LIB_HINT = re.compile(
     r"(site-packages|dist-packages|/usr/lib|node_modules|/lib/python|runtime|<frozen)"
@@ -57,20 +57,33 @@ def _mk(lang: str, m: re.Match, raw: str) -> Frame:
     )
 
 
+def _source_line(raw: str) -> Frame | None:
+    """The first file of source code with a line number."""
+    for word in _WORD.finditer(raw):
+        number = _LINE_NUMBER.match(raw, word.end())
+        if number is None:
+            continue
+        name, dot, ending = word[0].replace("\\", "/").rpartition("/")[2].rpartition(".")
+        if name and dot and ending in _SOURCE:
+            lang = "go" if ending == "go" else "generic"
+            return Frame(file=word[0], line=int(number[1]), lang=lang, raw=raw.strip())
+    return None
+
+
 def extract_frames(text: str) -> list[Frame]:
     frames: list[Frame] = []
     if not text:
         return frames
     for raw in text.splitlines() or [text]:
-        for lang, pat in (("python", _PY), ("java", _JAVA), ("node", _NODE), ("go", _GO)):
+        for lang, pat in (("python", _PY), ("java", _JAVA), ("node", _NODE)):
             m = pat.search(raw)
             if m:
                 frames.append(_mk(lang, m, raw))
                 break
         else:
-            m = _GENERIC.search(raw)
-            if m:
-                frames.append(_mk("generic", m, raw))
+            frame = _source_line(raw)
+            if frame is not None:
+                frames.append(frame)
     return frames
 
 
