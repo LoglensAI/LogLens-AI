@@ -3,6 +3,8 @@ name: Platforms
 # programs, and a real Grafana that asks LogLens. This takes longer than CI, so it runs after a merge, once a week, or by hand
 # (Actions, Platforms, Run workflow). It publishes nothing.
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   schedule:
