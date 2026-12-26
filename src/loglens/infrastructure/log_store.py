@@ -406,6 +406,37 @@ class LogStore:
             self._journals[app] = _Journal(folder / f"new-{number:010d}.journal")
         return self._journals[app]
 
+    def close_journals(self) -> list[tuple[str, int]]:
+        """End all journals, so that what is here now stays as it is: (program, number of a piece)."""
+        with self._lock:
+            for app in self.apps():
+                self._journal(app)
+            for app, journal in list(self._journals.items()):
+                if journal.lines:
+                    self._full(app, journal)
+            return [
+                (app, p.number)
+                for app in self.apps()
+                for p in reversed(self._pieces(app))
+                if isinstance(p, _Stored) or p.lines
+            ]
+
+    def piece(self, app: str, number: int) -> Iterator[tuple[bytes, np.ndarray]]:
+        """The lines of a piece as they are stored, some megabytes at a time. Nothing when it was
+        deleted because of its age."""
+        found = next((p for p in self._pieces(app) if p.number == number), None)
+        if found is None:
+            return
+        if isinstance(found, _Stored):
+            block = found.block()
+            for at in range(0, block.n, 10_000):
+                rows = np.arange(at, min(at + 10_000, block.n))
+                lines = [escape(x) for x in block.lines(rows)]
+                yield b"\n".join(lines) + b"\n", np.asarray(block.times[rows], dtype=np.int64)
+        elif found.lines:
+            times, blob = found.everything()
+            yield blob, times
+
     def behind(self) -> int:
         """How many bytes wait to be made blocks. They are on disk, and in memory for searching."""
         with self._lock:

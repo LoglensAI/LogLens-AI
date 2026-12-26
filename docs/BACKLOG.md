@@ -13,7 +13,7 @@ Known gaps, so that nobody has to find them. Ideas are welcome in the [issues](h
 ## Next
 
 - Users, roles and single sign-on for `loglens serve`.
-- More than one server, and logs on object storage.
+- More than two servers that share the work, and logs on object storage.
 - On-call schedules, silence for planned work, and limits that adjust themselves ([ALERTS.md](ALERTS.md#what-it-cant-do)).
 - Encrypting `metrics.db` and the memory of `run`. Today: file permissions and an encrypted disk.
 - Single traces. Today they become metrics and errors.

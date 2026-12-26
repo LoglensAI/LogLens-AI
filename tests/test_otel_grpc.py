@@ -8,6 +8,7 @@ import random
 import socket
 import struct
 import threading
+import time
 
 import h2.config
 import h2.connection
@@ -223,3 +224,18 @@ def test_nonsense_ends_only_its_own_connection(server):
 def test_a_port_that_is_taken_stays_with_its_owner(server):
     with pytest.raises(OSError):
         also_on(server, server.second.server_address[1], grpc=True)
+
+
+def test_the_server_does_not_hang_up_on_a_sender_that_still_speaks(server, monkeypatch):
+    """Closed with unread data in it, a connection is reset, and on macOS the sender may then not
+    get the answer that was on its way."""
+    monkeypatch.setattr("loglens.application.collector.MAX_CONNECTIONS", 1)
+    client = Client(server.server_address[1])
+    assert client.call(logs("shop", "a")) == otel_grpc.OK
+    while client.read():
+        pass
+    assert client.left
+    for _ in range(5):  # a reset would show from the second one on
+        client.sock.sendall(b"still speaking")
+        time.sleep(0.05)
+    client.sock.close()

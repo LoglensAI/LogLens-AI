@@ -170,6 +170,11 @@ class MetricsStore:
             if self._db().execute(seen, (series, *span)).fetchone()
         ]
 
+    def oldest(self) -> float | None:
+        """The time of the oldest sample."""
+        row = self._db().execute("SELECT min(ts) FROM samples").fetchone()
+        return row[0] / 1000 if row and row[0] is not None else None
+
     def stats(self) -> dict[str, float]:
         db = self._db()
         return {

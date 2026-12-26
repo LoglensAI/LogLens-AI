@@ -98,6 +98,7 @@ It took 90 MB of memory and 0.1% of a processor in our test with a few container
 | File | |
 |---|---|
 | [`loglens.yaml`](../deploy/kubernetes/loglens.yaml) | The server: keeps, searches, tells, answers Grafana |
+| [`pair.yaml`](../deploy/kubernetes/pair.yaml) | Instead of `loglens.yaml`: two servers that keep the same |
 | [`agent.yaml`](../deploy/kubernetes/agent.yaml) | One agent per node, which follows all pods and sends to the server |
 | [`sidecar.yaml`](../deploy/kubernetes/sidecar.yaml) | Inside one pod, for a program that writes to a file |
 
@@ -114,7 +115,7 @@ tries it in your test cluster.
 loglens agent start --docker --to https://logs.example.com     # only collect here, keep it there
 ```
 
-with `LOGLENS_SEND_TOKEN` of the server. Use https outside of your own network: the token goes with every message.
+with `LOGLENS_SEND_TOKEN` of the server. With [two servers](ENTERPRISE.md#two-servers): `--to https://logs-a.example.com,https://logs-b.example.com`. Use https outside of your own network: the token goes with every message.
 
 ## Search
 
@@ -135,4 +136,4 @@ missing. `--no-logs` only looks at the lines and keeps none.
 
 ## Limits
 
-One server, no cluster, no second copy. About 300,000 lines a second on two processor cores. In [ENTERPRISE.md](ENTERPRISE.md) is what that means for you.
+One server, or [two that keep the same](ENTERPRISE.md#two-servers). No cluster that shares the work. About 300,000 lines a second on two processor cores. In [ENTERPRISE.md](ENTERPRISE.md) is what that means for you.

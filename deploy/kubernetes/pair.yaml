@@ -1,0 +1,167 @@
+# Two LogLens servers that keep the same: when one is away, nothing is lost and the other one tells.
+# Use this file instead of loglens.yaml, not together with it.
+#
+#   kubectl create namespace loglens
+#   kubectl -n loglens create secret generic loglens \
+#     --from-literal=token=$(openssl rand -hex 24) --from-literal=key=$(openssl rand -base64 32)
+#   kubectl -n loglens apply -f pair.yaml
+#
+# Programs in the cluster then use LOGLENS_URL=http://loglens.loglens:9464 and the same token; the
+# service sends each of them to one of the two. Each needs the processor and the disk of a single
+# server. If one loses its disk, delete its volume claim and its pod: it gets everything again.
+# For other clusters or the internet put an ingress with TLS in front of it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loglens
+data:
+  # The rules of docs/ENTERPRISE.md. A typing error in here stops LogLens on purpose.
+  policy.toml: |
+    [network]
+    # The two servers. Add hooks.slack.com, your OTLP address, ...
+    allow = ["loglens-0.loglens-pair", "loglens-1.loglens-pair"]
+    [ai]
+    enabled = false
+    [data]
+    require-encryption = true
+    require-own-key = true
+    keep-days = 90
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loglens
+  labels: {app: loglens}
+spec:
+  replicas: 2                  # a pair: not more
+  serviceName: loglens-pair
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {app: loglens}
+  template:
+    metadata:
+      labels: {app: loglens}
+    spec:
+      automountServiceAccountToken: false
+      affinity:                # on two machines, if there are two
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {app: loglens}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: loglens
+          image: loglensai/loglens:latest   # write a version here, better its digest
+          args: ["serve", "--host", "0.0.0.0", "--keep-days", "15", "--peer", "http://loglens-{other}.loglens-pair:9464"]
+          env:
+            - name: LOGLENS_TOKEN
+              valueFrom: {secretKeyRef: {name: loglens, key: token}}
+            - name: LOGLENS_SEND_TOKEN      # for agent.yaml; leave it out without agents
+              valueFrom: {secretKeyRef: {name: loglens-send, key: token, optional: true}}
+            - name: LOGLENS_KEY_FILE
+              value: /run/loglens/key
+            - name: LOGLENS_STATE_DIR
+              value: /data/state
+          ports:
+            - {name: http, containerPort: 9464}
+            - {name: otel-grpc, containerPort: 4317}
+            - {name: otel-http, containerPort: 4318}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+            - {name: policy, mountPath: /etc/loglens, readOnly: true}
+            - {name: key, mountPath: /run/loglens, readOnly: true}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: policy
+          configMap: {name: loglens}
+        - name: key
+          secret:
+            secretName: loglens
+            defaultMode: 0440
+            items: [{key: key, path: key}]
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi
+---
+# The names under which the two find each other.
+apiVersion: v1
+kind: Service
+metadata:
+  name: loglens-pair
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app: loglens}
+  ports:
+    - {name: http, port: 9464, targetPort: http}
+---
+# Kubernetes itself never stops both at the same time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: loglens
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: loglens}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loglens
+spec:
+  selector: {app: loglens}
+  ports:
+    - {name: http, port: 9464, targetPort: http}
+    - {name: otel-grpc, port: 4317, targetPort: otel-grpc}
+    - {name: otel-http, port: 4318, targetPort: otel-http}
+---
+# Only the namespace of Grafana and namespaces with the label loglens=client may talk to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loglens
+spec:
+  podSelector:
+    matchLabels: {app: loglens}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {loglens: client}
+        - podSelector:
+            matchLabels: {app: loglens-agent}
+        - podSelector:
+            matchLabels: {app: loglens}
+      ports:
+        - {port: http}
+        - {port: otel-grpc}
+        - {port: otel-http}

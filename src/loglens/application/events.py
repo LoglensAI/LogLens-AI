@@ -119,9 +119,11 @@ def _ask(path: str, data: dict[str, Any] | None = None, timeout: float = 10) -> 
     headers = {"Content-Type": "application/json"}
     if os.environ.get("LOGLENS_TOKEN"):
         headers["Authorization"] = f"Bearer {os.environ['LOGLENS_TOKEN']}"
-    url = os.environ["LOGLENS_URL"].rstrip("/") + path
+    servers = _net.Servers(os.environ["LOGLENS_URL"])
     body = None if data is None else json.dumps(data).encode()
-    with _net.urlopen(urllib.request.Request(url, body, headers), timeout=timeout) as answer:
+    with servers.ask(
+        lambda url: urllib.request.Request(url + path, body, headers), timeout=timeout
+    ) as answer:
         return json.loads(answer.read(64 * 1024 * 1024))
 
 

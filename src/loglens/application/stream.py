@@ -131,7 +131,7 @@ class StreamWatch:
         self.total += len(lines)
         for i in sorted(read):
             judge.measure(read[i][1], read[i][0], now, out)
-        self._sessions(lines, forms, now)
+        self._sessions(lines, forms, read, now)
         if self._deeper:
             newest = [read[i] for i in sorted(read)[-SAMPLE:]]
             self._sample.extend(newest)
@@ -164,18 +164,20 @@ class StreamWatch:
         self.judge.tick(now, out)
         return out
 
-    def _sessions(self, lines: list[bytes], forms: list[bytes], now: float) -> None:
+    def _sessions(
+        self, lines: list[bytes], forms: list[bytes], read: dict[int, tuple[LogEntry, Kind]], now: float
+    ) -> None:  # fmt: skip
         """A session needs all of its lines, not a sample of them."""
         watch = self.judge.sessions
         if watch is None:
             return
-        for line, form in zip(lines, forms, strict=True):
+        for i, form in enumerate(forms):
             kind = self._forms.get(form)
             if kind is None:
                 continue
             if watch.skips():
                 continue
-            e = self._entry(line)
+            e = read[i][0] if i in read else self._entry(lines[i])
             if e is not None:
                 weight = base_score(kind.severity) if kind.severity <= 3 or kind.failing else 0.0
                 watch.add(e, template_key(e.message), now, weight)

@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,15 @@ def serve(
         False, "--from-start", help="Also read what is in the files already."
     ),
     to: str = typer.Option(
-        "", "--to", help="Only collect here, and send everything to this LogLens server."
+        "",
+        "--to",
+        help="Only collect here, and send everything to this LogLens server. Two that keep the same: A,B.",
+    ),
+    peer: str = typer.Option(
+        "",
+        "--peer",
+        help="Address of a second LogLens server that also has --peer with the address of this one. "
+        "Both keep everything, and one tells when the other is away.",
     ),
     scrape: list[str] = typer.Option(
         [], "--scrape", help="A /metrics page to read regularly. Repeat for more."
@@ -175,6 +184,20 @@ def serve(
     except RulesError as exc:
         ui.stop(str(exc), 2)
     collector.rules = watching.watcher.as_prometheus
+    pair = None
+    if peer:
+        from loglens.application.pair import Pair
+
+        try:
+            pair = Pair(
+                peer, os.environ.get("LOGLENS_TOKEN", ""), logs, store,
+                note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False),
+                most=int(max_gb * 2e8),
+            )  # fmt: skip
+        except (ValueError, OSError) as exc:
+            ui.stop(f"--peer: {exc}", 2)
+        collector.pair, watching.gate = pair, pair.tell
+        pair.on_away = lambda text: on_anomaly("loglens", _serious(text))
     try:
         server = make_server(
             collector, host, port, os.environ.get("LOGLENS_TOKEN", ""), tuple(allow_origin), cert,
@@ -198,6 +221,10 @@ def serve(
                 for url in scrape:
                     collector.scrape(url)
                 collector.flush()
+                if pair is not None:
+                    now = pair.status()
+                    collector.metrics.gauge("loglens_copy_behind_seconds", now["behind_seconds"])
+                    collector.metrics.gauge("loglens_peer_answers", float(now["answers"]))
                 small(again=True)
                 if forward:
                     _forward(forward, store, every)
@@ -212,6 +239,9 @@ def serve(
     worker = threading.Thread(target=collector.work, args=(stop,), daemon=True, name="loglens-look")
     worker.start()
     threading.Thread(target=regular, daemon=True, name="loglens-regular").start()
+    copying = threading.Thread(target=pair.run, args=(stop,), daemon=True) if pair else None
+    if copying:
+        copying.start()
     threading.Thread(target=watching.run, args=(stop,), daemon=True, name="loglens-rules").start()
     for one in servers:
         threading.Thread(
@@ -219,17 +249,27 @@ def serve(
         ).start()
     address = f"{'https' if cert else 'http'}://{host}:{server.server_address[1]}"
     try:
-        _collect(followers, collector.lines, stop, f"LogLens listens on {address}")
+        _collect(followers, collector.followed, stop, f"LogLens listens on {address}")
     finally:
         stop.set()
         for one in servers:
             one.shutdown()
             one.server_close()
         worker.join(20)
+        if copying:
+            copying.join(5)
         places.save()
         collector.flush()
         collector.board.save(force=True)
         store.close()
+
+
+def _serious(text: str) -> Any:
+    from loglens.domain.models import Anomaly
+
+    return Anomaly(
+        level="ERROR", score=0.95, message=text, service="loglens", reasons=["level ERROR"]
+    )
 
 
 def _collect(followers: list[Any], sink: Any, stop: threading.Event, said: str) -> None:
@@ -248,13 +288,13 @@ def _collect(followers: list[Any], sink: Any, stop: threading.Event, said: str) 
 def _sender(url: str) -> Any:
     """A sink that sends lines to another LogLens, or raises ConnectionError."""
     import gzip
-    from urllib.parse import quote
 
     from loglens import _net
 
     token = os.environ.get("LOGLENS_SEND_TOKEN") or os.environ.get("LOGLENS_TOKEN", "")
-    where = urllib.parse.urlsplit(url)
-    if token and where.scheme != "https" and where.hostname not in ("localhost", "127.0.0.1", "::1"):  # fmt: skip
+    servers = _net.Servers(url)
+    wheres = [urllib.parse.urlsplit(one) for one in servers.all]
+    if token and any(w.scheme != "https" and w.hostname not in ("localhost", "127.0.0.1", "::1") for w in wheres):  # fmt: skip
         ui.err.print("[yellow]The token and your logs travel readable to all in between. Use https outside of a private network.[/yellow]")  # fmt: skip
     headers = {"Content-Type": "application/json", "Content-Encoding": "gzip"}
     if token:
@@ -267,11 +307,9 @@ def _sender(url: str) -> Any:
                 for line, t in zip(lines[a:b], times[a:b], strict=True)
             ]
             body = gzip.compress(json.dumps(rows).encode(), 1)
-            request = urllib.request.Request(
-                f"{url.rstrip('/')}/v1/lines?app={quote(app)}", body, headers
-            )
+            request = partial(_lines_to, app=app, body=body, headers=headers)
             try:
-                with _net.urlopen(request, timeout=30) as answer:
+                with servers.ask(request, timeout=30) as answer:
                     answer.read(1_000)
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
@@ -284,6 +322,10 @@ def _sender(url: str) -> Any:
                 raise ConnectionError(f"{url}: {exc}") from None
 
     return send
+
+
+def _lines_to(url: str, app: str, body: bytes, headers: dict[str, str]) -> urllib.request.Request:
+    return urllib.request.Request(f"{url}/v1/lines?app={urllib.parse.quote(app)}", body, headers)
 
 
 def _portions(lines: list[bytes], many: int = 5_000, large: int = 4_000_000) -> Iterator[tuple[int, int]]:  # fmt: skip

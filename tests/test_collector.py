@@ -479,3 +479,21 @@ def test_a_turn_is_given_back_after_a_mistake(server):
     for _ in range(SENDERS_AT_ONCE + 2):
         assert ask(server, "POST", "/v1/samples", "no json")[0] == 400
     assert ask(server, "POST", "/v1/samples", {"samples": []})[0] == 202
+
+
+def test_senders_wait_while_too_much_is_not_looked_at(tmp_path, monkeypatch):
+    from loglens.application import collector as module
+
+    monkeypatch.setattr(module, "WAITING", 1_000)
+    collector = Collector(MetricsStore(tmp_path / "m.db"))
+    collector.looking = True
+    collector._waiting.put("a", b"x" * 900)
+    threading.Timer(0.3, lambda: collector._waiting.get(0)).start()
+    began = time.monotonic()
+    collector.check_room()
+    assert 0.2 < time.monotonic() - began < 0.9
+    collector._waiting.put("a", b"x" * 900)
+    monkeypatch.setattr(module, "PAUSE", 0.1)
+    began = time.monotonic()
+    collector.check_room()  # nobody looks: it does not wait for ever
+    assert time.monotonic() - began < 0.5

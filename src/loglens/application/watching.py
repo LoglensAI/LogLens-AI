@@ -78,6 +78,7 @@ class Watching:
         """``tell``: the server's own output. ``default``: channels for rules that name none."""
         self.store, self.logs, self.file = store, logs, file
         self._say, self._default, self._note = tell, list(default), note
+        self.gate: Callable[[Callable[[], None]], None] = lambda say: say()  # see pair.Pair.tell
         self._stamp = self._mtime()
         rules = load(file) if file is not None else Rules()
         self.watcher = Watcher(rules, store.select, self._told, self._count)
@@ -107,6 +108,9 @@ class Watching:
         return float(sum(self.logs.count(query, app or None, since=since, until=until).values()))
 
     def _told(self, rule: Rule, a: Anomaly) -> None:
+        self.gate(lambda: self._tell(rule, a))
+
+    def _tell(self, rule: Rule, a: Anomaly) -> None:
         self._say(a.service, a)
         senders = [self._senders[c] for c in rule.channels or self._senders if c in self._senders]
         for s in senders or self._default:

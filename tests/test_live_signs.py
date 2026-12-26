@@ -537,5 +537,5 @@ def test_silence_is_told_early_when_there_never_was_a_pause():
 
     steady = [(t * 5.0, f"INFO [api] request {t} done") for t in range(180 * 12)]
     assert minutes_until_told(steady) <= 2.7
-    pauses = [r for r in steady if not 3_000 <= r[0] < 3_100]  # it once was silent for 100 seconds
-    assert 5.0 <= minutes_until_told(pauses) <= 5.6
+    pauses = [r for r in steady if not 3_000 <= r[0] < 3_200]  # it once was silent for 200 seconds
+    assert 4.3 <= minutes_until_told(pauses) <= 5.0

@@ -84,7 +84,7 @@ day and night, routine warnings and errors, rushes and deployments. Then things 
 | Crash loop | **12 of 12** | under a minute |
 | Everything takes much longer | **12 of 12** | 2 minutes |
 | A known error, far more often | **11 of 12** | under a minute |
-| A service stops | **11 of 11** | 6 minutes |
+| A service stops | **11 of 11** | 6 minutes, 3 since the last change |
 | A failure that is only said in INFO lines | **12 of 12** | under a minute |
 | Alerts that were not about one of these, after the first half day | **0.16** for each service a day | |
 
@@ -99,12 +99,24 @@ day and night, routine warnings and errors, rushes and deployments. Then things 
 | 300 programs, 9 minutes | 14,800 | all | 30 ms | 0.2 s | 520 MB, not growing |
 | 300 programs | 32,800 | all | 25 ms | 0.4 s | 480 MB |
 | 3,000 programs | 14,500 | 86%, errors first | 26 ms | 0.3 s | 820 MB after 90 seconds |
-| 300 programs, as much as they can | 91,800 | about half, errors first | 0.3 s | 0.5 s, slowest 2.9 s | 660 MB |
-| the same, killed twice with `kill -9` | 79,400 | about half, errors first | 0.3 s | 0.6 s, slowest 4.6 s | 820 MB |
+| 300 programs, as much as they can | 58,700 | all | 0.8 s | 0.9 s, slowest 3.0 s | 470 MB |
+| the same, killed twice with `kill -9` | 43,800 | all | 0.9 s | 1.1 s, slowest 4.2 s | 540 MB |
+| two servers that keep the same, both on this machine, as much as they can | 34,600 | all | 1.3 s | 1.3 s, slowest 4.3 s | 470 MB each |
 
 * Nothing that was confirmed was lost or stored twice, in all of them. After `kill -9` it answered again within half a second.
-* When more comes than it can look at, it still stores all of it, looks at warnings and errors first, and says how many lines it did not look at (`log_lines_not_checked`). Beyond that it answers 429,
-  and the sender tries again.
+* When more comes than it can look at, senders wait up to a second for their answer, so they slow down by themselves. If that is not enough, it still stores all of it, looks at warnings and errors
+  first, and says how many lines it did not look at (`log_lines_not_checked`). Beyond that it answers 429, and the sender tries again.
+
+**Two servers** ([how](ENTERPRISE.md#two-servers)). Eight programs send to both, which run on one machine. Then we kill one of them, and later destroy one with its disk:
+
+| | Lines sent | Missing on A or B | Twice |
+|---|---:|---:|---:|
+| B killed with `kill -9`, away for 12 seconds | 243,200 | 0 | 0, and 0 to 400 when repeated |
+| A lost with its disk, a new and empty one after 40 seconds | 654,400 | 0 | 0, and 400 when repeated |
+
+A line is there twice when its server was killed after it had stored it, but before it could answer: then the sender sends it again.
+
+The programs went on with the other server by themselves. After half a minute the one that was left said that the other is away, and told everything from then on.
 
 ## A shop in Kubernetes with broken programs
 
@@ -210,7 +222,8 @@ share of problems that were told. "Before" is the last state without these rules
 
 * **One crash is one alert.** When errors came together before and come together again, the first one is told and names the others. They count as found here, because the alert names them.
 * **HDFS:** half of its bad blocks go wrong only after the 26 minutes that are replayed. Until then they look like thousands of good ones, and nothing could tell them apart. Of the others, 90% are told.
-* **BGL:** most alerts that count as wrong are real failures that are not on the operators' list, such as `rts internal error`, or a user's program that does not exist.
+* **BGL:** most alerts that count as wrong are real failures that are not on the operators' list, such as `rts internal error`, or a user's program that does not exist. No rule can know that
+  they do not matter there, but a person can: with six answers in `loglens teach`, 65% of the alerts in the first half are right instead of 48%, and nothing more is missed.
 
 A made-up web program with day and night, rare errors, a worker and jobs, about 217,000 lines in three days:
 
@@ -222,8 +235,8 @@ A made-up web program with day and night, rare errors, a worker and jobs, about 
 | The API and its database take three times as long | after 3 minutes | not told |
 | A known error, 25 times as often | after 6 minutes | after 1.5 minutes, among 60 other alerts |
 | Three retries for each request | after 0.1 minutes | after 1.7 minutes, among 53 |
-| A worker stops | after 6 minutes | not told |
-| Everything stops | after 3.5 minutes, with `serve` 5.5 | not told |
+| A worker stops | after 4.3 minutes | not told |
+| Everything stops | after 3 minutes, with `serve` up to 5.5 | not told |
 
 `serve` and `agent` give nearly the same (within two alerts, and one minute). They look at 150,000 to 230,000 lines a second of a stream, `watch` at 17,000.
 
@@ -288,7 +301,7 @@ What to know about it:
   Repeat it with the current one before you rely on it.
 * LogLens looks at every line for problems while it takes it in. OpenObserve stores it, and finds only what you wrote a rule for.
   That is where the processor time goes.
-* OpenObserve runs on many servers and object storage, has users and roles, traces and its own dashboards. LogLens is one server
+* OpenObserve runs on many servers and object storage, has users and roles, traces and its own dashboards. LogLens is one server, or two that keep the same
   and shows logs and metrics in Grafana. For terabytes a day, OpenObserve is the right choice.
 
 ```bash

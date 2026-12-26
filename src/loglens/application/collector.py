@@ -28,6 +28,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from email.message import Message
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from typing import Any
@@ -35,7 +36,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from loglens import _net
 from loglens._version import __version__
-from loglens.application import log_api, otel_grpc, rules
+from loglens.application import log_api, otel_grpc, pair, rules
 from loglens.application.board import Board, of_events, overview, read_patterns
 from loglens.application.events import EventStore, apps
 from loglens.application.helper import Helper, Looker
@@ -70,10 +71,13 @@ SENDING = (
     "/v1/events", "/v1/samples", "/v1/metrics", "/v1/logs", "/v1/traces", "/v1/lines",
     "/_bulk", "/loki/api/v1/push", "/api/v1/write",
 )  # fmt: skip
+COPIED = (*SENDING, "/v1/problems/done", "/v1/fixed")  # what the other server gets too
 _BULK = re.compile(r"(?:/([\w.*-]{1,100}))?/_bulk")
 _JSON = re.compile(r"/api/[\w.-]{1,100}/([\w.-]{1,100})/_(json|multi|bulk)")  # OpenObserve's form
 IDLE_EVERY = 5.0  # seconds
 WAITING = 64 << 20  # bytes of lines that may wait for the detector
+SLOWER = 0.5  # share of that from which senders wait too, each for at most so many seconds:
+PAUSE = 1.0  # better they send a little slower than lines that nobody looks at
 SEVERE = {LEVELS.index(x) for x in ("fatal", "error", "warn") if x in LEVELS}
 AT_ONCE = 4 << 20  # and of one program that it gets in one go
 
@@ -172,7 +176,8 @@ class Pile:
     def __init__(self) -> None:
         self._of: OrderedDict[str, list[bytes]] = OrderedDict()
         self._bytes = 0
-        self._news = threading.Condition()
+        lock = threading.RLock()
+        self._news, self._room = threading.Condition(lock), threading.Condition(lock)
 
     def put(self, name: str, blob: bytes, most: int = 0) -> bool:
         with self._news:
@@ -182,6 +187,11 @@ class Pile:
             self._bytes += len(blob)
             self._news.notify()
             return True
+
+    def wait_for_room(self) -> None:
+        with self._room:
+            if self._bytes > SLOWER * WAITING:
+                self._room.wait_for(lambda: self._bytes <= SLOWER * WAITING, PAUSE)
 
     def get(self, timeout: float) -> tuple[str, bytes] | None:
         with self._news:
@@ -195,6 +205,7 @@ class Pile:
             if n < len(blobs):
                 self._of[name] = blobs[n:]  # behind the others
             self._bytes -= size
+            self._room.notify_all()
             return name, b"\n".join(blobs[:n])
 
     def empty(self) -> bool:
@@ -220,6 +231,7 @@ class Collector:
         self._models = Follower(models, by_name=by_name) if models or by_name else None
         self._looked = time.monotonic()
         self._waiting = Pile()
+        self.looking = False  # does ``work`` run?
         self.skipped = 0  # lines that were stored but not looked at, because too many came
         self.metrics = Metrics(job="loglens")
         self.per_app: dict[str, Metrics] = {}
@@ -227,7 +239,52 @@ class Collector:
         self._detectors: dict[str, LiveDetector] = {}
         self._lock = threading.Lock()
         self.board = Board()
+        self.pair: pair.Pair | None = None  # the other server, when there are two
+        self._copy = threading.local()  # what is known about the copy that is being applied
         self.rules: Callable[[str], dict[str, Any]] | None = None  # what the alert rules say
+
+    def now(self) -> float:
+        """When this came: for a copy, when it came to the other server."""
+        return getattr(self._copy, "when", None) or time.time()
+
+    def _aloud(self, say: Callable[[], None]) -> None:
+        if getattr(self._copy, "old", False):
+            return  # the other server has told it
+        if self.pair is None:
+            say()
+        else:
+            self.pair.tell(say)
+
+    def followed(self, app: str, lines: list[bytes], times: list[float]) -> int:
+        """Lines of a file or a container that this server follows itself."""
+        n = self.lines(app, lines, times)
+        if self.pair is not None:
+            self.pair.keep_lines(app, lines, times)
+        return n
+
+    def apply(self, r: pair.Record, answer: Callable[[pair.Record], None]) -> None:
+        """A copy from the other server. ``answer`` does what a request to its path would do."""
+        path = r.head.get("path")
+        self._copy.when = r.when
+        self._copy.old = time.time() - r.when > pair.OLD
+        try:
+            if path == "lines":
+                self.check_room()
+                blob, stamps = pair.read_lines(r.body, int(r.head["n"]), 4 * MAX_BODY)
+                self.keep(str(r.head["app"]), pair.split_lines(blob), (stamps / 1000).tolist())
+            elif path == "piece" and self.logs is not None:
+                self.check_room()
+                name, _m = self.app(str(r.head["app"]))
+                self.logs.append_blob(
+                    name, *pair.read_lines(r.body, int(r.head["n"]), 4 * MAX_BODY)
+                )
+            elif path == "samples":
+                rows = json.loads(zlib.decompressobj().decompress(r.body, 4 * MAX_BODY))
+                self.store.append((str(a), dict(b), float(c), float(d)) for a, b, c, d in rows)
+            elif path != "nothing":
+                answer(r)
+        finally:
+            self._copy.when, self._copy.old = None, False
 
     def app(self, name: str) -> tuple[str, Metrics]:
         name = _text(name, 80).strip() or "unknown"
@@ -239,14 +296,15 @@ class Collector:
             return name, self.per_app.setdefault(name, Metrics(job=name))
 
     def event(self, app: str, raw: dict[str, Any]) -> dict[str, Any]:
-        event = clean_event(raw, time.time())
+        event = clean_event(raw, self.now())
         name, metrics = self.app(app)
         entry = EventStore(name).record({**event, "from": "collector"})
         place = event["cause"] or event["broke"]
         where = f"{_file_name(place)}:{place['line']}" if place else ""
         metrics.count("loglens_errors", error=event["kind"], where=where)
         if self.on_error is not None and (entry["count"] == 1 or entry.get("came_back")):
-            self.on_error(name, entry)
+            told = self.on_error
+            self._aloud(lambda: told(name, entry))
         return entry
 
     def log(self, app: str, level: str, message: str, when: float) -> None:
@@ -272,7 +330,7 @@ class Collector:
             if get_severity(a.level) <= 4 or sort_of(a.reasons) in SHOWN:
                 self.board.add(name, a)
             if self.on_anomaly is not None:
-                self.on_anomaly(name, a)
+                self._aloud(partial(self.on_anomaly, name, a))
 
     # -- many lines at once ---------------------------------------------------- #
 
@@ -288,6 +346,8 @@ class Collector:
             return 0
         if self.logs is not None:
             self.logs.append(name, lines, times)
+        if getattr(self._copy, "old", False):
+            return len(lines)  # the other server looked at them when they were new
         blob = b"\n".join(lines)
         if not self._waiting.put(name, blob):
             # Far more than can be looked at: then at least warnings and errors are.
@@ -303,6 +363,8 @@ class Collector:
         packed, and in the end all of them would be lost."""
         if self.logs is not None and self.logs.behind() > MAX_BEHIND:
             raise Busy("LogLens is behind with storing. Send this again in a moment.")
+        if self.looking:
+            self._waiting.wait_for_room()
 
     def work(self, stop: threading.Event, process: bool = True) -> None:
         """Runs in a thread of its own: finds what is unusual, and packs full journals.
@@ -310,6 +372,7 @@ class Collector:
         The computing happens in a second process, so that taking lines in stays quick."""
         pool = Helper(**self._how) if process else None
         seal_at, end = 0.0, 0.0
+        self.looking = True
         try:
             while not stop.is_set() or not self._waiting.empty():
                 if stop.is_set():
@@ -335,6 +398,7 @@ class Collector:
                 except Exception:  # noqa: BLE001 — the next batch may be fine
                     logger.exception("looking at log lines failed")
         finally:
+            self.looking = False
             if pool:
                 pool.close()
             else:
@@ -390,7 +454,7 @@ class Collector:
         self._tell(_name, metrics, found)
 
     def otel(self, kind: str, body: bytes, content_type: str) -> None:
-        data, now = otlp.decode(body, kind, content_type), time.time()
+        data, now = otlp.decode(body, kind, content_type), self.now()
         if kind == "metrics":
             self.store.append(s for s in self._otlp.samples(data, now) if s[3] == s[3])
         elif kind == "logs":
@@ -571,7 +635,9 @@ class _Handler(BaseHTTPRequestHandler):
     origins: tuple[str, ...]
     slots: threading.BoundedSemaphore
     turns: threading.BoundedSemaphore
+    for_copies: threading.BoundedSemaphore
     sends = turn = False
+    raw = b""  # what a sender sent, as it came
     raw_requestline: bytes
     rfile: io.BufferedReader
 
@@ -618,6 +684,14 @@ class _Handler(BaseHTTPRequestHandler):
         return next((known for known in self.origins if known == given), "")
 
     def _send(self, code: int, body: bytes, kind: str = "application/json") -> None:
+        if self.sends and code < 300 and self.collector.pair is not None:
+            # Before the sender hears that it was taken: from then on it is safe on this disk.
+            head = {
+                k: v for k in ("Content-Type", "Content-Encoding") if (v := self.headers.get(k))
+            }
+            number = self.collector.pair.keep({"path": urlsplit(self.path).path.rstrip("/"), "query": urlsplit(self.path).query, "head": head}, self.raw)  # fmt: skip
+            self._done()
+            self.collector.pair.wait_for(number)
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -658,7 +732,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise BadRequest("damaged pieces") from None
 
     def _body(self) -> bytes:
-        body = self._raw_body()
+        self.raw = body = self._raw_body()
         self._my_turn()
         how = self.headers.get("Content-Encoding", "").lower()
         if how in ("gzip", "deflate"):
@@ -691,7 +765,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.turn = False
             self.turns.release()
 
-    def _raw_body(self) -> bytes:
+    def _raw_body(self, most: int = 0) -> bytes:
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             if self.headers.get("Content-Length"):  # two sizes: somebody is playing tricks
                 self.close_connection = True
@@ -706,7 +780,7 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.close_connection = True
             raise BadRequest("Content-Length is missing", 411) from None
-        if not 0 <= size <= MAX_BODY:
+        if not 0 <= size <= (most or MAX_BODY):
             self.close_connection = True
             raise BadRequest("too large", 413)
         return self.rfile.read(size)
@@ -748,6 +822,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.sends = True
             self._my_turn()
             self.collector.otel(kind, body, "application/x-protobuf")
+            if self.collector.pair is not None:
+                number = self.collector.pair.keep({"path": f"/v1/{kind}", "head": {"Content-Type": "application/x-protobuf"}}, body)  # fmt: skip
+                self._done()
+                self.collector.pair.wait_for(number)
             return otel_grpc.OK, ""
         except (Busy, BadRequest) as exc:
             return otel_grpc.AWAY, str(exc)
@@ -798,12 +876,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if not self.slots.acquire(timeout=5):
+        # Senders that wait for the other server must not keep the copies of that server out.
+        slots = self.for_copies if path == "/v1/copy" else self.slots
+        if not slots.acquire(timeout=5):
             self.close_connection = True
             self._json(503, {"status": "error", "error": "too busy"})
             return
         self.sends = self.command == "POST" and bool(
-            path in SENDING or _BULK.fullmatch(path) or _JSON.fullmatch(path)
+            path in COPIED or _BULK.fullmatch(path) or _JSON.fullmatch(path)
         )
         try:
             self._route(path, parts.query)
@@ -827,7 +907,7 @@ class _Handler(BaseHTTPRequestHandler):
             )
         finally:
             self._done()
-            self.slots.release()
+            slots.release()
 
     def _route(self, path: str, query: str) -> None:
         if path == "/api/v1/write" and self.command == "POST":
@@ -851,6 +931,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, {})
             else:
                 self._send(200, b"", "application/x-protobuf")
+        elif path == "/v1/copy" and self.command == "POST" and self.collector.pair is not None:
+            self._copies(self.collector.pair)
+        elif path == "/v1/peer" and self.command == "GET" and self.collector.pair is not None:
+            self._json(200, self.collector.pair.status())
         elif path == "/v1/events" and self.command == "POST":
             self._events()
         elif self.collector.logs is not None and self._log_part(path, query):
@@ -885,6 +969,34 @@ class _Handler(BaseHTTPRequestHandler):
                 self._body()
             raise BadRequest("there is nothing here", 404, "not_found")
 
+    def _copies(self, mine: pair.Pair) -> None:
+        sender = re.sub(r"\W", "", self.headers.get("X-LogLens-From", ""))[:32]
+        if not sender:
+            raise BadRequest("who sends this?")
+        data = self._raw_body(2 * MAX_BODY + (1 << 20))
+        if self.headers.get("X-LogLens-To", "") != mine.id:
+            self._json(200, {"id": mine.id, "got": 0, "all": False, "version": __version__})
+            return
+        try:
+            got, whole = mine.take(sender, data, lambda r: self.collector.apply(r, self._again)) if sender != mine.id else (0, True)  # fmt: skip
+        except (ValueError, KeyError, TypeError, zlib.error) as exc:
+            raise BadRequest(f"damaged copies: {exc}") from None
+        self._json(200, {"id": mine.id, "got": got, "all": whole, "version": __version__})
+
+    def _again(self, r: pair.Record) -> None:
+        """Do what this request did at the other server."""
+        path, query = str(r.head["path"]), str(r.head.get("query", ""))
+        if not (path in COPIED or _BULK.fullmatch(path) or _JSON.fullmatch(path)):
+            logger.warning("a copy for %r was left out", path[:80])
+            return
+        twin = _Copy(self.collector, path, query, dict(r.head.get("head") or {}), r.body)
+        try:
+            twin._route(path, query)
+        except Busy:
+            raise
+        except Exception as exc:  # noqa: BLE001 — it will not be better next time
+            logger.warning("a copy for %s could not be applied: %s", path[:80], exc)
+
     def _api(self, path: str, args: dict[str, list[str]]) -> Any:
         if path in ("rules", "alerts") and self.collector.rules is not None:
             return self.collector.rules(path)
@@ -916,7 +1028,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _log_part(self, path: str, query: str) -> bool:
         """Everything about log lines. False when the path is about something else."""
-        logs, now = self.collector.logs, time.time()
+        logs, now = self.collector.logs, self.collector.now()
         assert logs is not None
         args = parse_qs(query, max_num_fields=100)
         app = args.get("app", [""])[0]
@@ -1041,6 +1153,27 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(202, {"accepted": self.collector.store.append(good)})
 
 
+class _Copy(_Handler):
+    """A request that the other server took in, without a connection: the same code applies it."""
+
+    def __init__(
+        self, collector: Collector, path: str, query: str, head: dict[str, str], body: bytes
+    ) -> None:
+        self.collector, self.command = collector, "POST"
+        self.path = f"{path}?{query}" if query else path
+        self.headers = Message()
+        for name in ("Content-Type", "Content-Encoding"):
+            if name in head:
+                self.headers[name] = str(head[name])
+        self._sent = body
+
+    def _raw_body(self, most: int = 0) -> bytes:
+        return self._sent
+
+    def _send(self, code: int, body: bytes, kind: str = "application/json") -> None:
+        pass
+
+
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
@@ -1098,6 +1231,7 @@ def make_server(
         "collector": collector, "token": token, "send_token": send_token, "origins": origins,
         "slots": threading.BoundedSemaphore(MAX_AT_ONCE),
         "turns": threading.BoundedSemaphore(SENDERS_AT_ONCE),
+        "for_copies": threading.BoundedSemaphore(2),
     })  # fmt: skip
     server = _Server((host, port), handler)
     if cert:

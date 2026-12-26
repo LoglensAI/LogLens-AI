@@ -11,6 +11,7 @@ import gzip
 import io
 import socket
 import struct
+import time
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ CALLS = {
 OK, INVALID, REFUSED, UNKNOWN_CALL, INTERNAL, TOO_LARGE = 0, 3, 7, 12, 13, 8
 AWAY, WHO_ARE_YOU = 14, 16  # AWAY: the sender waits and sends the same again
 _AT_ONCE = 32  # calls of one connection
+_GOODBYE = 2.0  # seconds for the sender to close its side
 _IDLE = 300.0  # seconds until a connection that says nothing is closed
 
 # (kind, headers, message) -> (status, what to say about it)
@@ -97,6 +99,25 @@ class Connection:
         )
 
     def run(self, first: bytes) -> None:
+        try:
+            self._talk(first)
+        finally:
+            self._hang_up()
+
+    def _hang_up(self) -> None:
+        """Say that nothing more comes, and wait until the sender has heard it. If we just closed
+        while something of it is unread, the system would throw away the answer on its way."""
+        try:
+            self.sock.shutdown(socket.SHUT_WR)
+            end = time.monotonic() + _GOODBYE
+            while (left := end - time.monotonic()) > 0:
+                self.sock.settimeout(left)
+                if not self.sock.recv(1 << 16):
+                    return
+        except (OSError, ValueError):
+            pass  # it is gone already
+
+    def _talk(self, first: bytes) -> None:
         self.h2.initiate_connection()
         self.h2.increment_flow_control_window(4 << 20)
         self._flush()

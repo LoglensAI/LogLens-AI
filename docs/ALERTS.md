@@ -102,5 +102,5 @@ In the [LogLens app for Grafana](GRAFANA.md): every rule, its state and its valu
 
 ## What it can't do
 
-No on-call schedule, no escalation, no silence for planned work, and no limits that adjust themselves. Rules are looked at by one server: when it is down, nobody is told. Let something
+No on-call schedule, no escalation, no silence for planned work, and no limits that adjust themselves. Rules are looked at by one server: when it is down, nobody is told, unless you run [two](ENTERPRISE.md#two-servers). Let something
 outside of it call `/healthz`.

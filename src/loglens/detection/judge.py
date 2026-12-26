@@ -66,6 +66,8 @@ BACK_LINES, BACKS = 5, 3  # so many lines, and it is back; told so often in an h
 MANY_GAPS = 6  # what was away more often comes and goes, and that is no news
 SETTLE = 2.0  # seconds to wait for the line that says what went wrong
 LONG_AGO = 3_600.0
+PAUSES = 3  # times the longest pause so far, or ...
+MISSING = 15  # ... so many lines that should have come and did not
 SOON = 120.0  # seconds of silence that can be enough
 BACK, MORE = "back after", "times more often than usual"
 ON = "it goes on"
@@ -814,9 +816,11 @@ class Judge:
         """It came in practically every minute for half an hour, and now for long not."""
         if kind.stopped or kind.seen_minutes < 30 or kind.steady < 0.75 or kind.rate < 2:
             return False
-        if kind.seen_minutes >= 120:  # four times as long as its longest pause so far is enough
-            least = min(least, max(SOON, 4 * kind.longest))
-        return now - max(kind.last, self._since) > max(least, 60 * 20 / kind.rate)
+        least = max(least, 60 * 20 / kind.rate)
+        if kind.seen_minutes >= 120:  # there were pauses enough to know how long they can be
+            missing = max(60 * MISSING / kind.rate, 1.3 * kind.longest)
+            least = min(least, max(SOON, min(missing, PAUSES * kind.longest)))
+        return now - max(kind.last, self._since) > least
 
 
 _REQUEST = re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \S+ ([45])\d\d\b")

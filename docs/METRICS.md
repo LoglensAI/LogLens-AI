@@ -66,7 +66,7 @@ and remote read. Alerts have [a file of their own](ALERTS.md).
 | | |
 |---|---|
 | Size | About 27,000 samples a second on two processor cores, and at most 200,000 time series. That is one team or a few dozen services, not a whole company. |
-| More than one server | There is no cluster and no second copy. Use `--forward` to also send to Grafana Cloud, Mimir or an OpenTelemetry collector (`LOGLENS_FORWARD_AUTH` is its `Authorization` header). |
+| More than one server | [Two that keep the same](ENTERPRISE.md#two-servers), but no cluster. Use `--forward` to also send to Grafana Cloud, Mimir or an OpenTelemetry collector (`LOGLENS_FORWARD_AUTH` is its `Authorization` header). |
 | Existing rules | Rule files of Prometheus and Alertmanager need Prometheus. Both can run side by side: Prometheus keeps its data, LogLens adds errors and logs. |
 
 Traces are used for request metrics and errors; single traces are not stored.

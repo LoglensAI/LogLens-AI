@@ -12,6 +12,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -78,3 +79,33 @@ def urlopen(request: urllib.request.Request | str, *, timeout: float) -> Any:
         raise ValueError(f"only http and https addresses can be opened, not {url[:80]!r}")
     _policy.check_url(url)
     return urllib.request.build_opener(*_handlers()).open(request, timeout=timeout)  # noqa: S310
+
+
+class Servers:
+    """One LogLens server or two that keep the same: "https://a.example,https://b.example". The
+    one that answered last is asked, and the other one when it does not answer."""
+
+    def __init__(self, addresses: str) -> None:
+        self.all = [a.strip().rstrip("/") for a in addresses.split(",") if a.strip()]
+        self._at = 0
+
+    def __bool__(self) -> bool:
+        return bool(self.all)
+
+    def __str__(self) -> str:
+        return self.all[self._at % len(self.all)] if self.all else ""
+
+    def ask(self, request: Callable[[str], urllib.request.Request], timeout: float) -> Any:
+        """``request`` makes the request for an address. Raises what the last server led to."""
+        error: OSError = OSError("no address is set")
+        for _ in self.all:
+            try:
+                return urlopen(request(str(self)), timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500 and exc.code != 429:  # the other one would say the same
+                    raise
+                error = exc
+            except OSError as exc:
+                error = exc
+            self._at = (self._at + 1) % len(self.all)
+        raise error
