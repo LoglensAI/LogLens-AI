@@ -48,13 +48,20 @@ jobs:
       - name: Run the test suite
         run: pytest -q -rs -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true
 
-  # GitHub often has no Mac with an Apple chip, and then cancels the job after 15 minutes. So we ask
-  # for one Mac and not for two, and if there is none, an Intel Mac does the work.
+  # GitHub often has no Mac with an Apple chip, and then ends the job after 15 minutes. So we ask
+  # for one Mac and not for two, and if there is none, an Intel Mac does the work. GitHub does not
+  # always give such a job the same result, so the job itself says that it has begun.
   mac:
     name: Mac with an Apple chip
     runs-on: macos-latest
     timeout-minutes: 60
+    outputs:
+      begun: ${{ steps.begin.outputs.begun }}
     steps:
+      - name: There is a Mac
+        id: begin
+        run: echo "begun=yes" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -69,7 +76,7 @@ jobs:
   mac-intel:
     name: Mac with an Intel chip
     needs: mac
-    if: ${{ !cancelled() && needs.mac.result == 'cancelled' }}
+    if: ${{ !cancelled() && needs.mac.outputs.begun != 'yes' }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -95,11 +102,14 @@ jobs:
         env:
           APPLE: ${{ needs.mac.result }}
           INTEL: ${{ needs.mac-intel.result }}
+          BEGUN: ${{ needs.mac.outputs.begun }}
         run: |
-          echo "Apple chip: $APPLE, Intel chip: $INTEL"
+          echo "Apple chip: $APPLE (begun: ${BEGUN:-no}), Intel chip: $INTEL"
           if [ "$APPLE" = success ] || [ "$INTEL" = success ]; then exit 0; fi
-          if [ "$APPLE" = cancelled ] && [ "$INTEL" != failure ]; then
-            echo "::error::GitHub had no Mac for us. Nothing is wrong with the code: run the failed jobs again."
+          if [ "$BEGUN" != yes ] && [ "$INTEL" != failure ]; then
+            echo "::error::GitHub had no Mac for us. This says nothing about the code: run the failed jobs again."
+          else
+            echo "::error::Tests failed on a Mac. The job 'Mac with ...' shows which."
           fi
           exit 1
 

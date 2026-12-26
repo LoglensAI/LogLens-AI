@@ -3,6 +3,7 @@
 import gzip
 import json
 import math
+import time
 from pathlib import Path
 
 import pytest
@@ -99,3 +100,33 @@ def test_store_keeps_series_apart_and_forgets_old_ones(tmp_path):
     )
     values = store.select([("x", "=", "1")], now, now + 3)[0][2]
     assert math.isnan(values[1]) and values[2] == math.inf
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        "label_replace(vector(1), 1, 2, 3, 4)", 'label_join(vector(1), "a", 1)', 'abs("a")',
+        'topk("a", vector(1))', "count_values(1, vector(1))", 'sum("a")', 'quantile("a", vector(1))',
+        "max_over_time(vector(1)[1e-10:1e-11])", f"max_over_time(vector(1)[5m:1m] offset {'9' * 400}y)",
+        "sum_over_time(sum_over_time(sum_over_time(vector(1)[3h:1s])[3h:1s])[3h:1s])",
+    ],
+)  # fmt: skip
+def test_a_query_that_cannot_be_answered_is_refused_and_ends(wrong):
+    begin = time.perf_counter()
+    with pytest.raises(PromQLError):
+        Engine(lambda *_: []).instant(wrong, 1e9)
+    assert time.perf_counter() - begin < 40
+
+
+def test_numbers_that_are_not_finite():
+    times = [1e9 - 60, 1e9 - 30, 1e9]
+    for values in ([math.inf, -math.inf, 1.0], [1e308] * 3, [math.nan, 1.0, math.inf], [1e200, 1, 2]):  # fmt: skip
+        engine = Engine(lambda *_, v=values: [({"__name__": "m", "le": "+Inf"}, times, v)])
+        for f in ("avg", "sum", "stddev", "stdvar", "min", "max", "last"):
+            engine.instant(f"{f}_over_time(m[5m])", 1e9)
+        for query in ("deriv(m[5m])", "predict_linear(m[5m], 60)", "stddev(m)", "avg(m)", 'count_values("v", m)',
+                      "histogram_quantile(0.5, m)", "round(m, 0)", f"m * 0x{'f' * 300}"):  # fmt: skip
+            engine.instant(query, 1e9)
+    engine = Engine(lambda *_: [])
+    assert engine.instant('count_values("v", vector(Inf))', 1e9)[1] == [({"v": "+Inf"}, 1.0)]
+    assert math.isnan(engine.instant("round(vector(1), 0)", 1e9)[1][0][1])

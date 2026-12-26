@@ -67,3 +67,14 @@ def test_reconstruct_no_trace_returns_empty():
         LogEntry(raw="2024-01-01 00:00:02 INFO api ok"),
     ]
     assert reconstruct_trace(entries, 0) == []
+
+
+def test_a_line_number_of_thousands_of_digits_is_no_line_number():
+    for text in (
+        "a.py:{}",
+        'File "a.py", line {}, in f',
+        "at a.b.C(D.java:{})",
+        "at f (/a/b.js:{}:1)",
+    ):
+        assert [f.line for f in extract_frames(text.format("9" * 5_000))] == [None]
+        assert [f.line for f in extract_frames(text.format(12))] == [12]

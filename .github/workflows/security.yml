@@ -43,8 +43,18 @@ jobs:
         run: |
           pip install --require-hashes -r ci/requirements/security.txt
           pip install --no-deps --no-build-isolation -e .
+      # A pull request begins with the same random numbers each time, so that it does not fail over
+      # something that it did not change. Each week others are tried, and for longer.
       - name: Random and damaged input for everything that others can send
+        env:
+          HOW: ${{ github.event_name == 'pull_request' && '-seed=1 -max_total_time=60' || '-max_total_time=300' }}
         run: |
+          failed=""
           for target in lines server query logql promql model block; do
-            python fuzz/fuzz_input.py "$target" -max_total_time=60 -timeout=10 -rss_limit_mb=2048
+            echo "::group::$target"
+            python fuzz/fuzz_input.py "$target" $HOW -timeout=10 -rss_limit_mb=2048 > out.txt 2>&1 || failed="$failed $target"
+            tail -n 60 out.txt
+            echo "::endgroup::"
+            case " $failed " in *" $target "*) echo "::error::$target: $(grep -m1 -E '=== Uncaught|Error:|Exception:|ERROR: libFuzzer' out.txt)" ;; esac
           done
+          [ -z "$failed" ] || { echo "The input that broke it is above, in Base64."; exit 1; }

@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from loglens import _vault
-from loglens.domain.pattern import Pattern, compile_safe, quoted_end
+from loglens.domain.pattern import Pattern, Together, compile_safe, quoted_end
 from loglens.infrastructure.log_block import (
     LEVELS,
     Block,
@@ -55,6 +55,11 @@ class Line:
     @property
     def level(self) -> str:
         return LEVELS[level_of(self.text.encode("utf-8", "replace"))]
+
+
+def _raw(word: str) -> bytes:
+    """As the lines are stored: half a character, which JSON can hold (\\ud800), is a "?"."""
+    return word.encode("utf-8", "replace")
 
 
 def _typed(text: str) -> Iterator[tuple[bool, str, str, str]]:
@@ -93,11 +98,11 @@ class Query:
     @classmethod
     def parse(cls, text: str) -> Query:
         """`timeout "db 1" -retry level:error /user \\d+/`: all of these must fit."""
-        q = cls()
+        q, together = cls(), Together()
         for minus, quoted, pattern, plain in _typed(text):
             if pattern:
                 wanted = compile_safe(pattern.replace(r"\/", "/"), ignore_case=True)
-                (q.without_regex if minus else q.regex).append(wanted)
+                (q.without_regex if minus else q.regex).append(together.add(wanted))
                 continue
             word = re.sub(r"\\(.)", r"\1", quoted) if quoted else plain
             if not quoted and not minus and word.lower().startswith("level:"):
@@ -117,11 +122,11 @@ class Query:
         for word in self.words:
             if not wanted.any():
                 return wanted
-            wanted = wanted & block.find(word.encode(), self.ignore_case)
+            wanted = wanted & block.find(_raw(word), self.ignore_case)
         for word in self.without:
             if not wanted.any():
                 return wanted
-            wanted = wanted & ~block.find(word.encode(), self.ignore_case)
+            wanted = wanted & ~block.find(_raw(word), self.ignore_case)
         if (self.regex or self.without_regex) and wanted.any():
             at = np.flatnonzero(wanted)
             keep = [self._by_regex(line) for line in block.lines(at)]
@@ -131,7 +136,7 @@ class Query:
 
     def on_line(self, line: bytes) -> bool:
         text = line.lower() if self.ignore_case else line
-        fold = (lambda w: w.lower().encode()) if self.ignore_case else str.encode
+        fold = (lambda w: _raw(w.lower())) if self.ignore_case else _raw
         return (
             (not self.levels or level_of(line) in self.levels)
             and all(fold(w) in text for w in self.words)
@@ -295,7 +300,7 @@ def _fitting(times: np.ndarray, blob: bytes, query: Query, low: int, high: int, 
     """The numbers of the last ``limit`` lines that fit, and the lines if they were needed."""
     ends = np.flatnonzero(np.frombuffer(blob, np.uint8) == 10)
     if query.words:  # only lines with the longest word of the query are looked at
-        word, text = escape(max(query.words, key=len).encode()), blob
+        word, text = escape(_raw(max(query.words, key=len))), blob
         if query.ignore_case:
             word, text = word.lower(), blob.lower()
         hits = re.finditer(re.escape(word) + rb"[^\n]*", text)

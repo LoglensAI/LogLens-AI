@@ -45,10 +45,11 @@ from loglens.application.models import Follower
 from loglens.application.telemetry import Metrics, Sample, read_text
 from loglens.detection import otlp
 from loglens.detection.judge import sort_of
-from loglens.detection.promql import Engine, PromQLError, _Parser
+from loglens.detection.promql import Engine, PromQLError, Selector, _Parser, parse
 from loglens.detection.snappy import unpack
 from loglens.detection.templates import template_key
 from loglens.detection.trace import extract_frames
+from loglens.domain.incoming import read_json
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.domain.pattern import TooMuchWork
 from loglens.domain.redact import redact
@@ -97,7 +98,12 @@ class BadRequest(Exception):
 
 
 def _text(value: Any, limit: int = 2_000) -> str:
-    return redact(str(value))[:limit] if value is not None else ""
+    return redact(_whole(value))[:limit] if value is not None else ""
+
+
+def _whole(value: Any) -> str:
+    """Text that can be stored: in JSON there can be half a character, of an emoji cut in two."""
+    return str(value).encode("utf-8", "replace").decode()
 
 
 def _place(raw: Any) -> dict[str, Any] | None:
@@ -121,7 +127,7 @@ def clean_event(raw: dict[str, Any], now: float) -> dict[str, Any]:
 
     stack = [p for p in map(_place, _items(raw.get("stack"))[:50]) if p]
     if not stack and raw.get("trace"):  # any language: the text of a stack trace
-        lines = str(raw["trace"])[:100_000].splitlines()
+        lines = _whole(raw["trace"])[:100_000].splitlines()
         frames = [f for f in extract_frames("\n".join(lines)) if f.line is not None]
         python = any(f.lang == "python" for f in frames)
         stack = [{"file": f.file, "line": f.line, "func": f.func, "code": ""} for f in frames
@@ -146,7 +152,7 @@ def clean_event(raw: dict[str, Any], now: float) -> dict[str, Any]:
     context = raw.get("context") if isinstance(raw.get("context"), dict) else {}
     try:
         when = float(raw.get("time") or now)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         when = now
     if not 0 < when < 1e11:
         when = now
@@ -596,7 +602,10 @@ def api(store: MetricsStore, path: str, args: dict[str, list[str]]) -> Any:
         return {"resultType": "matrix", "result": [
             {"metric": la, "values": [[t, _value(v)] for t, v in zip(*points, strict=True)]} for la, points in lines]}  # fmt: skip
     start, end = _time(one.get("start"), 0), _time(one.get("end"), now)
-    wanted = [_Parser(m).parse().matchers for m in args.get("match[]", [])] or [[]]
+    chosen = [parse(m) for m in args.get("match[]", [])]
+    if not all(isinstance(x, Selector) for x in chosen):
+        raise BadRequest("match[] must be the name or the labels of a metric")
+    wanted = [x.matchers for x in chosen] or [[]]
     if path == "series":
         return [la for m in wanted for la in store.series(m, start, end)]
     if path == "labels":
@@ -629,6 +638,7 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "LogLens"
     sys_version = ""
     timeout = 30  # a client that says nothing does not keep a thread
+    disable_nagle_algorithm = True  # or each answer on an open connection waits 40 ms
     collector: Collector
     token: str
     send_token: str
@@ -1100,7 +1110,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self._body())
+            data = read_json(self._body())
         except (ValueError, RecursionError):
             raise BadRequest("this is not JSON") from None
         if not isinstance(data, dict):

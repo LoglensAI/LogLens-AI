@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from loglens.application.log_api import LogApiError, _labels, _tokens
+from loglens.application.log_api import LogApiError, _labels, _Reader, _tokens
 from loglens.application.log_api import duration as loki_duration
 from loglens.detection.promql import PromQLError, parse
 from loglens.detection.rundiff import failure_lines
@@ -96,3 +96,17 @@ def test_what_people_type_into_the_search():
     assert [p.pattern for p in q.regex] == [r"a/b \d+"]
     assert [p.pattern for p in q.without_regex] == ["x y"]
     assert q.levels
+
+
+def test_many_big_patterns_in_one_search_are_refused_at_once():
+    big = r"[^\W]{1400}"
+    for search in (
+        lambda: Query.parse(f"/{big}/ " * 200),
+        lambda: _Reader('{app="a"}' + f" !~ `(?i){big}`" * 200).selection(["a"]),
+        lambda: parse("m{" + ",".join([f"a=~`(?i){big}`"] * 200) + "}"),
+    ):
+        begin = time.perf_counter()
+        with pytest.raises(ValueError, match="too big together"):
+            search()
+        assert time.perf_counter() - begin < 3
+    assert len(Query.parse(r"/user \d+/ " * 50).regex) == 50

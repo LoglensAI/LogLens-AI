@@ -45,12 +45,17 @@ class Frame:
         return f"{loc} in {self.func}" if self.func else loc
 
 
+def _number(digits: str) -> int | None:
+    """No file has a billion lines, and Python refuses to read a number of 5,000 digits."""
+    return int(digits) if len(digits) < 10 else None
+
+
 def _mk(lang: str, m: re.Match, raw: str) -> Frame:
     gd = m.groupdict()
     ln = gd.get("line")
     return Frame(
         file=gd.get("file", "") or "",
-        line=int(ln) if ln and ln.isdigit() else None,
+        line=_number(ln) if ln else None,
         func=(gd.get("func") or "").strip(),
         lang=lang,
         raw=raw.strip(),
@@ -66,7 +71,7 @@ def _source_line(raw: str) -> Frame | None:
         name, dot, ending = word[0].replace("\\", "/").rpartition("/")[2].rpartition(".")
         if name and dot and ending in _SOURCE:
             lang = "go" if ending == "go" else "generic"
-            return Frame(file=word[0], line=int(number[1]), lang=lang, raw=raw.strip())
+            return Frame(file=word[0], line=_number(number[1]), lang=lang, raw=raw.strip())
     return None
 
 

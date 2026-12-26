@@ -13,6 +13,8 @@ import struct
 from collections.abc import Iterator
 from typing import Any
 
+from loglens.domain.incoming import read_json
+
 Sample = tuple[str, dict[str, str], float, float]
 
 
@@ -142,7 +144,7 @@ def decode(body: bytes, kind: str, content_type: str) -> dict[str, Any]:
     """``kind`` is metrics, logs, traces, loki or remote_write."""
     if "json" in content_type:
         try:
-            data = json.loads(body)
+            data = read_json(body)
         except (ValueError, RecursionError):
             raise OtlpError("this is not JSON") from None
         if not isinstance(data, dict):
@@ -155,6 +157,14 @@ def _list(value: Any) -> list[dict[str, Any]]:
     return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
 
 
+def _inside(value: Any) -> list[dict[str, Any]]:
+    return _list(value.get("values")) if isinstance(value, dict) else []
+
+
+def _numbers(value: Any) -> list[float]:
+    return [_float(x) for x in value] if isinstance(value, list) else []
+
+
 def _plain(value: Any, depth: int = 0) -> Any:
     if not isinstance(value, dict) or depth > 10:
         return value
@@ -164,9 +174,9 @@ def _plain(value: Any, depth: int = 0) -> Any:
     if "boolValue" in value:
         return "true" if value["boolValue"] else "false"
     if "arrayValue" in value:
-        return [_plain(v, depth + 1) for v in _list((value["arrayValue"] or {}).get("values"))]
+        return [_plain(v, depth + 1) for v in _inside(value["arrayValue"])]
     if "kvlistValue" in value:
-        pairs = _list((value["kvlistValue"] or {}).get("values"))
+        pairs = _inside(value["kvlistValue"])
         return {str(p.get("key")): _plain(p.get("value"), depth + 1) for p in pairs}
     return ""
 
@@ -214,7 +224,7 @@ def _labels(point: dict[str, Any], identity: dict[str, str]) -> dict[str, str]:
 def _float(value: Any) -> float:
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return math.nan
 
 
@@ -271,10 +281,10 @@ class MetricsReader:
             delta = histogram.get("aggregationTemporality") in (1, "AGGREGATION_TEMPORALITY_DELTA")
             for p in _list(histogram.get("dataPoints")):
                 labels, when = _labels(p, identity), _when(p, now)
-                bounds = [*(_float(b) for b in p.get("explicitBounds") or []), math.inf]
+                bounds = [*_numbers(p.get("explicitBounds")), math.inf]
                 below = 0.0
-                for bound, n in zip(bounds, p.get("bucketCounts") or [], strict=False):
-                    below += _float(n)
+                for bound, n in zip(bounds, _numbers(p.get("bucketCounts")), strict=False):
+                    below += n
                     le = "+Inf" if bound == math.inf else repr(bound).removesuffix(".0")
                     one = {**labels, "le": le}
                     yield (

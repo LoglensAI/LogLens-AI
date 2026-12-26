@@ -23,6 +23,7 @@ from loglens.application.events import EventStore
 from loglens.application.telemetry import read_text
 from loglens.detection import otlp
 from loglens.detection.promql import Engine
+from loglens.infrastructure.log_store import LogStore
 from loglens.infrastructure.metrics_store import MetricsStore
 from loglens.interface import serve_cmd
 from loglens.interface.cli import app
@@ -497,3 +498,50 @@ def test_senders_wait_while_too_much_is_not_looked_at(tmp_path, monkeypatch):
     began = time.monotonic()
     collector.check_room()  # nobody looks: it does not wait for ever
     assert time.monotonic() - began < 0.5
+
+
+HALF = "cut \ud83d"  # an emoji that a program has cut in two; JSON can hold that
+
+
+def test_half_a_character_and_huge_numbers_are_taken(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("LOGLENS_STATE_DIR", str(tmp_path / "state"))
+    logs = LogStore(tmp_path / "logs")
+    server = make_server(Collector(MetricsStore(tmp_path / "m.db"), logs=logs), "127.0.0.1", 0, TOKEN, ())  # fmt: skip
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    js = {"Content_Type": "application/json"}
+    huge = int("9" * 400)
+    point = {"attributes": [{"key": "a", "value": {"stringValue": HALF}}], "asDouble": huge}
+    odd = {"explicitBounds": 5, "bucketCounts": [1, None], "count": huge}
+    try:
+        for path, body, code in (
+            ("/v1/events", {"app": "a", "error": f"E: {HALF}", "time": huge, "trace": f'File "{HALF}.py", line 3, in f'}, 202),
+            ("/v1/lines", [{"app": HALF, "log": HALF, "time": huge}], 200),
+            ("/v1/lines?app=a", [{"log": HALF, "time": huge}, {"log": HALF, "time": 1}], 200),
+            ("/loki/api/v1/push", {"streams": [{"stream": {"app": HALF}, "values": [[str(huge), HALF]]}]}, 204),
+            ("/v1/logs", {"resourceLogs": [{"scopeLogs": [{"logRecords": [{"timeUnixNano": huge, "severityNumber": huge, "body": {"arrayValue": [1]}}]}]}]}, 200),
+            ("/v1/metrics", {"resourceMetrics": [{"scopeMetrics": [{"metrics": [{"name": HALF, "gauge": {"dataPoints": [point]}, "histogram": {"dataPoints": [odd]}}]}]}]}, 200),
+        ):  # fmt: skip
+            assert ask(server, "POST", path, body, **js)[0] == code, path
+        for path, code in (
+            ("/loki/api/v1/query?query=%7Bapp%3D%22a%22%7D%20%7C%3D%20%22%5Cud83d%22", 200),
+            ("/loki/api/v1/query?query=sum(rate(%7Bapp%3D%22a%22%7D%5B0s%5D))", 400),
+            ("/api/v1/series?match[]=1", 400),
+        ):
+            assert ask(server, "GET", path)[0] == code, path
+        assert b"cut ?" in ask(server, "GET", "/v1/search?app=a&q=cut")[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not [r for r in caplog.records if r.exc_info]
+
+
+def test_an_answer_on_an_open_connection_does_not_wait(server):
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+    took = []
+    for _ in range(20):
+        begin = time.perf_counter()
+        connection.request("GET", "/-/healthy")
+        connection.getresponse().read()
+        took.append(time.perf_counter() - begin)
+    connection.close()
+    assert min(took) < 0.03  # 0.04 when the two parts of an answer wait for each other
