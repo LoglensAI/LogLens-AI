@@ -75,7 +75,7 @@ spec:
             - {name: otel-grpc, containerPort: 4317}
             - {name: otel-http, containerPort: 4318}
           readinessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /-/ready, port: http}
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             initialDelaySeconds: 20

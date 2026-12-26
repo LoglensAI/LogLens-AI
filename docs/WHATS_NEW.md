@@ -10,8 +10,10 @@ Compared with 0.13.1, the last version on PyPI.
 * **Shows the file and the line.** Stack traces of 15 languages: the line of your code that is responsible, and in plain words what went wrong and what to look at first.
 * **Learns from how requests end**, also while it runs: an error that good requests have too gets quiet, and a harmless looking line that only failing requests have is told early.
 * **Notices silence.** A job that did not run, a service that stopped: judged by how often it usually speaks.
+* **Sees what no single line shows:** requests that got slow for half an hour, somebody who tries passwords, a nightly job that did not run, a program that starts again and again, a page that is suddenly gone, far fewer orders than yesterday at this time.
+* **Reads several programs in one text:** `docker compose logs`, `kubectl logs --prefix`.
 * **101 log formats of loggers, servers and platforms** are checked with every change: level, time and service.
-* **Finds failures that a program calls "information"** or gives no level at all. On 49 real logs of servers, phones, computers and clusters it tells 94% of the kinds of problems; 95% of what it tells are problems.
+* **Finds failures that a program calls "information"** or gives no level at all. On 49 real logs of servers, phones, computers and clusters it tells 94% of the kinds of problems; 96% of what it tells are problems.
 * **Nothing is kept secret:** failures that come all the time are listed under the problems, with how often they came.
 * On the public BGL log F1 went from 0.426 to 0.650 without training, and 200,000 lines take 3 seconds instead of 83. [All numbers](BENCHMARK.md)
 

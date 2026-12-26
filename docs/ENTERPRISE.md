@@ -75,7 +75,9 @@ policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy
 * **Size:** about 300,000 log lines a second, or 27,000 metric samples a second, and 200 MB of memory on two processor cores.
 * **Loss:** a line that was confirmed is on disk. 10 million lines were sent while the server was killed again and again; none was missing.
 * **Backup:** copy the state folder while the server is stopped, or use a snapshot of the volume.
-* **Health:** `GET /healthz`.
+* **A full disk:** LogLens tells it on your channels, first when 5% (at most 2 GB) is left. When nothing can be written any more, it answers 503 and senders keep their lines and send them again;
+  problems in these lines are still told. It goes on by itself when there is room. On a volume of its own that is smaller than `--max-gb`, the oldest logs are deleted earlier.
+* **Health:** `GET /healthz` says that it runs, `GET /-/ready` answers 503 while it can't keep lines.
 * Pin a version or a digest of the image instead of `latest`.
 
 ## Two servers

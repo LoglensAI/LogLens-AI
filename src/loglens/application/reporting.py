@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from loglens.domain.models import Anomaly
+from dataclasses import replace
+
+from loglens.domain.models import Anomaly, LogEntry
 from loglens.infrastructure.llm import LLMConfig, run_ask, run_rca
 from loglens.infrastructure.output.html_report import render_html_report
 
@@ -49,18 +51,26 @@ def ask_about_anomalies(
     )
 
 
+def _with_score(a: Anomaly) -> LogEntry:
+    assert a.entry is not None
+    return replace(
+        a.entry, message=a.message, level=a.level, anomaly_score=a.score, anomaly_reasons=a.reasons
+    )
+
+
 def html_for_anomalies(
     anomalies: list[Anomaly], *, total_lines: int, source_name: str = "", rca=None
 ) -> str:
-    levels: dict[str, int] = {}
-    for a in anomalies:
-        levels[a.level.upper()] = levels.get(a.level.upper(), 0) + 1
+    from loglens.application.problems import in_order, problems_of
+    from loglens.application.words import rows_for_page
+    from loglens.detection.grouping import group_anomalies
+
+    entries = [_with_score(a) for a in anomalies if a.entry is not None]
+    problems = in_order(problems_of(entries, group_anomalies(entries)))
     return render_html_report(
         source=source_name or "loglens",
         total_lines=total_lines,
-        anomalies=[a.entry for a in anomalies if a.entry is not None],
-        level_counts=levels,
+        problems=rows_for_page(problems),
         rca_markdown=getattr(rca, "report", None) if rca is not None else None,
         rca_meta={"provider": rca.provider, "model": rca.model} if rca is not None else None,
-        scores=[a.score for a in anomalies],
     )

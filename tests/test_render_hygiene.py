@@ -10,7 +10,7 @@ import pathlib
 from loglens.detection.grouping import template_of
 from loglens.detection.turbo import mask_template
 from loglens.domain.models import LogEntry
-from loglens.infrastructure.output.html_report import render_html_report
+from loglens.infrastructure.output.html_report import Row, render_html_report
 
 _INVISIBLE = ["​", "‌", "‍", "﻿"]
 
@@ -43,7 +43,8 @@ def test_rendered_html_has_no_invisible_chars_and_renders_charts():
         assert ch not in html_doc
     # tags that were previously broken by U+200B must now be well-formed
     assert "<ul>" in html_doc and "</ul>" in html_doc  # RCA bullet list renders
-    assert "<rect" in html_doc  # bar chart rectangles render
+    rows = [Row("ERROR", "disk is full", when="twice", times=[0.0, 3_600.0])]
+    assert "<rect" in render_html_report("x.log", 100, problems=rows)  # the time axis
 
 
 def test_mask_tokens_have_no_invisible_chars():

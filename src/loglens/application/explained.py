@@ -15,14 +15,14 @@ from loglens.domain.severity import get_severity
 # Lines that are only ever a part of a stack trace, in any language.
 _PART = re.compile(
     rb"""^(?:\s+at\s\S|\s+File\s"|Traceback\s\(most|Caused\sby:\s|Suppressed:\s|\s+\.\.\.\s\d+\s(?:more|common)|\s+--->\s|\s+---\sEnd\sof
-    |goroutine\s\d+\s\[|\[signal\sSIG|created\sby\s[\w./]|\s+[^\s:]{1,300}\.go:\d+|\#\d{1,4}\s{1,10}\S|\s*from\s[^\s:]{1,300}:\d+:in\s|Stack\strace:\s*$|stack\sbacktrace:\s*$
+    |goroutine\s\d+\s\[|\[signal\sSIG|created\sby\s[\w./]|\s+[^\s:]{1,300}\.go:\d+|\#\d{1,4}\s{1,10}\S|\s*from\s[^\s:]{1,300}:\d+:in\s|[^\s:]{1,300}\.(?:rb|erb|rake|ru):\d+:in\s[^\n]{1,200}'\s*$|Stack\strace:\s*$|stack\sbacktrace:\s*$
     |\s+\d{1,4}:\s{1,20}\S+(?:::|\s-\s)|\s+\([\w\s.]{1,60}\)\s\S{1,200}\.exs?:\d+:|\s+thrown\sin\s|During\shandling\sof\sthe\sabove|The\sabove\sexception\swas|note:\srun\swith\s`RUST
     |[\w$./<>-]{0,120}@(?:https?|file)://\S{1,300}:\d+:\d+$
     |[\w./-]{1,200}\.(?:\(\*?[\w.]{1,100}\)\.)?[\w.\[\]]{1,120}\((?:0x[\da-f]|\{0x|\.\.\.\)))""",
     re.VERBOSE,
 )
-_NAMED = re.compile(rb"^(?:[A-Za-z_$][\w$]{0,100}[.:\\]{1,2}){0,12}[A-Za-z_$][\w$]{0,100}(?:Error|Exception|Exit|Interrupt|Throwable|Failure|Timeout)\b(?::\s|:?\s*$)")  # fmt: skip
-_ANY = re.compile(rb"\n(?:\s+at\s|\s+File \"|Traceback \(|Caused by:|goroutine \d|#\d{1,4} |\s*from \S+:\d+:in |stack backtrace:|Stack trace:|\s+\(\w[\w .]{0,50}\) \S+\.exs?:|\S*@https?://)|^(?:Traceback|goroutine )")  # fmt: skip
+_NAMED = re.compile(rb"^\s{0,8}(?:[A-Za-z_$][\w$]{0,100}[.:\\]{1,2}){0,12}[A-Za-z_$][\w$]{0,100}(?:Error|Exception|Exit|Interrupt|Throwable|Failure|Timeout)\b(?::\s|:?\s*$)")  # fmt: skip
+_ANY = re.compile(rb"\n(?:\s+at\s|\s+File \"|Traceback \(|Caused by:|goroutine \d|#\d{1,4} |\s*from \S+:\d+:in |[^\s:]{1,300}\.(?:rb|erb|rake|ru):\d+:in |stack backtrace:|Stack trace:|\s+\(\w[\w .]{0,50}\) \S+\.exs?:|\S*@https?://)|^(?:Traceback|goroutine )")  # fmt: skip
 _BAD = re.compile(rb"(?i)\b(?:err(?:or)?|fatal|crit(?:ical)?|severe|warn(?:ing)?|panic(?:ked)?|exception|uncaught|unhandled|fail(?:ed|ure)?|terminated|abort(?:ed)?)\b")  # fmt: skip
 
 
@@ -50,6 +50,8 @@ def fold(blob: bytes, lines: Sequence[bytes]) -> dict[int, tuple[int, int]]:
         while end > i + 1 and not lines[end - 1].strip():
             end -= 1
         head = begin - 1
+        if head >= 1 and not lines[head].strip():
+            head -= 1
         if head >= 1 and b"panicked at" in lines[head - 1]:  # Rust says why in the second line
             head -= 1
         if head >= 0 and _BAD.search(lines[head][:300]):

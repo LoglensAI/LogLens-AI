@@ -23,6 +23,7 @@ _WORDS = {
     "notice": "INFO", "deprecated": "WARN", "warn": "WARN", "warning": "WARN",
     "error": "ERROR", "severe": "ERROR", "parse error": "ERROR", "crit": "CRITICAL", "critical": "CRITICAL", "alert": "CRITICAL",
     "emerg": "CRITICAL", "emergency": "CRITICAL", "fatal": "CRITICAL", "fatal error": "CRITICAL",
+    "trce": "TRACE", "dbug": "DEBUG", "fail": "ERROR", "any": "INFO",  # .NET, Ruby
     "trc": "TRACE", "dbg": "DEBUG", "inf": "INFO", "wrn": "WARN", "err": "ERROR", "ftl": "CRITICAL", "pnc": "CRITICAL",
     "trac": "TRACE", "debu": "DEBUG", "erro": "ERROR", "fata": "CRITICAL", "pani": "CRITICAL",
     "v": "DEBUG", "d": "DEBUG", "i": "INFO", "w": "WARN", "e": "ERROR", "f": "CRITICAL",
@@ -45,6 +46,10 @@ FORMATS: dict[str, re.Pattern[str]] = {
         "PYTHON_DASH": rf"^(?P<t>{_T}) - (?P<s>{_NAME}) - (?P<l>{_L}) - (?P<m>.*)",
         "LOGURU": rf"^(?P<t>{_T}) \| (?P<l>{_L}|SUCCESS)\s{{0,9}}\| (?P<s>{_NAME}):[\w<>.]{{1,100}}:\d{{1,6}} - (?P<m>.*)",
         "ZOOKEEPER": rf"^(?P<t>{_T}) \[myid:[\w-]{{0,20}}\] - (?P<l>{_L})\s{{1,3}}\[.{{0,200}}?:?(?P<s>[\w$]{{1,80}})@\d{{1,6}}\] - (?P<m>.*)",
+        "SPRING": rf"^(?P<t>{_T})\s{{1,3}}(?P<l>{_L})\s{{1,3}}(?:\[[^\]\n]{{0,200}}\] )?\d{{1,9}} --- (?:\[[^\]\n]{{0,200}}\] ?){{1,3}}(?P<s>[\w.$/\[\]-]{{1,150}})\s{{0,60}}: (?P<m>.*)",
+        "RUBY": rf"^[A-Z], \[(?P<t>{_T}) #\d{{1,9}}\]\s{{1,3}}(?P<l>{_L}|ANY) -- (?P<s>[^:\n]{{0,80}}): (?P<m>.*)",
+        "DOTNET": rf"^(?:(?P<t>{_T}) )?(?P<l>trce|dbug|info|warn|fail|crit): (?P<s>[A-Za-z_][\w.+`]{{0,200}})\[\d{{1,9}}\](?: (?P<m>.*)|\s*$)",
+        "TRACING": rf"^(?P<t>\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{{3,9}}Z)\s{{1,3}}(?P<l>{_L})\s{{1,3}}(?:[\w-]{{1,60}}(?:\{{[^}}\n]{{0,300}}\}})?:){{0,6}}? ?(?P<s>\w{{1,60}}(?:::\w{{1,60}}){{0,8}}): (?P<m>.*)",
         "LOG4J": rf"^(?:(?P<t>{_T}|{_CLOCK}) )?(?:(?P<l>{_L})\s{{1,3}}\[[^\]\n]{{0,150}}\]|\[[^\]\n]{{0,150}}\] (?P<l2>{_L}))\s{{1,3}}(?P<s>{_NAME})(?::\d{{1,6}})?\s{{1,3}}- (?P<m>.*)",
         "CASSANDRA": rf"^(?P<l>{_L})\s{{1,3}}\[[^\]\n]{{0,150}}\] (?P<t>{_T}) (?P<s>\w{{1,80}})\.java:\d{{1,6}} - (?P<m>.*)",
         "TOMCAT": rf"^(?P<t>\d\d-[A-Z][a-z]{{2}}-\d{{4}} {_CLOCK}) (?P<l>{_JUL}) \[[^\]\n]{{0,150}}\] (?P<s>{_NAME}) (?P<m>.*)",
@@ -108,7 +113,13 @@ def read(line: str, name: str) -> Read | None:
         level = "" if n in (5, 6) else level  # what is only "info" by its number may still say more
     if h := g.get("h"):
         level = "ERROR" if h.startswith("5") or h in ("-1", "-", "000") else "WARN" if h.startswith("4") and h != "404" else "INFO"  # fmt: skip
-    return Read(_time(g.get("t") or "", name), level, (g.get("s") or "").strip(), g["m"].strip())
+    who = (g.get("s") or "").strip()
+    if name in (
+        "SPRING",
+        "DOTNET",
+    ):  # "o.s.b.w.embedded.tomcat.TomcatWebServer": the class says enough
+        who = who.rpartition(".")[2] or who
+    return Read(_time(g.get("t") or "", name), level, who, (g["m"] or "").strip())
 
 
 def _time(text: str, name: str) -> str:

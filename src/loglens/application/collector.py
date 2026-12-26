@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 import zlib
@@ -42,9 +43,10 @@ from loglens.application.events import EventStore, apps
 from loglens.application.helper import Helper, Looker
 from loglens.application.live import LiveDetector
 from loglens.application.models import Follower
+from loglens.application.room import Room
 from loglens.application.telemetry import Metrics, Sample, read_text
 from loglens.detection import otlp
-from loglens.detection.judge import sort_of
+from loglens.detection.judge import TOLD_ANYWAY, sort_of
 from loglens.detection.promql import Engine, PromQLError, Selector, _Parser, parse
 from loglens.detection.snappy import unpack
 from loglens.detection.templates import template_key
@@ -83,12 +85,12 @@ SEVERE = {LEVELS.index(x) for x in ("fatal", "error", "warn") if x in LEVELS}
 AT_ONCE = 4 << 20  # and of one program that it gets in one go
 
 
-# In harmless lines too these are worth a look, so they are told whatever the level is.
-SHOWN = ("new", "back", "more", "slower", "stopped", "session", "model", "sign")
-
-
 class Busy(ConnectionError):
     """More comes in than can be stored right now. Whoever sends should wait and send again."""
+
+
+class NotKept(Busy):
+    """The disk is full or broken. Whoever sends should send again later."""
 
 
 class BadRequest(Exception):
@@ -248,6 +250,7 @@ class Collector:
         self.pair: pair.Pair | None = None  # the other server, when there are two
         self._copy = threading.local()  # what is known about the copy that is being applied
         self.rules: Callable[[str], dict[str, Any]] | None = None  # what the alert rules say
+        self.room = Room(logs.folder if logs is not None else ".", self.on_note, self.on_note)
 
     def now(self) -> float:
         """When this came: for a copy, when it came to the other server."""
@@ -281,14 +284,17 @@ class Collector:
             elif path == "piece" and self.logs is not None:
                 self.check_room()
                 name, _m = self.app(str(r.head["app"]))
-                self.logs.append_blob(
-                    name, *pair.read_lines(r.body, int(r.head["n"]), 4 * MAX_BODY)
-                )
+                piece = pair.read_lines(r.body, int(r.head["n"]), 4 * MAX_BODY)
+                self.logs.append_blob(name, *piece)
             elif path == "samples":
                 rows = json.loads(zlib.decompressobj().decompress(r.body, 4 * MAX_BODY))
                 self.store.append((str(a), dict(b), float(c), float(d)) for a, b, c, d in rows)
             elif path != "nothing":
                 answer(r)
+        except (OSError, sqlite3.Error) as exc:
+            if isinstance(exc, Busy) or not self.room.lost(exc):
+                raise
+            raise NotKept(f"This was not kept: {self.room.why}. Send it again later.") from exc
         finally:
             self._copy.when, self._copy.old = None, False
 
@@ -333,7 +339,7 @@ class Collector:
     def _tell(self, name: str, metrics: Metrics, found: list[Anomaly]) -> None:
         for a in found:
             metrics.count("loglens_anomalies", level=a.level.upper(), why=sort_of(a.reasons))
-            if get_severity(a.level) <= 4 or sort_of(a.reasons) in SHOWN:
+            if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
                 self.board.add(name, a)
             if self.on_anomaly is not None:
                 self._aloud(partial(self.on_anomaly, name, a))
@@ -350,10 +356,23 @@ class Collector:
         name, metrics = self.app(app)
         if not lines:
             return 0
+        lost: OSError | None = None
         if self.logs is not None:
-            self.logs.append(name, lines, times)
-        if getattr(self._copy, "old", False):
-            return len(lines)  # the other server looked at them when they were new
+            try:
+                self.logs.append(name, lines, times)
+            except OSError as exc:
+                if not self.room.lost(exc):
+                    raise
+                lost = exc
+        if not getattr(self._copy, "old", False):  # else the other server looked at them in time
+            self._look_later(name, metrics, self.room.fresh(lines))
+        if lost is not None:
+            raise NotKept(f"This was not kept: {self.room.why}. Send it again later.") from lost
+        return len(lines)
+
+    def _look_later(self, name: str, metrics: Metrics, lines: list[bytes]) -> None:
+        if not lines:
+            return
         blob = b"\n".join(lines)
         if not self._waiting.put(name, blob):
             # Far more than can be looked at: then at least warnings and errors are.
@@ -362,7 +381,6 @@ class Collector:
                 bad = []
             self.skipped += len(lines) - len(bad)
             metrics.count("log_lines_not_checked", len(lines) - len(bad))
-        return len(lines)
 
     def check_room(self) -> None:
         """Without this limit the memory would fill up when lines come faster than they can be
@@ -401,8 +419,11 @@ class Collector:
                     if self.logs is not None and not end and (urgent or began >= seal_at):
                         self.logs.seal(pool.seal if pool else None, most=1)
                         seal_at = 2 * time.monotonic() - began
-                except Exception:  # noqa: BLE001 — the next batch may be fine
-                    logger.exception("looking at log lines failed")
+                except Exception as exc:  # noqa: BLE001 — the next batch may be fine
+                    if self.room.lost(exc):
+                        seal_at = time.monotonic() + 10
+                    else:
+                        logger.exception("looking at log lines failed")
         finally:
             self.looking = False
             if pool:
@@ -518,7 +539,15 @@ class Collector:
         now = time.time()
         with self._lock:
             everything = [self.metrics, *self.per_app.values()]
-        self.store.append(s for m in everything for s in m.samples(now))
+        free = self.room.free() if self.logs is not None else None
+        if free is not None:
+            self.metrics.gauge("loglens_disk_free_bytes", float(free))
+        self.room.try_again()
+        try:
+            self.store.append(s for m in everything for s in m.samples(now))
+        except sqlite3.Error as exc:
+            if not self.room.lost(exc):
+                raise
         self.board.save()
 
     def scrape(self, url: str) -> bool:
@@ -841,7 +870,9 @@ class _Handler(BaseHTTPRequestHandler):
             return otel_grpc.AWAY, str(exc)
         except (otlp.OtlpError, RecursionError, OverflowError) as exc:
             return otel_grpc.INVALID, str(exc) or "a number is out of range"
-        except Exception:  # noqa: BLE001 — one bad call must not end the server
+        except Exception as exc:  # noqa: BLE001 — one bad call must not end the server
+            if self.collector.room.lost(exc):
+                return otel_grpc.AWAY, f"not kept: {self.collector.room.why}"
             logger.exception("a call over gRPC failed")
             return otel_grpc.INTERNAL, "see the server's log"
         finally:
@@ -868,7 +899,14 @@ class _Handler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path)
         path = parts.path.rstrip("/") or "/"
         if path in ("/-/healthy", "/-/ready", "/healthz"):
-            self._send(200, b"LogLens is healthy.\n", "text/plain")
+            why = self.collector.room.why
+            said = (
+                f"LogLens runs, but can't keep new lines: {why}.\n"
+                if why
+                else "LogLens is healthy.\n"
+            )
+            # A restart would not help, so only "ready" says no: then the lines go to another server.
+            self._send(503 if why and path == "/-/ready" else 200, said.encode(), "text/plain")
             return
         if path == "/loglens.js" and self.command != "POST":
             self._send(
@@ -901,6 +939,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "error", "errorType": "bad_data", "error": str(exc)})
         except BadRequest as exc:
             self._json(exc.code, {"status": "error", "errorType": exc.kind, "error": str(exc)})
+        except NotKept as exc:
+            self._json(503, {"status": "error", "errorType": "not_kept", "error": str(exc)})
         except Busy as exc:
             self._json(429, {"status": "error", "errorType": "busy", "error": str(exc)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -909,7 +949,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "error", "errorType": "bad_data", "error": "too deep"})
         except OverflowError:
             self._json(400, {"status": "error", "errorType": "bad_data", "error": "a number is out of range"})  # fmt: skip
-        except Exception:  # noqa: BLE001 — one bad request must not end the server
+        except Exception as exc:  # noqa: BLE001 — one bad request must not end the server
+            if self.collector.room.lost(exc):
+                self._json(503, {"status": "error", "errorType": "not_kept", "error": f"This was not kept: {self.collector.room.why}. Send it again later."})  # fmt: skip
+                return
             logger.exception("request %s failed", path.replace("\r", "").replace("\n", ""))
             self.close_connection = True
             self._json(
@@ -1005,6 +1048,8 @@ class _Handler(BaseHTTPRequestHandler):
         except Busy:
             raise
         except Exception as exc:  # noqa: BLE001 — it will not be better next time
+            if self.collector.room.lost(exc):
+                raise
             logger.warning("a copy for %s could not be applied: %s", path[:80], exc)
 
     def _api(self, path: str, args: dict[str, list[str]]) -> Any:

@@ -6,7 +6,9 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from loglens.detection.taught import Answer
+from loglens.application.results_store import to_epoch
+from loglens.detection.overall import FACT, Overall
+from loglens.detection.taught import Answer, Taught
 from loglens.domain.models import Anomaly
 from loglens.infrastructure.workerpool import TaskError, run_pool
 
@@ -20,14 +22,15 @@ _THREAD_VARS = (
 
 def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     from loglens.application.api import analyze_entries
-    from loglens.application.results_store import canonical_bucket, hour_bucket, to_epoch
+    from loglens.application.results_store import canonical_bucket, hour_bucket
+    from loglens.detection.detector import times_of
     from loglens.detection.fastparse import FastParser
     from loglens.detection.grouping import program
-    from loglens.detection.parser import says_a_failure
+    from loglens.detection.parser import Together, says_a_failure
     from loglens.detection.run import RunConfig
     from loglens.detection.sequence import MANY_KINDS
     from loglens.detection.shown import is_shown
-    from loglens.detection.taught import Known, Taught
+    from loglens.detection.taught import Known
     from loglens.detection.templates import key_of, template_key
     from loglens.domain.scoring import has_failure
     from loglens.domain.severity import get_severity
@@ -40,17 +43,20 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
 
     t0 = time.monotonic()
     entries = []
-    read = FastParser(fmt, layout).parse
+    read, together = FastParser(fmt, layout).parse, Together(fmt)
     with open(path, "rb") as fh:
         fh.seek(start)
         pos = start
         for raw in fh:
             pos += len(raw)
             s = raw.decode("utf-8", "replace").rstrip("\r\n")
-            if s:
-                e = read(s)
+            taken = together.take(s) if s else True
+            if taken is not True:
+                e = taken or read(s)
                 if e is not None:
                     entries.append(e)
+                    if e is not taken:
+                        together.new(e)
             if pos >= end:
                 break
 
@@ -75,6 +81,11 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
 
         res = apply_model(res, model_path)
 
+    # What needs the whole log is found when all parts are summed up.
+    overall = Overall().read(entries, times_of(entries))
+    overall.refusals.clear()
+    found = {id(e) for e in res.detection.facts}
+    res.anomalies = [a for a in res.anomalies if id(a.entry) not in found]
     hist: dict[str, dict[int, int]] = {}
     min_ep: float | None = None
     max_ep: float | None = None
@@ -168,6 +179,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "families": fam_list,
         "severe": severe,
+        "overall": overall,
         "top_lines": top_lines,
         "lines": res.total,
         "by_level": res.by_level(),
@@ -349,7 +361,7 @@ def parallel_analyze_file(
                 one = constant.setdefault(key, {"level": key[0], "sample": sample, "service": service, "count": 0})  # fmt: skip
                 one["count"] += n
 
-    families = []
+    families = _whole(scanned, answers)
     for m in merged.values():
         m["services"] = sorted(m["services"])[:5]
         families.append(m)
@@ -387,6 +399,26 @@ def parallel_analyze_file(
         "display_limit": limit,
         "approximate": True,
     }
+
+
+def _whole(scanned: list[dict[str, Any]], answers: Sequence[Answer]) -> list[dict[str, Any]]:
+    """Slower requests, a job that stopped, an attack: from the sums of all parts, in order."""
+    overall, taught = Overall(), Taught(answers)
+    for r in scanned:
+        overall.add(r["overall"])
+    out = []
+    for e in overall.findings():
+        fact = e.metadata[FACT]
+        if taught.says(fact["template"]) is False:
+            continue
+        out.append({
+            "level": e.level, "template": fact["template"], "count": fact["count"], "score": e.anomaly_score,
+            "sample": e.message, "services": {e.service}, "first_ts": fact["first"], "last_ts": fact["last"],
+            "first_epoch": to_epoch(fact["first"]), "last_epoch": to_epoch(fact["last"]), "reasons": e.anomaly_reasons,
+        })  # fmt: skip
+    for one in out:
+        one["services"] = sorted(one["services"])
+    return out
 
 
 def _epoch_to_str(epoch: float | None) -> str:

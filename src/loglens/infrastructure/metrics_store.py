@@ -100,7 +100,8 @@ class MetricsStore:
                 db.executemany("INSERT OR REPLACE INTO samples VALUES (?, ?, ?)", rows)
                 db.execute("COMMIT")
             except BaseException:
-                db.execute("ROLLBACK")
+                if db.in_transaction:  # when the disk is full, SQLite has done it already
+                    db.execute("ROLLBACK")
                 self._ids.clear()
                 raise
         return len(rows)

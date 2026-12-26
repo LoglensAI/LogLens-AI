@@ -177,7 +177,8 @@ class Editor:
 
     def __init__(self, folder, env):
         self.p = subprocess.Popen([*CLI, "replay", "--dap"], cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)  # fmt: skip
-        self.n, self.q, self.out = 0, queue.Queue(), ""
+        self.n, self.q, self.out, self.early = 0, queue.Queue(), "", []
+        self.printed = ""  # by the program itself, without what the debugger says between
         threading.Thread(target=self._read, daemon=True).start()
         self.ask("initialize")
         self.event("initialized")
@@ -199,8 +200,11 @@ class Editor:
         while (m := self.q.get(timeout=40)) is not None:
             if m.get("event") == "output":
                 self.out += m["body"]["output"]
+                self.printed += m["body"]["output"] if m["body"]["category"] == "stdout" else ""
             if fits(m):
                 return m
+            if m.get("event") == "stopped":  # it came before the answer that we wait for
+                self.early.append(m)
         raise EOFError
 
     def ask(self, name, /, **arguments):
@@ -208,6 +212,8 @@ class Editor:
         return self.wait(lambda m: m["type"] == "response" and m["request_seq"] == self.n)
 
     def event(self, name):
+        if name == "stopped" and self.early:
+            return self.early.pop(0)["body"]
         return self.wait(lambda m: m.get("event") == name)["body"]
 
     def go(self, command, **arguments):
@@ -252,7 +258,7 @@ def test_the_debugger_goes_back_from_the_error_to_its_cause(editor, shop):
     assert editor.top == ("total", 20)
     assert editor.variables()["cost"]["value"] == "None"
     assert "`cost` is None." in editor.ask("exceptionInfo")["body"]["details"]["stackTrace"]
-    assert "even 6" in editor.out  # what the program itself printed
+    assert "even 6" in editor.printed
 
     assert editor.go("stepBack") == "step" and editor.top == ("total", 20)
     assert editor.variables("Just changed")["cost"]["value"] == "7 → None"

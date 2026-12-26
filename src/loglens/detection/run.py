@@ -134,8 +134,24 @@ def run(
     with no_gc(len(entries)):
         order = in_time(entries)
         if order is None:
-            return _run(entries, cfg, baseline, known)
-        return _put_back(_run([entries[i] for i in order], cfg, baseline, known), entries, order)
+            done = _run(entries, cfg, baseline, known)
+        else:
+            done = _put_back(_run([entries[i] for i in order], cfg, baseline, known), entries, order)  # fmt: skip
+        done.facts = _facts(entries, known)
+        return done
+
+
+def _facts(entries: Sequence[LogEntry], known: Known | None) -> list[LogEntry]:
+    """Slower requests, a job that stopped, somebody who tries passwords. Not what a person has
+    called fine."""
+    if len(entries) < 50:
+        return []
+    from loglens.detection.overall import FACT, look_over
+
+    found = look_over(entries, times_of(entries))
+    if known is not None:
+        found = [f for f in found if known.taught.says(f.metadata[FACT]["template"], known.app) is not False]  # fmt: skip
+    return found
 
 
 UNSORTED = 0.02  # share of the lines that are older than the one before

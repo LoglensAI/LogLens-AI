@@ -27,7 +27,6 @@ from loglens.interface.alerts_cmd import EXAMPLE
 
 DEFAULT_PORT = 9464
 # Early signs come in harmless lines too: these reasons are told whatever the level is.
-TOLD = ("new", "back", "more", "slower", "stopped", "session", "model", "sign")
 
 
 def serve(
@@ -184,6 +183,7 @@ def serve(
     except RulesError as exc:
         ui.stop(str(exc), 2)
     collector.rules = watching.watcher.as_prometheus
+    collector.room.alarm = lambda text: on_anomaly("loglens", _serious(text))
     pair = None
     if peer:
         from loglens.application.pair import Pair
@@ -215,7 +215,7 @@ def serve(
     small()
 
     def regular() -> None:
-        next_purge = 0.0
+        next_purge, said = 0.0, ("", 0.0)
         while not stop.wait(every):
             try:
                 for url in scrape:
@@ -228,13 +228,17 @@ def serve(
                 small(again=True)
                 if forward:
                     _forward(forward, store, every)
-                if time.monotonic() > next_purge:
+                most = int(max_gb * 1e9)
+                fits = collector.room.most(most) if logs is not None else most
+                if time.monotonic() > next_purge or fits < most:
+                    if logs is not None:  # first: it can make the room that the others need
+                        logs.purge(keep_days, fits)
                     store.purge(keep_days)
-                    if logs is not None:
-                        logs.purge(keep_days, int(max_gb * 1e9))
                     next_purge = time.monotonic() + 300
             except Exception as exc:  # noqa: BLE001 — keep going; the next round may work
-                ui.err.print(f"[LogLens] {exc}", markup=False)
+                if not collector.room.lost(exc) and (said[0] != str(exc) or time.monotonic() > said[1]):  # fmt: skip
+                    said = (str(exc), time.monotonic() + 300)
+                    ui.err.print(f"[LogLens] {exc}", markup=False)
 
     worker = threading.Thread(target=collector.work, args=(stop,), daemon=True, name="loglens-look")
     worker.start()
@@ -342,7 +346,7 @@ def _portions(lines: list[bytes], many: int = 5_000, large: int = 4_000_000) -> 
 def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
     """What is found is also a line of the server's own output, so that it can be seen without any
     channel: in the terminal, or with `docker logs` and `kubectl logs`."""
-    from loglens.detection.judge import sort_of
+    from loglens.detection.judge import TOLD_ANYWAY, sort_of
     from loglens.domain.models import Anomaly
     from loglens.domain.redact import redact
     from loglens.domain.severity import get_severity
@@ -359,7 +363,7 @@ def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
             on_error(app, entry)
 
     def unusual(app: str, a: Anomaly) -> None:
-        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD:
+        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
             say(app, a.level, a.message, "; ".join(plain(a.reasons)))
             for d in a.details[:4]:
                 ui.out.print(f"    {clean(redact(d))[:200]}", markup=False, highlight=False, soft_wrap=True)  # fmt: skip
@@ -370,7 +374,7 @@ def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
 
 
 def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
-    from loglens.detection.judge import sort_of
+    from loglens.detection.judge import TOLD_ANYWAY, sort_of
     from loglens.domain.models import Anomaly
     from loglens.domain.severity import get_severity
     from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env, channel
@@ -398,7 +402,7 @@ def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
         ).start()
 
     def unusual(app: str, a: Anomaly) -> None:
-        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD:
+        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
             threading.Thread(target=dispatcher.dispatch, args=(a, None, app), daemon=True).start()
 
     return tell, unusual, dispatcher

@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
 from functools import lru_cache
 
-from loglens.detection import popular, structured
+from loglens.detection import joined, popular, structured
 from loglens.detection.cloud import map_cloud_json
 from loglens.detection.templates import plain, shape, template_key
 from loglens.domain.models import LogEntry
@@ -171,7 +172,9 @@ _PLAINTEXT_LEVEL_MAP = {
 _CRASH_RE = re.compile(
     r"kernel panic|\bpanic(?:ked)?\b|segmentation fault|\bsegfault|\bsigsegv\b|core dumped"
     r"|out of memory|\boom[- _]?kill|killed process|kernel bug|stack overflow"
-    r"|double free|bus error|illegal instruction|fatal signal|watchdog timeout",
+    r"|double free|bus error|illegal instruction|fatal signal|watchdog timeout"
+    # The shell, when the system has ended a program: mostly because the memory was full.
+    r"|^\W{0,3}killed\W{0,3}$|: line \d+: +\d+ (?:killed|aborted)\b|^\W{0,3}aborted\W{0,3}$",
     re.IGNORECASE,
 )
 
@@ -339,10 +342,19 @@ def _program(service: str, message: str) -> tuple[str, str]:
     return service, message
 
 
+# "upstream answered 401", "got HTTP 503 from billing". Not 404: many programs ask whether it is there.
+_BAD_ANSWER = re.compile(
+    r"\b(?:answered|responded|returned|replied|got|received|came back|response|status(?: code)?)(?: with)?(?: (?:an?|http|status|code|error))*[ :=]{1,2}(?:http[ /]?)?(?:40[137]|429|5\d\d)\b(?! ?(?:ms|s|rows?|items?|bytes|kb|mb|lines?|results?|records?|files?|entries|users?|orders?|messages?|%|\.\d|,\d))",
+    re.IGNORECASE,
+)
+
+
 def says_a_failure(template: str, message: str = "") -> bool:
     """Is a line about a failure although nothing calls it one? For lines that come seldom: words
     of a failure in it are enough if the default model finds that likely. ``message``: the line
     itself, because "0 failed" and "7 failed" have the same template."""
+    if message and _BAD_ANSWER.search(message[:1_000]):
+        return True
     return _says_a_failure(template) and not (message and tells_of_none(message))
 
 
@@ -659,6 +671,52 @@ def _open_json(entry: LogEntry) -> None:
     entry.parsed = True
 
 
+# The beginning of a line in one of the known formats, or a request with its answer in it.
+_MAY_BE_KNOWN = re.compile(
+    r"[\d{\[<]|[A-Z][a-z]{2} [ \d]\d |[IWEF][01]\d[0-3]\d |\S{1,200} \S{1,80} \S{1,80} \["
+)
+
+
+def _another_format(line: str, fmt: str) -> LogEntry | None:
+    """A line that is not written like the others: the access log of nginx among the lines of a
+    Java program. Without this its status is lost, and an outage with it."""
+    if _MAY_BE_KNOWN.match(line) is None:
+        return None
+    other = detect_format(line)
+    if other in ("GENERIC", "PLAINTEXT", "UNKNOWN", "JSON", fmt):
+        plain_text = "GENERIC" if other == "GENERIC" else ""
+        other = popular.name_of([line]) or plain_text
+        if not other or other == fmt or (other == "GENERIC" and fmt in ("PLAINTEXT", "UNKNOWN")):
+            return None
+    entry = _parse_line(line, other)
+    return entry if entry is not None and entry.parsed else None
+
+
+def _parse_joined(line: str, layout: dict | None) -> LogEntry | None:
+    """One line of several programs: read as its program writes."""
+    found = joined.split(line)
+    if found is None:
+        return _parse_line(line, detect_format(line))
+    who, rest = found
+    if not rest.strip():
+        return None
+    fmt, own = (layout or {}).get("programs", {}).get(who) or (None, None)
+    if fmt is None:
+        fmt = popular.name_of([rest.strip()]) or detect_format(rest)
+        if layout is not None and fmt not in ("PLAINTEXT", "UNKNOWN", "GENERIC"):
+            layout.setdefault("programs", {})[who] = fmt, None
+    entry = parse_line(rest, fmt, own)
+    if entry is None:
+        return None
+    entry.raw = line
+    said = f"{entry.service} {entry.message}"
+    if entry.service.isalnum() and entry.service != joined.program(who) and said in rest:
+        entry.message = said  # "getaddrinfo ENOTFOUND": the program is known, so this is no name
+    entry.service = joined.program(who)
+    entry.metadata["container"] = who
+    return entry
+
+
 def parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | None:
     entry = _parse_line(line, fmt, layout)
     if entry is not None and entry.message[-1:] == "}" and '":' in entry.message:
@@ -671,6 +729,8 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
     if not line:
         return None
     try:
+        if fmt == joined.JOINED:
+            return _parse_joined(line, layout)
         if fmt == "JSON":
             data = json.loads(line)
             if not isinstance(data, dict):
@@ -790,8 +850,9 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
                     timestamp=found.time,
                     level=_level_in(fmt, found),
                     service=found.service or "unknown",
-                    message=found.message,
+                    message=found.message or line.strip(),
                     raw=line,
+                    metadata={} if found.message else {"only_head": True},
                 )
             fmt = "GENERIC"  # another line among them
         if fmt == "SYSLOG":
@@ -883,10 +944,14 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
                 return entry
         if fmt == "LOGFMT":
             return _parse_logfmt(line)
+        if fmt == "GENERIC" and PATTERNS["POSTGRES"].match(line):
+            return _parse_line(line, "POSTGRES")
         if fmt == "GENERIC":
             entry = _parse_generic(line, layout)
             if entry is not None:
                 return entry
+        if (foreign := _another_format(line, fmt)) is not None:
+            return foreign
         begins = _FIRST_TIME.match(line)
         return LogEntry(
             timestamp="",
@@ -961,6 +1026,9 @@ def sniff_format(
     lines: list[str], sample: int = 200, *, learn: bool = True
 ) -> tuple[str, float, dict]:
     """The format, how sure that is, and the layout. ``learn``: also of formats that are unknown."""
+    texts = [s for raw in lines[: 2 * sample] if (s := plain(raw).rstrip())]
+    if joined.of_several(texts[:sample]):
+        return joined.JOINED, 1.0, {"programs": _programs(texts, learn)}
     heads: list[str] = []
     parts: list[str] = []  # of stack traces: these say nothing about the format
     for raw in lines:
@@ -996,6 +1064,20 @@ def sniff_format(
     return fmt, confidence, layout
 
 
+def _programs(lines: list[str], learn: bool) -> dict[str, tuple[str, dict]]:
+    """The format of each program in a text of several."""
+    by: dict[str, list[str]] = {}
+    for line in lines:
+        if (found := joined.split(line)) is not None:
+            by.setdefault(found[0], []).append(found[1])
+    out = {}
+    for who, texts in by.items():
+        fmt, _sure, layout = sniff_format(texts, learn=learn and len(texts) >= LAYOUT_LINES)
+        if fmt not in ("PLAINTEXT", "UNKNOWN", joined.JOINED):  # else each line by itself
+            out[who] = (fmt, layout)
+    return out
+
+
 def _learned(seen: Sequence[tuple[str, str]], layout: dict) -> dict | None:
     """The order of the fields in lines that are in no known format, where that is of use."""
     from loglens.detection.layout import learn
@@ -1024,6 +1106,7 @@ _CONTINUATION_RE = re.compile(
     r"|^The above exception was the direct cause"
     # Go, PHP, Dart, C++, Rust and browsers write parts of a trace without spaces before them.
     r"|^goroutine \d{1,12} \[|^created by [\w./]|^\[signal SIG|^(?:[Ss]tack (?:back)?trace|stack backtrace):?\s*$"
+    r"|^[^\s:]{1,300}\.(?:rb|erb|rake|ru):\d{1,7}:in [`'][^'\n]{1,200}'\s*$"
     r"|^#\d{1,4}\s{1,10}\S|^[\w./-]{1,200}\.(?:\(\*?[\w.]{1,100}\)\.)?[\w.\[\]]{1,120}\((?:0x[\da-f]|\{0x|\.\.\.\)|\)$)"
     r"|^Suppressed: |^called `(?:Option|Result)::|^note: run with `RUST_BACKTRACE|^[\w$./<>-]{0,120}@(?:https?|file)://\S{1,300}:\d{1,7}:\d"
     # What PostgreSQL adds to an error on lines of their own.
@@ -1032,6 +1115,7 @@ _CONTINUATION_RE = re.compile(
 )
 
 _MAX_CONTINUATION = 200
+HELD_LINES = 200  # in a text of several programs, before a line of one that is silent is given on
 LAYOUT_LINES = 30  # of a stream, before it is clear which word is the program
 
 
@@ -1041,10 +1125,96 @@ def is_continuation(line: str) -> bool:
     return bool(_CONTINUATION_RE.match(line))
 
 
+# Where a crash begins that nothing announces: Python, Node, Java, .NET, Ruby and others.
+_EXCEPTION_HEAD = re.compile(
+    r"^(?:Uncaught |Unhandled |\[?Unhandled exception:? ?)?(?:[A-Za-z_][\w$]{0,80}[.:]{1,2}){0,12}[A-Z][\w$]{0,80}(?:Error|Exception)\b(?: \[\w{1,60}\])?(?::\s|:?$)"
+)
+_TRACEBACK = "Traceback (most recent call last)"
+_ANNOUNCED = re.compile(r":\s*$|\b(?:exception|traceback|stack ?trace)\b", re.IGNORECASE)
+
+
+def is_own_crash(entry: LogEntry, line: str) -> bool:
+    """Does ``line`` begin the trace of a crash that has nothing to do with the entry before it?
+    A program that dies writes its trace below whatever it said last: "request 41 handled".
+    Joined to that harmless line, nobody would ever see it."""
+    if get_severity(entry.level) < 5 or not (
+        line.startswith(_TRACEBACK) or _EXCEPTION_HEAD.match(line)
+    ):
+        return False
+    if "\n" in entry.raw and _TRACEBACK in entry.raw:  # it has a trace of its own already
+        return False
+    return not (_ANNOUNCED.search(entry.message) or has_failure(template_key(entry.message)))
+
+
+def crash_entry(before: LogEntry, line: str, raw: str = "") -> LogEntry:
+    """The trace gets an entry of its own. Its time is that of the last line before it."""
+    entry = LogEntry(
+        timestamp=before.timestamp,
+        level="ERROR",
+        service=before.service,
+        message=line.strip(),
+        raw=raw or line.rstrip("\n"),
+        metadata={"crash": True},
+    )
+    if "container" in before.metadata:
+        entry.metadata["container"] = before.metadata["container"]
+    return entry
+
+
+class Together:
+    """Finds the lines that belong to the line before: of the same program, if there are several."""
+
+    def __init__(self, fmt: str, *, into_message: bool = False) -> None:
+        self.joined, self.into_message = fmt == joined.JOINED, into_message
+        self._last: dict[str, LogEntry] = {}
+        self._more: dict[str, int] = {}
+
+    def take(self, line: str) -> LogEntry | bool:
+        """True: the line was joined to its entry. An entry: it begins one, the trace of a crash.
+        False: it is a line of its own, and what it is read as has to be given to ``new``."""
+        who, text = "", line
+        if self.joined and (found := joined.split(plain(line))) is not None:
+            who, text = found
+        last = self._last.get(who)
+        if last is None:  # the text begins with a crash
+            if not text.startswith(_TRACEBACK):
+                return False
+            last = LogEntry(timestamp="", level="INFO", service="unknown", message="", raw="")
+            if who:
+                last.service, last.metadata["container"] = joined.program(who), who
+        elif not is_continuation(text):
+            return False
+        if is_own_crash(last, text):
+            entry = crash_entry(last, text)
+            self._last[who], self._more[who] = entry, 0
+            return entry
+        if self._more[who] >= _MAX_CONTINUATION:
+            return False
+        attach_continuation(last, text, into_message=self.into_message)
+        self._more[who] += 1
+        return True
+
+    def new(self, entry: LogEntry) -> None:
+        who = entry.metadata.get("container", "") if self.joined else ""
+        self._last[who], self._more[who] = entry, 0
+
+    def forget(self, who: str) -> None:
+        """Nothing is joined to this one any more. A crash that comes now still is one."""
+        if who in self._last:
+            self._more[who] = _MAX_CONTINUATION
+
+
 def attach_continuation(entry: LogEntry, line: str, *, into_message: bool = True) -> None:
     """Join a continuation line to ``entry``. ``into_message=False`` keeps the
     message as the clean one-line summary and adds the line to ``raw`` only."""
-    if into_message:
+    if entry.metadata.get("crash"):  # Python says at the end of a trace what it was
+        if entry.raw.startswith(_TRACEBACK) and _EXCEPTION_HEAD.match(line):
+            entry.message, entry.template = line.strip(), ""
+        entry.raw += "\n" + line.rstrip("\n")
+        return
+    if entry.metadata.pop("only_head", None):  # .NET writes the message below this line
+        entry.message, entry.template = line.strip(), ""
+    elif into_message:
         entry.message += " | " + line.strip()
         entry.template = ""
     entry.raw += "\n" + line.rstrip("\n")
@@ -1061,8 +1231,10 @@ class StreamParser:
         self.sticky: str | None = fmt
         self.first_format: str | None = None
         self._looked = 0  # lines that were compared with the formats of popular programs
-        self._pending: LogEntry | None = None
-        self._pending_continuations = 0
+        # What may still get more lines, by program, with the number of the line it began at.
+        self._pending: dict[str, tuple[LogEntry, int]] = {}
+        self._ready: deque[LogEntry] = deque()
+        self._together = Together("PLAINTEXT", into_message=True)
         self.stats = {
             "lines": 0,
             "blank": 0,
@@ -1077,6 +1249,8 @@ class StreamParser:
             return False
         if fmt == "JSON":
             return line.lstrip().startswith("{")
+        if fmt == joined.JOINED:
+            return joined.split(line) is not None
         if fmt in ("PLAINTEXT", "UNKNOWN"):
             return False
         if fmt in popular.FORMATS:
@@ -1095,6 +1269,9 @@ class StreamParser:
         if self._sticky_matches(line):
             assert self.sticky is not None  # _sticky_matches is False when sticky is None
             return self.sticky
+        if self.sticky is None and self._several(line):
+            self.of_several({"programs": {}})
+            return joined.JOINED
         detected = detect_format(line)
         if detected != "JSON" and self._looked < LAYOUT_LINES and not is_continuation(line):
             self._looked += 1  # these are many rules, and a program has its format from the start
@@ -1112,15 +1289,12 @@ class StreamParser:
             self.stats["blank"] += 1
             return None
 
-        if (
-            self._pending is not None
-            and self._pending_continuations < _MAX_CONTINUATION
-            and _CONTINUATION_RE.match(line)
-        ):
-            attach_continuation(self._pending, line)
-            self._pending_continuations += 1
+        taken = self._together.take(line)
+        if taken is True:
             self.stats["continuations"] += 1
-            return None
+            return self._next()
+        if taken:
+            return self._begin(taken)
 
         fmt = self._format_for(line)
         if self.first_format is None:
@@ -1141,19 +1315,49 @@ class StreamParser:
         if entry is not None and not entry.parsed:
             self.stats["fallback"] += 1
 
-        completed, self._pending = self._pending, entry
-        self._pending_continuations = 0
-        return completed
+        if entry is None:
+            return self._next()
+        self._together.new(entry)
+        return self._begin(entry)
+
+    def of_several(self, layout: dict) -> None:
+        """The lines come from several programs. What was read before stays with itself."""
+        self.sticky, self.layout = joined.JOINED, layout
+        self._first = None
+        self._together = Together(joined.JOINED, into_message=True)
+
+    def _several(self, line: str) -> bool:
+        """Do the lines come from several programs, with their names in front?"""
+        return joined.certain(plain(line))
+
+    def _begin(self, entry: LogEntry) -> LogEntry | None:
+        """``entry`` may get more lines. The one before it of the same program is complete."""
+        who, n = entry.metadata.get("container", ""), self.stats["lines"]
+        if (before := self._pending.pop(who, None)) is not None:
+            self._ready.append(before[0])
+        self._pending[who] = entry, n
+        for other, (waiting, since) in list(self._pending.items()):
+            if n - since > HELD_LINES:  # its program says nothing more
+                self._ready.append(waiting)
+                del self._pending[other]
+                self._together.forget(other)
+        return self._next()
+
+    def _next(self) -> LogEntry | None:
+        return self._ready.popleft() if self._ready else None
 
     def flush(self) -> LogEntry | None:
-        completed, self._pending = self._pending, None
-        return completed
+        """The next entry that was held back. None when there is no more."""
+        self._ready.extend(entry for entry, _since in self._pending.values())
+        for who in self._pending:
+            self._together.forget(who)
+        self._pending.clear()
+        return self._next()
 
     def parse_all(self, lines: Iterable[str]) -> Iterator[LogEntry]:
         for line in lines:
             entry = self.feed(line)
             if entry is not None:
                 yield entry
-        entry = self.flush()
-        if entry is not None:
+        while (entry := self.flush()) is not None:
             yield entry

@@ -7,7 +7,9 @@ key, along to wherever a redirect points.
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import socket
 import sys
 import time
 import urllib.error
@@ -17,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from loglens import _policy
+from loglens.domain.errors import LogLensError
 
 
 class _SameHostOnly(urllib.request.HTTPRedirectHandler):
@@ -73,10 +76,37 @@ def _handlers() -> list[Any]:
     return [_SameHostOnly, urllib.request.ProxyHandler({}), _SystemProxies]
 
 
+class ForbiddenAddress(LogLensError, ValueError):
+    pass
+
+
+def gives_out_keys(host: str) -> bool:
+    """The address inside of a cloud where a machine gets its passwords, in any way to write it.
+    No log is there and no channel for alerts."""
+    host = host.strip("[]").rstrip(".").lower()
+    if host in ("metadata", "metadata.google.internal", "instance-data", "instance-data.ec2.internal"):  # fmt: skip
+        return True
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:  # "2852039166", "0xa9fea9fe" and "169.254.43518" are the same to the system
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        ip = ip.ipv4_mapped or ip
+    return ip.is_link_local or str(ip) in ("fd00:ec2::254", "100.100.100.200", "168.63.129.16")
+
+
 def urlopen(request: urllib.request.Request | str, *, timeout: float) -> Any:
     url = request if isinstance(request, str) else request.full_url
     if urlsplit(url).scheme not in ("http", "https"):
         raise ValueError(f"only http and https addresses can be opened, not {url[:80]!r}")
+    if gives_out_keys(urlsplit(url).hostname or ""):
+        raise ForbiddenAddress(
+            "This is the address where a cloud gives out keys. LogLens never opens it."
+        )
     _policy.check_url(url)
     return urllib.request.build_opener(*_handlers()).open(request, timeout=timeout)  # noqa: S310
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import socket
+import sqlite3
 import ssl
 import threading
 import time
@@ -16,6 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from loglens import _net
+from loglens.application.room import reason
 from loglens.application.rules import Check, Rule, Rules, RulesError, Watcher, load
 from loglens.domain.models import Anomaly
 from loglens.infrastructure.alerts import AlertDispatcher, channel
@@ -141,7 +143,11 @@ class Watching:
             self._due[c.url] = now + c.every - 1
         for some in pool.map(ask, due) if pool is not None else map(ask, due):
             found += some
-        self.store.append(found)
+        try:
+            self.store.append(found)
+        except sqlite3.Error as exc:
+            if not reason(exc):  # a full disk is told once, by the collector
+                raise
         before = dict(self.watcher.problems)
         self.watcher.look()
         for name, why in self.watcher.problems.items():

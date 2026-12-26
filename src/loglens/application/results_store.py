@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from loglens import _vault
+from loglens.detection.templates import parse_timestamp
 
 SCHEMA = "loglens.results.v1"
 
@@ -63,7 +64,10 @@ def to_epoch(ts: str | None) -> float | None:
             return datetime(y, mo, d, h, mi, s, tzinfo=timezone.utc).timestamp()
         except ValueError:
             return None
-    return None
+    try:
+        return parse_timestamp(ts)  # "24/Dec/2026:10:00:00 +0000" and the others
+    except (TypeError, ValueError):
+        return None
 
 
 def hour_bucket(epoch: float) -> int:

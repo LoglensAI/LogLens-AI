@@ -22,6 +22,7 @@ _SAY: list[tuple[re.Pattern[str], str, int]] = [
         (r"^it goes on$", "still going on", 1),
         (r"^([\d,]+) lines of it since the last alert$", r"\1 more since the last alert", 2),
         (r"^([\d,]+) more times since the last alert$", r"\1 more since the last alert", 2),
+        (r"^(slower|stopped|attack): (.*)$", r"\2", 0),
         (r"^template seen only (\d+)x$", "", 9),
         (r"^safety floor.*$|always flagged$", "", 9),
         (r"^rare pattern .*$", "", 9),

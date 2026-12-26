@@ -31,9 +31,7 @@ def _marked(path: Path, problems: Path) -> tuple[list, Any]:
     import numpy as np
 
     from loglens.detection.parser import (
-        _MAX_CONTINUATION,
-        attach_continuation,
-        is_continuation,
+        Together,
         parse_line,
         sniff_format,
     )
@@ -65,16 +63,16 @@ def _marked(path: Path, problems: Path) -> tuple[list, Any]:
     fmt, _sure, layout = sniff_format(lines[:500])
     entries: list[LogEntry] = []
     labels: list[int] = []
-    more = 0
+    together = Together(fmt)
     for line, label in zip(lines, y, strict=True):
-        if entries and more < _MAX_CONTINUATION and is_continuation(line):
-            attach_continuation(entries[-1], line, into_message=False)
+        taken = together.take(line)
+        if taken is True:
             labels[-1] = max(labels[-1], int(label))
-            more += 1
-        elif (e := parse_line(line, fmt, layout)) is not None:
+        elif (e := taken or parse_line(line, fmt, layout)) is not None:
             entries.append(e)
             labels.append(int(label))
-            more = 0
+            if e is not taken:
+                together.new(e)
     return entries, np.asarray(labels, dtype=int)
 
 

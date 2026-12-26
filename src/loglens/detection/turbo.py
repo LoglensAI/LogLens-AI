@@ -120,6 +120,7 @@ def _in_time(lines: list[str], fmt: str, layout: dict) -> bool:
     return in_time([e for x in lines if (e := parse_line(x, fmt, layout)) is not None]) is None
 
 
+PARTS = 100  # of a file, to see where in it the errors are
 _PIECE = 4 << 20  # bytes that are looked at in one go
 
 
@@ -163,11 +164,14 @@ def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session
 
     path, start, end, form = args
     fmt, layout, with_sessions = form or ("PLAINTEXT", {}, False)
-    # kind -> [how often, a message, level, program, first place, last place]
+    # kind -> [how often, a message, level, program, first place, last place, and for errors:
+    # in which part of the file how many of them are]
     local: dict[tuple[str, ...], list] = {}
     known: dict[bytes, tuple | None] = {}  # form -> its slot in local, step, where its id is
     named: dict[bytes, tuple[int, int]] = {}  # forms with a digit in the name of the program
     sessions: dict[str, Session] = {}
+    size = max(1, os.path.getsize(path))
+    shown: dict[tuple[str, ...], dict[int, bytes]] = {}  # an error in each part of the file
 
     def look(raw: bytes, at: int, one: bytes) -> tuple | None:
         text = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -176,14 +180,14 @@ def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session
             return None
         step = mask_template(e.message)
         key = (e.level, step, program(e.service))
-        slot = local.setdefault(key, [0, e.message, e.level, e.service, at, at])
+        slot = local.setdefault(key, [0, e.message, e.level, e.service, at, at, {}])
         found = session_of(e) if with_sessions else None
         a = raw.find(found.encode()) if found else -1
         if one not in named and any(c.isdigit() for c in key[2]):  # web-1 is not web-2
             name = key[2].encode()
             who = raw.find(name)
             named[one] = (who, who + len(name)) if raw.count(name) == 1 else (0, len(raw))
-        return slot, step, a, a + len(found.encode()) if found else 0
+        return slot, step, a, a + len(found.encode()) if found else 0, key
 
     with open(path, "rb") as f:
         f.seek(start)
@@ -219,6 +223,14 @@ def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session
                     slot, i = what[0], last[one]
                     slot[0] += n
                     slot[5] = max(slot[5], here + starts[i] + i)
+            bad = {one for one in last if (what := known[one]) is not None and get_severity(what[0][2]) <= 3}  # fmt: skip
+            for i, one in enumerate(forms) if bad else ():
+                if one in bad:
+                    what = known[one]
+                    assert what is not None
+                    part, parts = PARTS * (here + starts[i] + i) // size, what[0][6]
+                    parts[part] = parts.get(part, 0) + 1
+                    shown.setdefault(what[4], {}).setdefault(part, lines[i])
             if with_sessions:
                 for i, one in enumerate(forms):
                     what = known[one]
@@ -233,7 +245,27 @@ def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session
             if len(known) > 200_000:  # hardly any line comes twice
                 known.clear()
                 named.clear()
+    for kind, by_part in shown.items():  # of a crowd of errors, one of them is shown
+        slot = local[kind]
+        raw = by_part[max(slot[6], key=lambda p: (slot[6][p], -p))]
+        e = parse_line(raw.decode("utf-8", "replace").rstrip("\r\n"), fmt, layout)
+        slot[1] = e.message if e is not None else slot[1]
     return local, sessions
+
+
+def _narrow(parts: Mapping[int, int], span: float) -> float:
+    """The share of the file in which nine of ten of these lines are, whatever came at other times:
+    an outage stays one when the same error also came once last week."""
+    total, best = sum(parts.values()), PARTS
+    places = sorted(parts)
+    for i, begin in enumerate(places):
+        n = 0
+        for end in places[i:]:
+            n += parts[end]
+            if n >= 0.9 * total:
+                best = min(best, end - begin + 1)
+                break
+    return min(span, best / PARTS)
 
 
 @dataclass
@@ -276,6 +308,20 @@ def _always_there(level: str, count: int, sample: str, total: int, span: float) 
     if severity == 2 and has_failure(sample):
         return False
     return count >= CHRONIC_MIN_COUNT or count >= CHRONIC_SHARE * total
+
+
+AT_ONCE = "all of them came within a short time"
+
+
+def _all_at_once(level: str, count: int, total: int, span: float) -> bool:
+    """Errors that all came in one part of the log: an outage, however many they were. Of warnings
+    it needs many, and in a small part of it."""
+    severity = get_severity(level)
+    if count < 5 or total < 200:
+        return False
+    if severity <= 3:
+        return span < 0.2
+    return severity == 4 and count >= 50 and span < 0.03
 
 
 def score_templates(
@@ -328,6 +374,9 @@ def score_templates(
         if get_severity(lvl) in (5, 6) and all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample):  # fmt: skip
             res.score = max(res.score, threshold)
             res.reasons.append(Reason("marked_as_info", MARKED_AS_INFO))
+        if _all_at_once(lvl, all_of_it, total, widest.get(key[:2], 1.0)) and res.score < threshold:
+            res.score = threshold
+            res.reasons.append(Reason("burst", AT_ONCE))
         if key[1] in usual and get_severity(lvl) == 4 and not sig.needs_a_hand:
             res.score = min(res.score, USUAL_STEP)
         out.append(
@@ -413,6 +462,10 @@ def scan_file(
             else:
                 slot[0] += v[0]
                 slot[4], slot[5] = min(slot[4], v[4]), max(slot[5], v[5])
+                if max(v[6].values(), default=0) > max(slot[6].values(), default=0):
+                    slot[1] = v[1]
+                for place, n in v[6].items():
+                    slot[6][place] = slot[6].get(place, 0) + n
         for one, steps in part[1].items():
             sessions.setdefault(one, []).extend(steps)
 
@@ -439,7 +492,7 @@ def scan_file(
                 add(_process_range(job))
 
     parsed = sum(v[0] for v in merged.values())
-    span = {k: (v[5] - v[4]) / max(1, size) for k, v in merged.items()}
+    span = {k: _narrow(v[6], (v[5] - v[4]) / max(1, size)) for k, v in merged.items()}
     odd, usual = _odd_sessions(sessions, size, parsed)
     templates = odd + score_templates(
         merged, parsed, sensitivity, span=span, usual=usual, known=known

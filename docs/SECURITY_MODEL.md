@@ -18,13 +18,15 @@ Not encrypted: `metrics.db`, the memory of `run`, `undo` and `rewind`, and the a
 
 ## Secrets in logs
 
-Passwords, tokens and keys of common services, private keys, passwords in addresses, card numbers and more are masked before
+Passwords, tokens and keys of common services, private keys, passwords in addresses, fields such as `client_secret` or `pwd` in JSON, cookies and session ids, card numbers, IBANs, US social
+security numbers and more are masked before
 anything goes to a language model, an alert, a LogLens server or the error list. This works by pattern: a secret in an unusual
 form can get through. Your own log file is never changed.
 
 ## Network
 
-LogLens contacts only what you set up: a language model, a channel for alerts, a LogLens server or Grafana. Only http and https are allowed, and
+LogLens contacts only what you set up: a language model, a channel for alerts, a LogLens server or Grafana. Only http and https are allowed, never the addresses at which cloud
+machines get their keys (`169.254.169.254` and its like), and
 a token is not passed on when a server redirects to another one. A rule file can limit the addresses. A project's `.env` can't change the key, the rules, the search path or how
 Python starts.
 

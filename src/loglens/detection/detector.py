@@ -149,6 +149,8 @@ class DetectionResult:
     incident_mode: bool
     incident_note: str
     meta: dict[str, object] = field(default_factory=dict)
+    # What no single line shows, each as an entry of its own: see detection/overall.py.
+    facts: list[LogEntry] = field(default_factory=list)
 
     @property
     def anomalies(self) -> list[LogEntry]:

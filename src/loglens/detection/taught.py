@@ -30,6 +30,7 @@ class Answer:
     app: str = ""  # "" for all programs
     when: float = field(default_factory=time.time)
     family: str = ""  # for all messages that begin with this, such as "pan_ips:"
+    part: bool = False  # for all messages that have this text somewhere in them
 
 
 # "pan_ips: ERROR -- ...", "vipkl(1): ...", "[scheduler] ...", "warning: timer_event: ...": the part
@@ -62,6 +63,20 @@ _NOBODY = frozenset(
 )
 
 
+def has_part(template: str, part: str) -> bool:
+    """Is this text in the message, as whole words? "disk quota" is in "disk quota reached"."""
+    at = template.find(part)
+    while at >= 0:
+        end = at + len(part)
+        before, after = template[at - 1 : at], template[end : end + 1]
+        if not (before.isalnum() and part[:1].isalnum()) and not (
+            after.isalnum() and part[-1:].isalnum()
+        ):
+            return True
+        at = template.find(part, at + 1)
+    return False
+
+
 class Taught:
     def __init__(self, answers: Iterable[Answer] = ()) -> None:
         self.answers = list(answers)
@@ -70,6 +85,7 @@ class Taught:
             (a.app, a.family): a.bad
             for a in sorted(self.answers, key=lambda a: a.when) if a.family
         }  # fmt: skip
+        self._parts = sorted((a for a in self.answers if a.part), key=lambda a: -a.when)
 
     def __len__(self) -> int:
         return len(self.answers)
@@ -78,7 +94,7 @@ class Taught:
         found = self._by_app.get(app)
         if found is None:
             # The newest answer counts, and one for this program more than one for all.
-            mine = [a for a in self.answers if a.app in ("", app) and not a.family]
+            mine = [a for a in self.answers if a.app in ("", app) and not a.family and not a.part]
             mine.sort(key=lambda a: (a.app != "", a.when))
             exact = {a.template: a.bad for a in mine}
             found = self._by_app[app] = (exact, Kinds.learn({t: float(b) for t, b in exact.items()}))  # fmt: skip
@@ -92,6 +108,11 @@ class Taught:
         said = exact.get(template)
         if said is None:
             said = kinds.like(template)
+        if said is None and self._parts:
+            mine = [a for a in self._parts if a.app in ("", app) and has_part(template, a.template)]
+            said = next((a.bad for want in (app, "") for a in mine if a.app == want), None)
+            if said is False and needs_a_hand(template):
+                return None
         if said is None and self._families and (family := family_of(template)):
             said = self._families.get((app, family), self._families.get(("", family)))
             # "All of these are fine" was said without having seen this one.

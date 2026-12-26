@@ -122,7 +122,7 @@ _SAID: list[tuple[str, str, str]] = [
     ("lock", r"deadlock detected|Deadlock found|Lock wait timeout exceeded|database is locked", "Two operations blocked each other in the database."),
     ("disk", r"[Nn]o space left on device|disk (?:is )?full|ENOSPC", "The disk is full."),
     ("disk", r"[Rr]ead-only file system|Input/output error|EROFS", "The disk can't be written: it is read-only or damaged."),
-    ("memory", r"Java heap space|GC overhead limit|Out[ -]?[Oo]f[ -]?[Mm]emory|[Cc]annot allocate memory|Allowed memory size of (?:\d+) bytes|heap out of memory|OOMKilled|std::bad_alloc", "The program used all the memory that it may use."),
+    ("memory", r"Java heap space|GC overhead limit|[Oo]ut[ -]?[Oo]f[ -]?[Mm]emory|[Cc]annot allocate memory|Allowed memory size of (?:\d+) bytes|heap out of memory|OOMKilled|std::bad_alloc", "The program used all the memory that it may use."),
     ("memory", r"[Mm]aximum (?:recursion depth|call stack size) exceeded|stack level too deep|stack overflow", "A function calls itself without an end."),
     ("tls", r"certificate (?:has |is )?expired|certificate verify failed: certificate has expired|CERT_HAS_EXPIRED", "The certificate of the other side has expired."),
     ("tls", r"certificate verify failed|self[- ]signed certificate|unable to (?:find valid certification path|get local issuer|verify the first)|x509: certificate|signed by unknown authority", "This machine does not trust the certificate of the other side."),

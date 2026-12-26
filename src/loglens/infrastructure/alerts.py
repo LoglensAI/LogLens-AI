@@ -61,10 +61,6 @@ def _post_json(
         time.sleep(wait)
 
 
-# Hosts that are never legitimate webhook targets — classic SSRF pivots.
-_BLOCKED_HOSTS = {"169.254.169.254", "metadata.google.internal", "metadata"}
-
-
 def validate_webhook_url(url: str) -> str:
     """Validate a webhook URL and return it, guarding against SSRF.
 
@@ -78,7 +74,7 @@ def validate_webhook_url(url: str) -> str:
     host = (parsed.hostname or "").lower()
     if not host:
         raise ValueError("Webhook URL has no host")
-    if host in _BLOCKED_HOSTS:
+    if _net.gives_out_keys(host):
         raise ValueError(f"Refusing to post alerts to metadata endpoint '{host}'")
     try:
         ip = ipaddress.ip_address(host)

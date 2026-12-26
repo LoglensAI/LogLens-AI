@@ -25,6 +25,20 @@ def _card(m: re.Match) -> str:
     return "<card>" if (odd + even) % 10 == 0 and len(set(digits)) > 1 else m[0]
 
 
+def _iban(m: re.Match) -> str:
+    """The check digits of a bank account number are right for one in 97 other texts."""
+    text = m[0].replace(" ", "")
+    if not 15 <= len(text) <= 34:
+        return m[0]
+    number = "".join(str(int(c, 36)) for c in text[4:] + text[:4])
+    return "<iban>" if int(number) % 97 == 1 else m[0]
+
+
+_SECRET_NAME = (
+    r"password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?!or)|credential"
+    r"|cookie|session[_-]?id|\bsid\b|\bpin\b|\bcvv\b|\bcvc\b|\bssn\b|\biban\b"
+)
+
 # Each pattern maps a match to a stable placeholder. Order matters: more
 # specific patterns (assignments, auth headers) run before generic ones. A pattern looks once at each
 # run of letters, so a hostile line of a megabyte takes no longer than any other megabyte.
@@ -41,11 +55,38 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
         re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^\s:/@]{0,100}):[^\s/@]{1,200}@"),
         r"\1:<redacted>@",
     ),
+    # {"client_secret": "abc"}, {'pwd': 'x'}: also inside of a text, where the quotes are escaped
+    (
+        re.compile(
+            rf"(?i)(\\?[\"'])(?=[\w.-]{{0,60}}?(?:{_SECRET_NAME}))([\w.-]{{1,80}})\1\s{{0,3}}:\s{{0,3}}"
+            r"(?:(\\?[\"'])(?:(?!\3)(?:\\.|.)){1,4000}(?:\3|$)|\d{3,})"
+        ),
+        r"\1\2\1:\1<redacted>\1",
+    ),
+    # Cookie: a=b; c=d
+    (
+        re.compile(r"(?i)\b((?:set-)?cookie)\s{0,3}[:=]\s{0,3}(?!<redacted>)[^\r\n|]{4,4000}"),
+        r"\1: <redacted>",
+    ),
+    (
+        re.compile(
+            r"(?i)\b(sess(?:ion)?(?:[_-]?id)?|sid|jsessionid|phpsessid|connect\.sid|[cx]srf[\w-]{0,20})=(?=[^\s;,&]{0,100}\d)[\w%.+/:-]{16,400}"
+        ),
+        r"\1=<redacted>",
+    ),
+    # password=abc, however short it is
+    (
+        re.compile(
+            r"(?i)\b((?:[\w.-]{0,40}[_.-])?(?:password|passwd|passphrase|pwd))=(?!<redacted>)(['\"]?)[^\s'\";,&]{1,200}\2"
+        ),
+        r"\1=<redacted>",
+    ),
     # key/secret/password/token assignments: foo_token = "abc123", api-key: xyz
     (
         re.compile(
             r"(?i)(?<![a-z0-9_.-])(?=[a-z0-9_.-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|"
-            r"access[_-]?key|auth|credential))([a-z0-9_.-]+)\s*[:=]\s*"
+            r"access[_-]?key|auth(?!or)|credential))([a-z0-9_.-]+)\s*[:=]\s*"
+            r"(?!['\"]?(?:fail(?:ed|ure)?|succe\w{2,5}|passed|denied|refused|rejected|required|invalid|missing|expired|error|none|null|true|false|unknown|disabled|enabled)\b)"
             r"(['\"]?)([^\s'\";,]{4,})\2"
         ),
         r"\1=<redacted>",
@@ -77,6 +118,9 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
     # Card numbers: 13-16 digits whose check digit is right. Without that check, every
     # timestamp in milliseconds was hidden as a card.
     (re.compile(r"\b\d(?:[ -]?\d){12,15}\b"), _card),
+    # Bank accounts and US social security numbers
+    (re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b"), _iban),
+    (re.compile(r"(?<![\w.-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\w-])"), "<ssn>"),
     # Long opaque hex/base64 blobs (>= 32 chars) — likely keys/hashes/secrets
     (re.compile(r"\b[A-Fa-f0-9]{32,}\b"), "<hex>"),
     (re.compile(r"\b[A-Za-z0-9+/]{40,}={0,2}\b"), "<b64>"),

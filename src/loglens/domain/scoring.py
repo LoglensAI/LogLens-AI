@@ -145,6 +145,8 @@ def tells_of_none(message: str) -> bool:
 
 _SETTLED_RE = re.compile(
     r"\b(?:corrected|recovered|resolved|restored|repaired|reconnected|succeeded)\b"
+    # "cache expired, refreshing": that is what a cache is for.
+    r"|\b(?:cache|token|certificate|session|lease|entry|entries|snapshot)\b.{0,40}\b(?:expired|stale|outdated)\W{1,3}(?:refreshing|reloading|renewing|rebuilding|fetching)\b"
 )
 _NOT_SETTLED_RE = re.compile(r"\b(?:not|never|cannot|un\w*able|partially)\b|n't\b")
 
@@ -153,6 +155,19 @@ def is_settled(message: str) -> bool:
     """Says itself that it is over: "3 errors detected and corrected", "connection restored"."""
     text = message.lower()
     return bool(_SETTLED_RE.search(text)) and not _NOT_SETTLED_RE.search(text)
+
+
+_AGAIN_RE = re.compile(r"\bre-?try(?:ing)?\b|\btry(?:ing)? again\b|\bwill (?:be )?retr\w+")
+_GAVE_UP_RE = re.compile(
+    r"\bg[ia]v(?:e|ing) up\b|\baborting\b|\b(?:retry|retries|attempts?|limit)\b.{0,20}\b(?:exhausted|exceeded)\b|\bmax(?:imum)?\b.{0,20}\b(?:retries|attempts)\b"
+    r"|\b(?:out of|no more|after \d+) (?:retries|attempts)\b|\bretry (?:limit|failed)\b|\bdo(?:es)? not retry\b"
+)
+
+
+def tries_again(message: str) -> bool:
+    """ "call failed, trying again": often the next try works, and nobody needs to know."""
+    text = message.lower()
+    return bool(_AGAIN_RE.search(text)) and not _GAVE_UP_RE.search(text)
 
 
 _COUNTS_RE = re.compile(

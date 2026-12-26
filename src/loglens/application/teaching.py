@@ -94,13 +94,16 @@ def current() -> Taught:
     return taught
 
 
-def answer(message: str, bad: bool, app: str = "", family: str = "") -> Answer:
-    """Remember what somebody said about this kind of message, or about its whole family."""
+def answer(
+    message: str, bad: bool, app: str = "", family: str = "", part: bool = False
+) -> Answer:  # fmt: skip
+    """Remember what somebody said about this kind of message, about its whole family, or (``part``)
+    about all messages that have this text in them."""
     global _seen
     template = template_of(message)
     if not _has_words(template):
         raise LogLensError("There are no words in this message to know it by.")
-    said = Answer(template, bad, redact(message.strip())[:300], app, family=family)
+    said = Answer(template, bad, redact(message.strip())[:300], app, family=family, part=part)
     with _alone():
         data = _read()
         data["answers"] = [

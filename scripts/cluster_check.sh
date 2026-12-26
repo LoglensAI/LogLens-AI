@@ -33,8 +33,9 @@ wait_for() { # seconds, what, command...
   done
   echo "ok: $what"
 }
-told() { $K -n "$NS" logs deploy/loglens | grep -qE "$1"; }
-found() { $K -n "$NS" exec deploy/loglens -- loglens logs "$1" --count 2> /dev/null | grep -qE '[1-9]'; }
+# Not "grep -q": it stops at the first line, and then pipefail takes the end of "kubectl logs" for a failure.
+told() { $K -n "$NS" logs deploy/loglens | grep -E "$1" > /dev/null; }
+found() { $K -n "$NS" exec deploy/loglens -- loglens logs "$1" --count 2> /dev/null | grep -E "[1-9]" > /dev/null; }
 
 trap clean EXIT
 $K create namespace "$NS"

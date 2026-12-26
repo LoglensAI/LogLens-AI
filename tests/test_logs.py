@@ -414,6 +414,29 @@ def test_log_files_of_kubernetes(tmp_path):
     assert times == [pytest.approx(1767323045.6)]
 
 
+def test_log_files_of_kubernetes_nodes_with_docker(tmp_path):
+    (tmp_path / "docker").mkdir()
+    (tmp_path / "docker/abc-json.log").write_bytes(
+        b'{"log":"half a ","stream":"stdout","time":"2026-01-02T03:04:05.5Z"}\n'
+        b'{"log":"line\\n","stream":"stdout","time":"2026-01-02T03:04:05.6Z"}\n'
+        b"not json\n"
+    )
+    pod = tmp_path / "pods/default_shop-1_uid/web"
+    pod.mkdir(parents=True)
+    try:
+        (pod / "0.log").symlink_to(tmp_path / "docker/abc-json.log")
+    except OSError:
+        pytest.skip("no links here")
+    got = []
+    f = follower(tmp_path, f"{tmp_path}/pods/*/*/*.log", from_start=True)
+    # As on a node, where the lines are read as those of a pod.
+    f._look()
+    f.poll(lambda *batch: got.append(batch))
+    (name, lines, times) = got[0]
+    assert (name, lines) == ("default/web", [b"half a line", b"not json"])
+    assert times[0] == pytest.approx(1767323045.6)
+
+
 # -- commands --------------------------------------------------------------------------
 
 
