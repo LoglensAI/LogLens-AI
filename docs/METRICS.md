@@ -23,7 +23,8 @@ By hand: add a data source of the type **Prometheus** with the address `http://l
 | From | How |
 |---|---|
 | Python | `loglens.init("shop", app=app)` with `LOGLENS_URL` and `LOGLENS_TOKEN` ([SDK.md](SDK.md)) |
-| Any language with OpenTelemetry | `OTEL_EXPORTER_OTLP_ENDPOINT=http://loglens:9464`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` (or JSON), `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<token>` |
+| Any language with OpenTelemetry | `OTEL_EXPORTER_OTLP_ENDPOINT=http://loglens:4317` for gRPC, `http://loglens:4318` for HTTP, and `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<token>`. On the same computer without a token: nothing to set |
+| An OpenTelemetry collector | `exporters: {otlp: {endpoint: "loglens:4317", headers: {authorization: "Bearer <token>"}, tls: {insecure: true}}}` |
 | Programs with a `/metrics` page | `loglens serve --scrape http://node:9100/metrics` |
 | Prometheus itself | `remote_write: [{url: "http://loglens:9464/api/v1/write", authorization: {credentials: <token>}}]` |
 | Log files, containers, pods, the journal | `--log shop=/var/log/shop.log`, `--docker`, `--kubernetes`, `--journal` ([AGENT.md](AGENT.md)) |

@@ -99,7 +99,8 @@ day and night, routine warnings and errors, rushes and deployments. Then things 
 | 300 programs, 9 minutes | 14,800 | all | 30 ms | 0.2 s | 520 MB, not growing |
 | 300 programs | 32,800 | all | 25 ms | 0.4 s | 480 MB |
 | 3,000 programs | 14,500 | 86%, errors first | 26 ms | 0.3 s | 820 MB after 90 seconds |
-| 300 programs, as much as they can, killed twice with `kill -9` | 46,600 | most, errors first | 0.4 s | 0.4 s, slowest 16 s | 790 MB |
+| 300 programs, as much as they can | 91,800 | about half, errors first | 0.3 s | 0.5 s, slowest 2.9 s | 660 MB |
+| the same, killed twice with `kill -9` | 79,400 | about half, errors first | 0.3 s | 0.6 s, slowest 4.6 s | 820 MB |
 
 * Nothing that was confirmed was lost or stored twice, in all of them. After `kill -9` it answered again within half a second.
 * When more comes than it can look at, it still stores all of it, looks at warnings and errors first, and says how many lines it did not look at (`log_lines_not_checked`). Beyond that it answers 429,
@@ -203,9 +204,13 @@ share of problems that were told. "Before" is the last state without these rules
 
 | | Alerts | before | Right | before | Found | before |
 |---|---:|---:|---:|---:|---:|---:|
-| BGL, lines 1 to 50,000 (1.7 days) | **29** | 148 | **52%** | 12% | **91%** | 82% |
-| BGL, lines 50,001 to 100,000 | **16** | 192 | **63%** | 6% | **100%** | 100% |
-| HDFS, 7,940 blocks | **23** | 11 | **93%** | 100% | **46%** | 2% |
+| BGL, lines 1 to 50,000 (1.7 days) | **27** | 148 | **48%** | 12% | **91%** | 82% |
+| BGL, lines 50,001 to 100,000 | **9** | 192 | **67%** | 6% | **100%** | 100% |
+| HDFS, 7,940 blocks | **23** | 11 | **93%** | 100% | **46%**, of those that show it **90%** | 2% |
+
+* **One crash is one alert.** When errors came together before and come together again, the first one is told and names the others. They count as found here, because the alert names them.
+* **HDFS:** half of its bad blocks go wrong only after the 26 minutes that are replayed. Until then they look like thousands of good ones, and nothing could tell them apart. Of the others, 90% are told.
+* **BGL:** most alerts that count as wrong are real failures that are not on the operators' list, such as `rts internal error`, or a user's program that does not exist.
 
 A made-up web program with day and night, rare errors, a worker and jobs, about 217,000 lines in three days:
 
@@ -218,7 +223,7 @@ A made-up web program with day and night, rare errors, a worker and jobs, about 
 | A known error, 25 times as often | after 6 minutes | after 1.5 minutes, among 60 other alerts |
 | Three retries for each request | after 0.1 minutes | after 1.7 minutes, among 53 |
 | A worker stops | after 6 minutes | not told |
-| Everything stops | after 6 minutes | not told |
+| Everything stops | after 3.5 minutes, with `serve` 5.5 | not told |
 
 `serve` and `agent` give nearly the same (within two alerts, and one minute). They look at 150,000 to 230,000 lines a second of a stream, `watch` at 17,000.
 

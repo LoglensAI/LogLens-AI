@@ -7,6 +7,7 @@ import io
 import json
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -454,3 +455,27 @@ def test_a_crowded_server_does_not_keep_connections_open(server, monkeypatch):
     second.read()
     assert second.getheader("Connection") == "close"
     client.close()
+
+
+def test_slow_senders_do_not_take_the_turns_of_others(server):
+    from loglens.application.collector import SENDERS_AT_ONCE
+
+    slow = []
+    for _ in range(SENDERS_AT_ONCE + 2):
+        sock = socket.create_connection(server.server_address[:2], timeout=5)
+        head = f"POST /v1/samples HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 90\r\n\r\n"
+        sock.sendall(head.encode() + b'{"samples":')  # the rest does not come
+        slow.append(sock)
+    began = time.monotonic()
+    assert ask(server, "POST", "/v1/samples", {"samples": []})[0] == 202
+    assert time.monotonic() - began < 3
+    for sock in slow:
+        sock.close()
+
+
+def test_a_turn_is_given_back_after_a_mistake(server):
+    from loglens.application.collector import SENDERS_AT_ONCE
+
+    for _ in range(SENDERS_AT_ONCE + 2):
+        assert ask(server, "POST", "/v1/samples", "no json")[0] == 400
+    assert ask(server, "POST", "/v1/samples", {"samples": []})[0] == 202

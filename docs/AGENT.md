@@ -21,7 +21,7 @@ loglens agent install --docker --alert      # start with the computer (systemd, 
 | `--kubernetes` | All pods of this node |
 | `--journal` | The system journal (Linux) |
 
-Programs can also send their lines themselves, over HTTP: `loglens.init()`, OpenTelemetry (`/v1/logs`), Promtail and Grafana Alloy
+Programs can also send their lines themselves, over HTTP: `loglens.init()`, OpenTelemetry (gRPC on port 4317, HTTP on 4318), Promtail and Grafana Alloy
 (`/loki/api/v1/push`), Fluent Bit, Vector, Filebeat and Logstash (`/_bulk`), whatever you have set up for OpenObserve (`/api/default/NAME/_json`), or
 plain text:
 

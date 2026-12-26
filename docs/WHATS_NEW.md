@@ -20,7 +20,8 @@ Compared with 0.13.1, the last version on PyPI.
 * **`loglens serve` and `loglens agent`**: the logs of files, containers, pods and the journal in one place, encrypted, searchable, with metrics and alerts.
 * **[Alert rules in a file](ALERTS.md)**: p99, error rate, error budget, processor, memory, disk, restarts, queues, certificates, addresses from outside, silence, any search and any PromQL.
 * **[An app for Grafana](GRAFANA.md)**, as a separate download: which service broke first, each problem once with its file and line, logs, patterns, rules.
-* Takes in OpenTelemetry, Prometheus, Loki's push API, Fluent Bit, Vector, Filebeat and Logstash.
+* One crash is one alert: when the same errors come together again, one of them is told and names the others.
+* Takes in OpenTelemetry (gRPC and HTTP, on the ports where it sends by itself), Prometheus, Loki's push API, Fluent Bit, Vector, Filebeat and Logstash.
 
 ## Helps with the code
 

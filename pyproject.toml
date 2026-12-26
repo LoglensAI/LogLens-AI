@@ -95,6 +95,7 @@ dependencies = [
     "numpy>=1.26.0",
     "platformdirs>=4.0.0",
     "cryptography>=42",
+    "h2>=4.1",
     "tomli>=2.0; python_version < '3.11'",
 ]
 

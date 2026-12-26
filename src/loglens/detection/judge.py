@@ -59,12 +59,14 @@ REMIND = (300.0, 1_800.0, 10_800.0, 86_400.0)
 FOLD = 10.0  # seconds in which state lines belong to a crash
 DUMP = 300.0  # and the longest that all of it may take
 SAME = 45.0  # seconds in which other words for the same failure wait
+TOGETHER = 60.0  # seconds in which errors that came together before are the same accident
 GOES_ON = 60.0  # after the end of that failure; what still comes then is told
 CALM = 90.0  # seconds without an error after which it is over
 BACK_LINES, BACKS = 5, 3  # so many lines, and it is back; told so often in an hour
 MANY_GAPS = 6  # what was away more often comes and goes, and that is no news
 SETTLE = 2.0  # seconds to wait for the line that says what went wrong
 LONG_AGO = 3_600.0
+SOON = 120.0  # seconds of silence that can be enough
 BACK, MORE = "back after", "times more often than usual"
 ON = "it goes on"
 ROUTINE_HOURS = 5  # an error that was there in so many different hours belongs to this program
@@ -122,6 +124,7 @@ class Kind:
     away: float = 0.0  # how long it was away
     backs: int = 0  # how often it was told that it is back
     follows: Kind | None = field(default=None, repr=False)  # the failure that this is a part of
+    along: list[Kind] = field(default_factory=list, repr=False)  # errors that came with it
     stopped: bool = False
     spans: Spans | None = None
     symptom: bool = False  # only says that a request failed, and not why
@@ -176,6 +179,7 @@ class Judge:
         # service -> the words of the new errors that were told a moment ago, and when
         self._news: dict[str, list[_News]] = {}
         self._waiting: list[_Waiting] = []
+        self._lately: list[tuple[Kind, bool, float]] = []  # errors told in the last minute
         self._symptoms: list[tuple[Kind, LogEntry, float, str, float]] = []
         self.sessions = SessionWatch() if sessions else None
         self.proved: dict[str, tuple[bool, str]] = {}  # what the endings of requests say
@@ -330,6 +334,8 @@ class Judge:
             kind.hour, kind.hours = hour, kind.hours + 1
         self.all.count += n
         self.all.now += n
+        if self.all.count > n:
+            self.all.longest = max(self.all.longest, now - self.all.last)
         self.all.last, self.all.stopped = now, False
         self.all.pace.come(now)
         if self.model is not None:
@@ -496,14 +502,45 @@ class Judge:
                 return self._not_now(kind, n)
         if more:
             self._remember_news(kind, entry, now)
+        if kind.told is not None and self._came_with_another(kind, more, now):
+            kind.told, kind.away = now, 0.0
+            kind.times += 1
+            kind.since += n
+            self.folded += n
+            return False
+        with_it = [k for k in kind.along if k.told is not None and k is not kind][:2]
+        if kind.told is not None and with_it and not kind.about:
+            names = " and ".join(repr(_short(k.entry.message)) for k in with_it if k.entry)
+            reasons = [*reasons, f"it came together with {names}"]
         if kind.since:
             one = "s" if kind.since > 1 else ""
             what = f"session{one}" if kind.key.startswith("session") else f"line{one} of it"
             reasons = [*reasons, f"{kind.since:,} {what} since the last alert"]
         kind.told, kind.since, kind.away = now, 0, 0.0
         kind.times += 1
+        self._note_what_came_together(kind, more, now)
         out.append(_to_anomaly(entry, score, reasons, None))
         return True
+
+    def _came_with_another(self, kind: Kind, more: bool, now: float) -> bool:
+        """A crash writes three errors, each time. The first of them is told again and names the
+        others; they are told by themselves only when they come alone."""
+        if kind.severity > 3 or kind.about or len(self.remind) == 1:  # one time: tell all of it
+            return False
+        return any(
+            now - when <= TOGETHER and was_more >= more and any(k is other for k in kind.along)
+            for other, was_more, when in self._lately
+        )
+
+    def _note_what_came_together(self, kind: Kind, more: bool, now: float) -> None:
+        if kind.severity > 3 or kind.about:
+            return
+        self._lately = [x for x in self._lately[-20:] if now - x[2] <= TOGETHER]
+        for other, _more, _when in self._lately:
+            for one, two in ((kind, other), (other, kind)):
+                if one is not two and len(one.along) < 8 and all(k is not two for k in one.along):
+                    one.along.append(two)
+        self._lately.append((kind, more, now))
 
     def _not_now(self, kind: Kind, n: int) -> bool:
         kind.since += n
@@ -587,6 +624,7 @@ class Judge:
         kind = one.kind
         kind.told, kind.since, kind.away = now, 0, 0.0
         kind.times += 1
+        self._note_what_came_together(kind, False, now)
         out.append(_to_anomaly(kind.entry or one.entry, one.score, one.reasons, None))
 
     def about(self, name: str, level: str = "WARN", service: str = "") -> Kind:
@@ -776,6 +814,8 @@ class Judge:
         """It came in practically every minute for half an hour, and now for long not."""
         if kind.stopped or kind.seen_minutes < 30 or kind.steady < 0.75 or kind.rate < 2:
             return False
+        if kind.seen_minutes >= 120:  # four times as long as its longest pause so far is enough
+            least = min(least, max(SOON, 4 * kind.longest))
         return now - max(kind.last, self._since) > max(least, 60 * 20 / kind.rate)
 
 
@@ -853,6 +893,11 @@ def sort_of(reasons: Sequence[str]) -> str:
         if first.startswith(begin):
             return word
     return "more" if MORE in first else "session" if "went another way" in first else "other"
+
+
+def _short(message: str) -> str:
+    line = message.split("\n", 1)[0]
+    return line if len(line) <= 60 else line[:57] + "..."
 
 
 def says(sure: float) -> str:

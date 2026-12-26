@@ -19,6 +19,7 @@ import io
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -26,6 +27,7 @@ import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from datetime import datetime
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from typing import Any
@@ -33,7 +35,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from loglens import _net
 from loglens._version import __version__
-from loglens.application import log_api, rules
+from loglens.application import log_api, otel_grpc, rules
 from loglens.application.board import Board, of_events, overview, read_patterns
 from loglens.application.events import EventStore, apps
 from loglens.application.helper import Helper, Looker
@@ -59,6 +61,9 @@ logger = logging.getLogger("loglens.collector")
 MAX_BODY = 16 * 1024 * 1024
 MAX_APPS = 5_000  # the lines of any others are kept together under "other"
 MAX_AT_ONCE = 64
+# Of these, so many senders are worked on at the same time. The others wait with all of their data
+# here, so that a search gets its share of the processor also when far too much comes in.
+SENDERS_AT_ONCE = max(4, 2 * (os.cpu_count() or 1))
 MAX_CONNECTIONS = 512
 _HERE = ("localhost", "127.0.0.1", "::1")
 SENDING = (
@@ -565,6 +570,10 @@ class _Handler(BaseHTTPRequestHandler):
     send_token: str
     origins: tuple[str, ...]
     slots: threading.BoundedSemaphore
+    turns: threading.BoundedSemaphore
+    sends = turn = False
+    raw_requestline: bytes
+    rfile: io.BufferedReader
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         logger.debug(format, *args)
@@ -650,6 +659,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _body(self) -> bytes:
         body = self._raw_body()
+        self._my_turn()
         how = self.headers.get("Content-Encoding", "").lower()
         if how in ("gzip", "deflate"):
             try:  # a small file can unpack to a huge one: stop at the limit
@@ -667,6 +677,19 @@ class _Handler(BaseHTTPRequestHandler):
         ):  # snappy: only in forms that are always in it
             raise BadRequest(f"compression {how[:20]!r} is not known; use gzip", 415)
         return body
+
+    def _my_turn(self) -> None:
+        """Only once everything is here: a slow sender must not keep the others waiting."""
+        if self.turn or not self.sends:
+            return
+        if not self.turns.acquire(timeout=20):
+            raise BadRequest("too busy", 503)
+        self.turn = True
+
+    def _done(self) -> None:
+        if self.turn:
+            self.turn = False
+            self.turns.release()
 
     def _raw_body(self) -> bytes:
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
@@ -693,6 +716,49 @@ class _Handler(BaseHTTPRequestHandler):
         if getattr(self.server, "crowded", False) and not self.close_connection:
             self.send_header("Connection", "close")
         super().end_headers()
+
+    def parse_request(self) -> bool:
+        if self.raw_requestline != otel_grpc.PREFACE:
+            return super().parse_request()
+        self.close_connection = True
+        early = self.rfile.read(len(self.rfile.peek()))  # what came together with the first line
+        crowded = lambda: bool(getattr(self.server, "crowded", False))  # noqa: E731
+        try:
+            otel_grpc.Connection(self.connection, self._grpc, MAX_BODY, crowded).run(
+                self.raw_requestline + early
+            )
+        except (OSError, TimeoutError):
+            pass
+        return False
+
+    def _grpc(self, kind: str, headers: dict[str, str], body: bytes) -> tuple[int, str]:
+        """The same checks and the same work as for a POST to /v1/logs, /v1/metrics or /v1/traces."""
+        self.command, self.headers = "POST", Message()
+        self.headers["Host"] = headers.get(":authority", "")
+        for name in ("Authorization", "X-LogLens-Token", "Origin"):
+            if given := headers.get(name.lower()):
+                self.headers[name] = given
+        if not self.token and not self._from_here():
+            return otel_grpc.REFUSED, "without a token, only this computer may send"
+        if not self._allowed(f"/v1/{kind}"):
+            return otel_grpc.WHO_ARE_YOU, "the token is missing or wrong"
+        if not self.slots.acquire(timeout=5):
+            return otel_grpc.AWAY, "too busy"
+        try:
+            self.sends = True
+            self._my_turn()
+            self.collector.otel(kind, body, "application/x-protobuf")
+            return otel_grpc.OK, ""
+        except (Busy, BadRequest) as exc:
+            return otel_grpc.AWAY, str(exc)
+        except (otlp.OtlpError, RecursionError, OverflowError) as exc:
+            return otel_grpc.INVALID, str(exc) or "a number is out of range"
+        except Exception:  # noqa: BLE001 — one bad call must not end the server
+            logger.exception("a call over gRPC failed")
+            return otel_grpc.INTERNAL, "see the server's log"
+        finally:
+            self._done()
+            self.slots.release()
 
     def do_OPTIONS(self) -> None:  # noqa: N802 — a browser asks before it sends an error
         ok = self._allowed_origin()
@@ -736,6 +802,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._json(503, {"status": "error", "error": "too busy"})
             return
+        self.sends = self.command == "POST" and bool(
+            path in SENDING or _BULK.fullmatch(path) or _JSON.fullmatch(path)
+        )
         try:
             self._route(path, parts.query)
         except (PromQLError, otlp.OtlpError, log_api.LogApiError, TooMuchWork) as exc:
@@ -757,6 +826,7 @@ class _Handler(BaseHTTPRequestHandler):
                 500, {"status": "error", "errorType": "internal", "error": "see the server's log"}
             )
         finally:
+            self._done()
             self.slots.release()
 
     def _route(self, path: str, query: str) -> None:
@@ -974,7 +1044,8 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
-    allow_reuse_address = True
+    # On Windows this would take the port away from another program that listens there.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._open = threading.BoundedSemaphore(MAX_CONNECTIONS)
@@ -1026,16 +1097,38 @@ def make_server(
     handler = type("Handler", (_Handler,), {
         "collector": collector, "token": token, "send_token": send_token, "origins": origins,
         "slots": threading.BoundedSemaphore(MAX_AT_ONCE),
+        "turns": threading.BoundedSemaphore(SENDERS_AT_ONCE),
     })  # fmt: skip
     server = _Server((host, port), handler)
     if cert:
-        import ssl
-
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(cert, key or None)
-        # The handshake happens in the thread of the request, so one slow client stops nobody.
-        server.socket = context.wrap_socket(
-            server.socket, server_side=True, do_handshake_on_connect=False
-        )
+        _encrypt(server, cert, key)
     return server
+
+
+OTEL_PORTS = {4317: "gRPC", 4318: "HTTP"}  # where OpenTelemetry sends unless told otherwise
+
+
+def also_on(
+    server: _Server, port: int, grpc: bool = False, cert: str = "", key: str = ""
+) -> _Server:
+    """A second port with the same checks, the same limits and the same data behind it."""
+    another = _Server((server.server_address[0], port), server.RequestHandlerClass)
+    if cert:
+        # Whoever speaks gRPC insists on hearing "h2" first. On the other ports a browser would
+        # take that up too, and only gRPC is answered in HTTP/2.
+        _encrypt(another, cert, key, ["h2"] if grpc else None)
+    return another
+
+
+def _encrypt(server: _Server, cert: str, key: str, speaks: list[str] | None = None) -> None:
+    import ssl
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key or None)
+    if speaks:
+        context.set_alpn_protocols(speaks)
+    # The handshake happens in the thread of the request, so one slow client stops nobody.
+    server.socket = context.wrap_socket(
+        server.socket, server_side=True, do_handshake_on_connect=False
+    )

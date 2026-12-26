@@ -18,6 +18,7 @@ _SAY: list[tuple[re.Pattern[str], str, int]] = [
         (r"^([\d,]+) times more often than usual.*$", r"\g<0>", 0),
         (r"^new kind of (error|failure)$", r"new: this \1 did not come before", 1),
         (r"^back after (\d+) h without it$", r"back after \1 hours without it", 1),
+        (r"^it came together with .*$", r"\g<0>", 1),
         (r"^it goes on$", "still going on", 1),
         (r"^([\d,]+) lines of it since the last alert$", r"\1 more since the last alert", 2),
         (r"^([\d,]+) more times since the last alert$", r"\1 more since the last alert", 2),

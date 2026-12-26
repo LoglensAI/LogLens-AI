@@ -477,3 +477,65 @@ def test_serve_refuses_a_model_that_is_not_there():
         capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
     )  # fmt: skip
     assert done.returncode == 2 and "nothing" in done.stdout + done.stderr
+
+
+CRASH = ("disk controller lost", "cannot write the journal", "shutting down the shard")
+
+
+def crashes(at: list[int], words=CRASH, minutes: int = 200) -> list[tuple[float, str]]:
+    rows = [
+        (m * 60.0 + s, f"INFO [db] saved row {m}{s}") for m in range(minutes) for s in (5, 25, 45)
+    ]
+    for m in at:
+        rows += [(m * 60 + 30 + i / 10, f"ERROR [db] {w}") for i, w in enumerate(words * 5)]
+    return sorted(rows)
+
+
+def replayed(rows):
+    clock = [rows[0][0]]
+    watch = LiveDetector(clock=lambda: clock[0], taught=None)
+    out = []
+    for t, line in rows:
+        while clock[0] + 30 < t:
+            clock[0] += 30
+            out += watch.idle()
+        clock[0] = t
+        level, _, text = line.partition(" [db] ")
+        out += watch.feed_entry(LogEntry("", level, "db", text, text))
+    return out
+
+
+def test_a_crash_that_comes_again_is_one_alert_that_names_all_of_it():
+    told = [a for a in replayed(crashes([60, 90])) if a.level == "ERROR"]
+    first = [a.message for a in told[:3]]
+    assert sorted(first) == sorted(CRASH)  # all of it is new: people should know each part
+    assert len(told) == 4, [(a.message, a.reasons) for a in told]
+    why = " ".join(told[3].reasons)
+    assert "it came together with" in why
+    assert all(w in why or w == told[3].message for w in CRASH)
+
+
+def test_a_part_of_it_that_comes_alone_is_told():
+    rows = sorted(crashes([60]) + [(6_000 + i, f"ERROR [db] {CRASH[2]}") for i in range(8)])
+    told = [a.message for a in replayed(rows) if a.level == "ERROR"]
+    assert told[3:] == [CRASH[2]]
+
+
+def test_silence_is_told_early_when_there_never_was_a_pause():
+    def minutes_until_told(rows):
+        end = rows[-1][0]
+        clock = [0.0]
+        watch = LiveDetector(clock=lambda: clock[0], taught=None)
+        for t, line in rows:
+            clock[0] = t
+            watch.feed(line)
+        while clock[0] < end + 1_200:
+            clock[0] += 10
+            if any("No more lines" in a.message for a in watch.idle()):
+                return (clock[0] - end) / 60
+        return None
+
+    steady = [(t * 5.0, f"INFO [api] request {t} done") for t in range(180 * 12)]
+    assert minutes_until_told(steady) <= 2.7
+    pauses = [r for r in steady if not 3_000 <= r[0] < 3_100]  # it once was silent for 100 seconds
+    assert 5.0 <= minutes_until_told(pauses) <= 5.6

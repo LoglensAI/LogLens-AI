@@ -3,8 +3,10 @@
     python scripts/live_accuracy.py            # downloads about 55 MB once, then measures
 
 Labelled logs are replayed in their own time, line by line. "Right": the share of alerts that are
-about a problem. "Found": the share of problems that were told. In BGL a problem is one kind of
-line until it is silent for an hour; in HDFS it is a block. BGL's labels follow the operators'
+about a problem. "Found": the share of problems that were told, or named in the alert of another. In BGL a problem is one kind of
+line until it is silent for an hour; in HDFS it is a block. Half of the bad blocks of HDFS go wrong
+after the part that is replayed here, and until then look like thousands of good ones: "of those that
+show it" leaves them out. BGL's labels follow the operators'
 list: errors of its users ("no such file") count as wrong here.
 
 Then a made-up web program runs for three healthy days, and for seven others in which something
@@ -19,7 +21,7 @@ import random
 import re
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -81,6 +83,10 @@ def bgl(lines: list[str]) -> dict[str, float]:
     told, _watch, speed = replay(rows)
     right = 0
     for n, _t, a in told:
+        for name in re.findall(r"'(.+?)'(?: and |$)", " ".join(a.reasons[1:2])):
+            for p in problems:  # "it came together with ...": these are not told by themselves
+                begins = p[0].startswith(template_key(name.removesuffix("...")))
+                p[3] |= begins and p[1] <= n + 2_000 and n <= p[2]
         i = max((i for i in places[a.message[:300]] if i <= n), default=None)
         if i is not None and bad[i]:
             right += 1
@@ -93,17 +99,22 @@ def bgl(lines: list[str]) -> dict[str, float]:
 def hdfs(folder: Path) -> dict[str, float]:
     with open(folder / "anomaly_label.csv") as fh:
         bad = {r["BlockId"] for r in csv.DictReader(fh) if r["Label"] == "Anomaly"}
-    rows, here = [], set()
+    rows, here, steps = [], set(), defaultdict(set)
     with open(folder / "HDFS_100k.csv") as fh:
         for r in csv.DictReader(fh):
             t = datetime.strptime(r["Date"] + r["Time"].zfill(6), "%y%m%d%H%M%S").timestamp()
             head = " ".join(r[k] for k in ("Date", "Time", "Pid", "Level", "Component"))
             rows.append((t, f"{head}: {r['Content']}"))
-            here.update(re.findall(r"blk_-?\d+", r["Content"])[:1])
+            for block in re.findall(r"blk_-?\d+", r["Content"])[:1]:
+                here.add(block)
+                steps[block].add(template_key(re.sub(r"\S*[/\d]\S*", "#", r["Content"])))
+    good = Counter(frozenset(steps[b]) for b in here - bad)
+    shows = {b for b in here & bad if good[frozenset(steps[b])] < 20}
     told, watch, speed = replay(rows)
     odd = {k for k, s in watch.judge.sessions.open.items() if s.told}
     return {"alerts": len(told), "right": len(odd & bad) / max(1, len(odd)),
-            "found": len(odd & bad) / len(here & bad), "speed": speed}  # fmt: skip
+            "found": len(odd & bad) / len(here & bad), "speed": speed,
+            "shown": len(odd & shows) / len(shows)}  # fmt: skip
 
 
 FAULTS = {
@@ -172,7 +183,7 @@ def main() -> int:
     for name, m in (
         ("BGL first half", bgl(lines[:half])), ("BGL second half", bgl(lines[half:])), ("HDFS", hdfs(folder)),
     ):  # fmt: skip
-        print(f"{name:16} {m['alerts']:4} alerts  right {m['right']:.3f}  found {m['found']:.3f}  {m['speed']:,.0f} lines/s", flush=True)  # fmt: skip
+        print(f"{name:16} {m['alerts']:4} alerts  right {m['right']:.3f}  found {m['found']:.3f}  {m['speed']:,.0f} lines/s" + (f"  (of those that show it: {m['shown']:.3f})" if "shown" in m else ""), flush=True)  # fmt: skip
         good &= m["right"] >= floors[name][0] and m["found"] >= floors[name][1]
     good &= made_up()
     print("" if good else "\nBelow the floor.")

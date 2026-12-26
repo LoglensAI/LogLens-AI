@@ -36,6 +36,11 @@ def serve(
     port: int = typer.Option(
         DEFAULT_PORT, "--port", "-p", min=0, max=65535, help="Port to listen on."
     ),
+    otel: bool = typer.Option(
+        True,
+        "--otel/--no-otel",
+        help="Also listen on 4317 (gRPC) and 4318 (HTTP), where OpenTelemetry sends by itself.",
+    ),
     log: list[str] = typer.Option(
         [], "--log", help="Log files to follow, as path, pattern or name=path. Repeat for more."
     ),
@@ -105,7 +110,7 @@ def serve(
 
     Example: [cyan]loglens serve --docker --alert[/cyan]
     """
-    from loglens.application.collector import Collector, make_server
+    from loglens.application.collector import OTEL_PORTS, Collector, also_on, make_server
     from loglens.application.followers import (
         DockerFollower,
         FileFollower,
@@ -177,6 +182,12 @@ def serve(
         )  # fmt: skip
     except (ValueError, OSError) as exc:
         ui.stop(str(exc), 2)
+    servers = [server]
+    for number, speaks in OTEL_PORTS.items() if otel else ():
+        try:
+            servers.append(also_on(server, number, speaks == "gRPC", cert, key))
+        except OSError:  # an OpenTelemetry collector may run here already
+            ui.out.print(f"[LogLens] Port {number} is in use, so OpenTelemetry over {speaks} has to be sent to port {server.server_address[1]}.", markup=False)  # fmt: skip
 
     small()
 
@@ -202,16 +213,18 @@ def serve(
     worker.start()
     threading.Thread(target=regular, daemon=True, name="loglens-regular").start()
     threading.Thread(target=watching.run, args=(stop,), daemon=True, name="loglens-rules").start()
-    threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True
-    ).start()
+    for one in servers:
+        threading.Thread(
+            target=one.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True
+        ).start()
     address = f"{'https' if cert else 'http'}://{host}:{server.server_address[1]}"
     try:
         _collect(followers, collector.lines, stop, f"LogLens listens on {address}")
     finally:
         stop.set()
-        server.shutdown()
-        server.server_close()
+        for one in servers:
+            one.shutdown()
+            one.server_close()
         worker.join(20)
         places.save()
         collector.flush()
