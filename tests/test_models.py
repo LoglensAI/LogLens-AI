@@ -217,7 +217,7 @@ def test_training_reads_lines_as_analyze_does(tmp_path, monkeypatch):
     # Without a model nothing stands out, but errors that are always there are not kept secret.
     for mode in ([], ["--turbo"]):
         out = run("analyze", "shop.log", "--no-learn", *mode)
-        assert "Nothing unusual" in out and "50 error lines of 1 kind" in out
+        assert "Nothing unusual" in out and "100 lines of 2 kinds of failures" in out
     assert "newsletter" in run("analyze", "shop.log", "--no-learn", "-v")
     with open("shop.log", "a") as f:
         f.write("2026-12-20 15:10:00 FATAL db disk is full, database stopped\n" * 3)

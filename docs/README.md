@@ -25,7 +25,7 @@ New here? Install LogLens, run `loglens demo`, then `loglens analyze` on a log o
 | [Agent, containers and alerts](AGENT.md) | Background monitoring of files, Docker, Kubernetes and the journal; alert channels; search |
 | [SDK](SDK.md) | One line in a Python application; JavaScript; logging without delay |
 | [Alert rules](ALERTS.md) | p99, error budget, processor, disk, silence, certificates: your own limits in a file |
-| [LogLens in Grafana](GRAFANA.md) | The app: problems with file and line, services, logs, patterns, rules |
+| [LogLens in Grafana](GRAFANA.md) | `loglens grafana`, and the LogLens app: problems with file and line, services, logs, patterns, rules |
 | [Metrics and logs](METRICS.md) | PromQL, LogQL, OpenTelemetry, Prometheus, any Grafana without a plugin |
 | [Training on your own logs](TRAINING.md) | Your own model: train, test, version, roll back |
 

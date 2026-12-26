@@ -7,13 +7,14 @@ import logging
 import os
 import shutil
 import signal
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Iterator
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -468,14 +469,16 @@ def dashboard() -> dict[str, Any]:
     }  # fmt: skip
 
 
-def _sources(url: str) -> list[dict[str, Any]]:
-    return [
+def _sources(url: str, with_app: bool = False) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = [
         {"name": "LogLens", "uid": "loglens", "type": "prometheus", "access": "proxy", "url": url,
          "jsonData": {"httpMethod": "POST", "prometheusType": "Prometheus", "timeInterval": "15s"}},
         {"name": "LogLens logs", "uid": "loglens-logs", "type": "loki", "access": "proxy", "url": url,
          "jsonData": {"maxLines": 1000}},
-        {"name": "LogLens app", "uid": "loglens-app", "type": PLUGIN + "-datasource", "access": "proxy", "url": url, "jsonData": {}},
     ]  # fmt: skip
+    if with_app:
+        out.append({"name": "LogLens app", "uid": "loglens-app", "type": PLUGIN + "-datasource", "access": "proxy", "url": url, "jsonData": {}})  # fmt: skip
+    return out
 
 
 def _log_panel(n: int, title: str, y: int, query: str) -> dict[str, Any]:
@@ -488,7 +491,12 @@ def _log_panel(n: int, title: str, y: int, query: str) -> dict[str, Any]:
     }  # fmt: skip
 
 
-PLUGIN = "loglensai-loglens"
+PLUGIN = "loglensai-loglens"  # the app for Grafana, a project of its own that is installed by hand
+_ALLOW = f"""\
+      # The LogLens app is not signed by Grafana, so Grafana has to be told that it is wanted.
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: {PLUGIN}-app,{PLUGIN}-datasource
+"""
+_MOUNT = f"      - ./plugins/{PLUGIN}-app:/var/lib/grafana/plugins/{PLUGIN}-app:ro\n"
 COMPOSE = """\
 # docker compose up -d, then open http://localhost:3000
 services:
@@ -524,13 +532,12 @@ services:
     image: grafana/grafana-oss:latest
     environment:
       LOGLENS_TOKEN: ${LOGLENS_TOKEN}
-      # The LogLens app is not in Grafana's catalog yet, so Grafana has to be told that it is wanted.
-      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: loglensai-loglens-app,loglensai-loglens-datasource
+#ALLOW#
     ports: ["127.0.0.1:3000:3000"]
     volumes:
       - ./provisioning:/etc/grafana/provisioning:ro
       - ./dashboards:/var/lib/grafana/dashboards:ro
-      - ./plugins/loglensai-loglens-app:/var/lib/grafana/plugins/loglensai-loglens-app:ro
+#MOUNT#
       - grafana:/var/lib/grafana
     depends_on: ["loglens"]
     restart: unless-stopped
@@ -553,31 +560,23 @@ def grafana(
         "--push",
         help="Set up a running Grafana instead, at this address (needs GRAFANA_TOKEN).",
     ),
-    plugin_dir: Path | None = typer.Option(
+    plugin: Path | None = typer.Option(
         None,
-        "--plugin-dir",
-        help="Only put the LogLens app into this plugin folder of a Grafana that you have, for example /var/lib/grafana/plugins.",
+        "--app",
+        help="Also set up the LogLens app for Grafana: its zip file, or the folder with it.",
     ),
     force: bool = typer.Option(False, "--force", help="Replace files that are there."),
 ) -> None:
-    """Set up Grafana with LogLens: the LogLens app, its data sources and a ready dashboard."""
-    if plugin_dir is not None:
-        where = _plugin(plugin_dir, force)
-        ui.out.print(f"The LogLens app is in {where}. Now two things in Grafana:", markup=False)
-        ui.out.print(
-            f"  1. In grafana.ini, under [plugins]:\n     allow_loading_unsigned_plugins = {PLUGIN}-app,{PLUGIN}-datasource\n"
-            "  2. Restart Grafana, turn LogLens on under Administration > Plugins, and add a data source of the type LogLens.",
-            markup=False, soft_wrap=True,
-        )  # fmt: skip
-        return
-    sources = _sources(url)
+    """Set up Grafana with LogLens: data sources for metrics and logs, and a ready dashboard."""
     if push:
-        _push(push.rstrip("/"), [s for s in sources if not s["type"].startswith(PLUGIN)])
+        _push(push.rstrip("/"), _sources(url))
         return
+    sources = _sources(url, with_app=plugin is not None)
     if os.environ.get("LOGLENS_TOKEN") or url.startswith("http://loglens"):
         for source in sources:
             source["jsonData"]["httpHeaderName1"] = "Authorization"
             source["secureJsonData"] = {"httpHeaderValue1": "Bearer ${LOGLENS_TOKEN}"}
+    with_app = plugin is not None
     # JSON is YAML too, so there is no need for a YAML package.
     provider = {
         "name": "LogLens",
@@ -585,7 +584,9 @@ def grafana(
         "options": {"path": "/var/lib/grafana/dashboards"},
     }
     texts = {
-        "docker-compose.yml": COMPOSE,
+        "docker-compose.yml": COMPOSE.replace("#ALLOW#\n", _ALLOW if with_app else "").replace(
+            "#MOUNT#\n", _MOUNT if with_app else ""
+        ),
         "provisioning/datasources/loglens.yml": json.dumps(
             {"apiVersion": 1, "datasources": sources}, indent=2
         )
@@ -594,23 +595,24 @@ def grafana(
             {"apiVersion": 1, "providers": [provider]}, indent=2
         )
         + "\n",
-        "provisioning/plugins/loglens.yml": json.dumps(
-            {"apiVersion": 1, "apps": [{"type": PLUGIN + "-app", "org_id": 1, "disabled": False}]},
-            indent=2,
-        )
-        + "\n",
         "dashboards/loglens.json": json.dumps(dashboard(), indent=2) + "\n",
         "rules/loglens-alerts.toml": EXAMPLE,
     }
+    if with_app:
+        apps = [{"type": PLUGIN + "-app", "org_id": 1, "disabled": False}]
+        texts["provisioning/plugins/loglens.yml"] = (
+            json.dumps({"apiVersion": 1, "apps": apps}, indent=2) + "\n"
+        )
     there = [n for n in texts if (folder / n).exists()]
     if there and not force:
         ui.stop(f"{folder / there[0]} is there already. Use --force to replace it.")
+    if plugin is not None:
+        _unpack(plugin, folder / "plugins")
     for name, text in texts.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(text, encoding="utf-8")
-    _plugin(folder / "plugins", True)
     ui.out.print(
-        f"Wrote Grafana, its LogLens app and your alert rules to [cyan]{escape(str(folder))}[/cyan]. Start with:"
+        f"Wrote Grafana{', the LogLens app' if with_app else ', a dashboard'} and your alert rules to [cyan]{escape(str(folder))}[/cyan]. Start with:"
     )
     ui.out.print(
         f"  cd {folder}\n  export LOGLENS_TOKEN=$(openssl rand -hex 24) LOGLENS_KEY=$(openssl rand -base64 32)\n"
@@ -618,19 +620,35 @@ def grafana(
     )  # fmt: skip
 
 
-def _plugin(plugins: Path, force: bool) -> Path:
-    """The Grafana app, which comes with this package (its source is in the folder grafana)."""
-    where = plugins / f"{PLUGIN}-app"
-    if where.exists() and not force:
-        ui.stop(f"{where} is there already. Use --force to replace it.")
-    try:
-        with resources.as_file(resources.files("loglens") / "assets" / "grafana") as ours:
+def _unpack(app: Path, plugins: Path) -> None:
+    """The LogLens app for Grafana from its zip file or its folder."""
+    name = f"{PLUGIN}-app"
+    where = plugins / name
+    with tempfile.TemporaryDirectory() as spare:
+        found = app
+        if app.is_file():
+            try:
+                with zipfile.ZipFile(app) as z:  # extractall leaves no file outside of the folder
+                    if sum(i.file_size for i in z.infolist()) > 200 << 20:
+                        ui.stop(f"{app} is far too big for the LogLens app.")
+                    z.extractall(spare)
+            except (zipfile.BadZipFile, OSError) as exc:
+                ui.stop(f"{app} can't be read: {exc}")
+            found = Path(spare)
+        if (found / name).is_dir():
+            found = found / name
+        if not (found / "plugin.json").is_file() or name not in (found / "plugin.json").read_text(
+            encoding="utf-8"
+        ):
+            ui.stop(
+                f"{app} is not the LogLens app for Grafana: there is no {name}/plugin.json in it."
+            )
+        try:
             if where.exists():
                 shutil.rmtree(where)
-            shutil.copytree(ours, where, copy_function=shutil.copyfile)
-    except OSError as exc:
-        ui.stop(f"{where} can't be written: {exc.strerror or exc}")
-    return where
+            shutil.copytree(found, where, copy_function=shutil.copyfile)
+        except OSError as exc:
+            ui.stop(f"{where} can't be written: {exc.strerror or exc}")
 
 
 def _push(address: str, sources: list[dict[str, Any]]) -> None:
@@ -663,11 +681,6 @@ def _push(address: str, sources: list[dict[str, Any]]) -> None:
     except (urllib.error.URLError, OSError) as exc:
         ui.stop(f"Grafana said: {exc}")
     ui.out.print(f"Ready: {address}/d/loglens-overview", markup=False)
-    ui.out.print(
-        "For the LogLens app, run on the machine of Grafana: loglens grafana --plugin-dir /var/lib/grafana/plugins",
-        markup=False,
-        soft_wrap=True,
-    )
 
 
 def register(app: typer.Typer) -> None:

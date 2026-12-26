@@ -10,13 +10,14 @@ import shutil
 import subprocess
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from loglens.application import log_api
-from loglens.application.collector import Collector, clean_event, make_server
+from loglens.application.collector import Collector, Pile, clean_event, make_server
 from loglens.application.events import EventStore
 from loglens.application.telemetry import read_text
 from loglens.detection import otlp
@@ -245,6 +246,33 @@ def test_grafana_files(tmp_path, monkeypatch):
     assert source["datasources"][0]["type"] == "prometheus"
     assert CliRunner().invoke(app, ["grafana"]).exit_code == 1
     assert CliRunner().invoke(app, ["grafana", "--force"]).exit_code == 0
+    compose = (tmp_path / "monitoring/docker-compose.yml").read_text()
+    assert "#" not in compose.replace("# docker compose", "").replace("# Docker's", "")
+    assert "UNSIGNED" not in compose and len(source["datasources"]) == 2
+
+
+def test_grafana_with_the_app_from_its_own_project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    name = "loglensai-loglens-app"
+    with zipfile.ZipFile("app.zip", "w") as z:
+        z.writestr(f"{name}/plugin.json", json.dumps({"id": name}))
+        z.writestr(f"{name}/module.js", "define([], 1)")
+        z.writestr("../outside.txt", "x")
+    assert CliRunner().invoke(app, ["grafana", "--app", "app.zip"]).exit_code == 0
+    folder = tmp_path / "monitoring"
+    assert (folder / f"plugins/{name}/module.js").is_file() and not (
+        tmp_path / "outside.txt"
+    ).exists()
+    compose = (folder / "docker-compose.yml").read_text()
+    assert "UNSIGNED_PLUGINS: loglensai" in compose and f"plugins/{name}:ro" in compose
+    assert name in (folder / "provisioning/plugins/loglens.yml").read_text()
+    assert "loglens-app" in (folder / "provisioning/datasources/loglens.yml").read_text()
+    # The folder of the app works as well, and something else is refused before anything is written.
+    again = ["grafana", "--dir", "b", "--app", str(folder / "plugins" / name)]
+    assert CliRunner().invoke(app, again).exit_code == 0
+    (tmp_path / "notes.txt").write_text("x")
+    assert CliRunner().invoke(app, ["grafana", "--dir", "c", "--app", "notes.txt"]).exit_code == 1
+    assert not (tmp_path / "c").exists()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
@@ -353,10 +381,76 @@ def test_a_sender_is_told_to_wait_when_storing_is_behind(server, tmp_path, monke
 def test_the_server_ends_soon_although_much_is_waiting(tmp_path):
     collector = Collector(MetricsStore(tmp_path / "m.db"))
     collector.look = lambda *_a: time.sleep(0.2)
-    for _ in range(100):
-        collector.lines("a", [b"INFO x"], [time.time()])
+    for i in range(100):
+        collector.lines(f"app-{i}", [b"INFO x"], [time.time()])
     stop = threading.Event()
     stop.set()
     began = time.monotonic()
     collector.work(stop, process=False)
     assert time.monotonic() - began < 10
+
+
+def test_small_pieces_of_a_program_are_looked_at_together():
+    pile = Pile()
+    for i in range(5):
+        assert pile.put("a", b"INFO a%d" % i) and pile.put("b", b"INFO b%d" % i)
+    assert pile.get(0) == ("a", b"INFO a0\nINFO a1\nINFO a2\nINFO a3\nINFO a4")
+    assert pile.get(0)[0] == "b" and pile.empty() and pile.get(0.01) is None
+    big = b"x" * (3 << 20)
+    assert pile.put("a", big) and pile.put("a", big) and pile.put("b", b"y")
+    assert [pile.get(0)[0] for _ in range(3)] == ["a", "b", "a"]  # nobody waits for all of "a"
+    assert pile.put("a", b"x" * (70 << 20)) and not pile.put("b", b"y")  # full, but never stuck
+    assert pile.get(0) and pile.put("b", b"y")
+
+
+def test_hundreds_of_programs_keep_their_names(tmp_path, monkeypatch):
+    from loglens.application import collector as module
+    from loglens.infrastructure.log_store import LogStore
+
+    monkeypatch.setattr(module, "MAX_APPS", 300)
+    notes: list[str] = []
+    logs = LogStore(tmp_path / "logs")
+    collector = Collector(MetricsStore(tmp_path / "m.db"), logs=logs, on_note=notes.append)
+    for i in range(303):
+        collector.lines(f"service-{i}", [b"INFO started"], [time.time() - 400 + i])
+    assert (
+        len(logs.apps()) == 301
+        and "service-299" in logs.apps()
+        and not logs.count(app="service-301")[0]
+    )
+    assert len(notes) == 1 and "300 programs" in notes[0]
+    # The newest of all programs, without a name.
+    assert [x.app for x in logs.search("started", limit=3)] == ["other"] * 3
+    assert [x.app for x in logs.search("started", limit=5)][:2] == ["service-298", "service-299"]
+
+
+def test_under_far_too_much_load_errors_are_still_looked_at(tmp_path, monkeypatch):
+    from loglens.application import collector as module
+
+    monkeypatch.setattr(module, "WAITING", 2_000)
+    collector = Collector(MetricsStore(tmp_path / "m.db"))
+    lines = [b"INFO order %d saved" % i for i in range(60)] + [b"ERROR no price for the order"]
+    for _ in range(5):
+        collector.lines("shop", lines, [time.time()] * len(lines))
+    waiting = b""
+    while job := collector._waiting.get(0):
+        waiting += job[1] + b"\n"
+    assert waiting.count(b"ERROR") == 5 and waiting.count(b"INFO") == 60
+    assert collector.skipped == 240
+
+
+def test_a_crowded_server_does_not_keep_connections_open(server, monkeypatch):
+    import http.client
+
+    address = server.server_address[:2]
+    client = http.client.HTTPConnection(*address, timeout=5)
+    client.request("GET", "/healthz")
+    first = client.getresponse()
+    first.read()
+    assert first.getheader("Connection") is None
+    monkeypatch.setattr("loglens.application.collector.MAX_CONNECTIONS", 1)
+    client.request("GET", "/healthz")  # the same connection
+    second = client.getresponse()
+    second.read()
+    assert second.getheader("Connection") == "close"
+    client.close()

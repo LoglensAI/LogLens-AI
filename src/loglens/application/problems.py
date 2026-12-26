@@ -15,14 +15,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from loglens.detection.grouping import AnomalyGroup, program
+from loglens.detection.parser import says_a_failure
 from loglens.detection.sequence import session_of
+from loglens.detection.shown import MARKED_AS_INFO
 from loglens.detection.stack import Stack, parse
 from loglens.detection.taught import FINE, HARMLESS, family_of
 from loglens.detection.templates import key_of, template_key
 from loglens.detection.timeutil import time_of
 from loglens.domain.failures import Explanation, explain
 from loglens.domain.models import LogEntry
-from loglens.domain.scoring import needs_a_hand
+from loglens.domain.scoring import has_failure, needs_a_hand, only_counts
 from loglens.domain.severity import get_severity
 
 SESSION = "STEPS"  # shown in the place of the level
@@ -193,6 +195,8 @@ def whole_kinds(
 def counts_whole(level: str, reasons: Iterable[str]) -> bool:
     """A warning or an error came as often as its lines are there. Of a burst, or of a healthy line
     in a strange place, only those count that belong to it."""
+    if MARKED_AS_INFO in reasons:  # one line was told for all of them
+        return True
     return get_severity(level) <= 4 and not any(r.startswith("rate burst") for r in reasons)
 
 
@@ -249,6 +253,16 @@ def stack_of(entries: Iterable[LogEntry]) -> Stack | None:
     return None
 
 
+def is_failure(level: str, message: str, template: str) -> bool:
+    """Is a kind of line about a failure, however its program calls it?"""
+    if only_counts(message):
+        return False
+    severity = get_severity(level)
+    if severity == 4:
+        return has_failure(message)
+    return severity < 4 or (severity <= 6 and says_a_failure(template, message))
+
+
 def left_out(entries: Iterable[LogEntry], anomalies: Iterable[LogEntry]) -> list[Problem]:
     """Errors that are not reported because they come all the time. A person should know that
     they are there."""
@@ -257,7 +271,7 @@ def left_out(entries: Iterable[LogEntry], anomalies: Iterable[LogEntry]) -> list
     known = {(a.level, program(a.service), key_of(a)) for a in anomalies}
     kinds: dict[tuple[str, str, str], Problem] = {}
     for e in entries:
-        if id(e) in told or get_severity(e.level) > 3:
+        if id(e) in told or not is_failure(e.level, e.message, key_of(e)):
             continue
         if any(
             r == FINE or r.startswith((HARMLESS, "state printed")) for r in e.anomaly_reasons or ()

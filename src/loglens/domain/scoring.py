@@ -80,15 +80,17 @@ FAILURE_PATTERNS = [
     r"dead[ -]?lock",
     r"\bcannot\b",
     r"\bcan't\b",
+    r"\bcouldn't\b",
     r"could not",
     r"unable to",
     r"no space left",
     r"enospc",
     r"\bexpired\b",
+    r"\bnot expected\b",
     r"\blost\b",
     r"too many",
     r"(?<!shutting )(?<!shut )(?<!slow )(?<!count )(?<!going )\bdown\b|\bshutting down (?:due|because)\b|\bnot properly shut down\b",
-    r"not responding",
+    r"not[ -]responding",
 ]
 _FAILURE_RE = re.compile("|".join(FAILURE_PATTERNS))
 
@@ -116,8 +118,8 @@ def has_catastrophe(message: str) -> bool:
 # One of these is in everything that _FAILURE_RE finds. Looking for them is much quicker, and long
 # messages (a whole JSON document in a line) are common.
 _MAYBE_A_FAILURE = (
-    "fail", "out", "exhaust", "declin", "denied", "refus", "reject", "crash", "abort", "oom",
-    "unreachable", "unavailable", "dead", "can", "could not", "unable to", "space", "enospc", "expired", "lost",
+    "fail", "out", "exhaust", "couldn't", "declin", "denied", "refus", "reject", "crash", "abort", "oom",
+    "unreachable", "unavailable", "dead", "can", "could not", "unable to", "space", "enospc", "expired", "lost", "not expected",
     "too many", "down", "responding",
 )  # fmt: skip
 

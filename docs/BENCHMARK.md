@@ -15,10 +15,10 @@ computer. You can repeat it with the commands below.
 | HDFS, 5,636 blocks (109,080 lines) | 0.901 | 1.000 | **0.948** | 0.948 | |
 | HDFS, 7,940 blocks (104,815 lines) | 0.928 | 0.492 | **0.643** | 0.643 | 0.076 |
 | BGL, lines 50,001 to 100,000 of the sample | 0.732 | 1.000 | **0.845** | 0.882 | 0.057 |
-| BGL, lines 1 to 50,000 of the sample | 0.858 | 0.998 | **0.923** | 0.923 | 0.670 |
-| BGL, public 2,000 lines | 0.493 | 1.000 | **0.661** | 0.734 | 0.426 |
-| Thunderbird, 131,704 lines | 0.753 | 0.997 | **0.858** | 0.904 | |
-| Thunderbird, 131,704 other lines | 0.434 | 0.999 | **0.605** | 0.798 | |
+| BGL, lines 1 to 50,000 of the sample | 0.858 | 0.999 | **0.923** | 0.923 | 0.670 |
+| BGL, public 2,000 lines | 0.481 | 1.000 | **0.650** | 0.721 | 0.426 |
+| Thunderbird, 131,704 lines | 0.750 | 0.997 | **0.856** | 0.902 | |
+| Thunderbird, 131,704 other lines | 0.433 | 0.999 | **0.604** | 0.796 | |
 
 HDFS and Thunderbird are cut from [Loghub](https://github.com/logpai/loghub)'s full logs. HDFS is counted by block, the others by line.
 
@@ -29,6 +29,8 @@ loglens benchmark benchmarks/BGL_2k.log --format bgl              # the public 2
 
 ### Limits of these numbers
 
+* **The last change made BGL and Thunderbird a little worse, by up to 0.013.** LogLens now also tells failures that a program calls "information", which found many more problems in the
+  [49 formats](#49-log-formats). Those that it tells more here are failures too, but most are not on the operators' lists. The tables further down, about training, were measured before that change.
 * **On Thunderbird the default stays behind `--turbo`, on purpose.** Errors that come in a few big waves, such as 800 storage commands that time out, are not on the operators' list. `--turbo`
   calls them routine, the default tells each kind once. Hiding them would raise the number here and would hide a real outage in your log.
 * **It finds nearly everything, but it can be noisy.** In the last row more than half of the alarms are wrong. Most of these lines are warnings and errors that the operators of
@@ -39,6 +41,27 @@ loglens benchmark benchmarks/BGL_2k.log --format bgl              # the public 2
 * BGL's labels follow the operators' alert list. Of the 413 false alarms in the first half, 383 are FATAL lines that are not on
   it, such as "Error loading ...: No such file or directory". They count as wrong here. You may want to see them.
 * These are three kinds of systems. Your logs are different. `loglens benchmark` and `loglens train` tell you about yours.
+
+## 49 log formats
+
+Real logs of 49 programs: 14 of Loghub (Apache, Hadoop, HPC, Linux, macOS, Windows, Android and others, 2,000 lines each), and 35 that real servers wrote while we used them and broke them on purpose
+([`scripts/server_logs`](../scripts/server_logs)): nginx, PostgreSQL, MariaDB, Redis, HAProxy, etcd, NATS, RabbitMQ, Tomcat, BIND, Squid, Samba and more. 32,209 lines with 338 kinds of problems.
+
+| Kinds of problems | Found | Right | F1 | F1 before this round |
+|---|---:|---:|---:|---:|
+| `loglens analyze` | 94.4% | 95.2% | **0.948** | 0.807 |
+| with `--turbo` | 92.9% | 96.9% | **0.949** | 0.820 |
+
+* **Who said what is a problem:** an AI assistant. It read each kind of line, that is the text without numbers, before LogLens was asked. The labels are in [`benchmarks/formats`](../benchmarks/formats):
+  look at them, and correct them where you see it another way. Kinds where people would disagree do not count.
+* **These numbers are too good for a log that LogLens never saw,** because what was missed here was then used to improve it. While it was made, half of the formats were kept aside: there it found
+  81% (72% before). 15 other logs that came later: about 90% (78% before). Expect something between 80% and 90% for a new format.
+* Weakest: Exim (0 of 2 kinds), Hadoop (14 of 18).
+* "Found" also counts failures that come all the time. LogLens lists those under the problems, with how often they came.
+
+```bash
+python scripts/format_accuracy.py            # -v shows every kind that is missed or wrong
+```
 
 ## A web shop with injected faults
 
@@ -53,25 +76,34 @@ JSON (471 MB):
 ### A company with 300 services
 
 `python scripts/enterprise_sim.py messages.jsonl 300 3 11 --fast` makes up a company for three days: 300 services that write real messages of real programs in six formats, with
-day and night, routine warnings and errors, rushes and deployments. Then things break. Two such companies, 11.7 million lines:
+day and night, routine warnings and errors, rushes and deployments. Then things break. 5.7 million lines:
 
 | | Found | Median wait |
 |---|---:|---:|
-| New error | **24 of 24** | under a minute |
-| Crash loop | **24 of 24** | under a minute |
-| Everything takes much longer | **24 of 24** | 3 minutes |
-| A known error, far more often | **23 of 24** | under a minute |
-| A service stops | **23 of 23** | 5 minutes |
-| A failure that is only said in INFO lines | **21 of 24** | under a minute, once 19 |
-| Alerts that were not about one of these, after the first half day | **0.15 and 0.20** for each service a day | |
+| New error | **12 of 12** | under a minute |
+| Crash loop | **12 of 12** | under a minute |
+| Everything takes much longer | **12 of 12** | 2 minutes |
+| A known error, far more often | **11 of 12** | under a minute |
+| A service stops | **11 of 11** | 6 minutes |
+| A failure that is only said in INFO lines | **12 of 12** | under a minute |
+| Alerts that were not about one of these, after the first half day | **0.16** for each service a day | |
 
-* In the version before, 18 of 23 stops and 16 of 24 failures in INFO lines were found, with the same number of other alerts. Now a silence is compared with the silences that the service had itself.
-* What it still misses: failures that sound harmless, such as "dropped 7 because the queue is full".
+* The version before found 21 of 24 failures in INFO lines, in two such companies.
 * While it learns, in the first twelve hours, it tells about three things for each service.
 * This is a simulation. The messages are real, the accidents are made up.
 
-**The server under load.** 300 programs send at once over HTTP to `loglens serve` on two processor cores, which also run the senders: 39,000 lines a second for four minutes, none refused, 242 MB
-of memory for the server and about 230 MB for its helper, both without growing. Killed with `kill -9` and started again, all 9,653,500 lines were there.
+**The server under load.** Many programs send to `loglens serve` at once over HTTP, in small packets, on two processor cores that also run the senders. Searches run next to it:
+
+| | Lines a second | Looked at for problems | Answer, median | Search, median | Memory |
+|---|---:|---:|---:|---:|---:|
+| 300 programs, 9 minutes | 14,800 | all | 30 ms | 0.2 s | 520 MB, not growing |
+| 300 programs | 32,800 | all | 25 ms | 0.4 s | 480 MB |
+| 3,000 programs | 14,500 | 86%, errors first | 26 ms | 0.3 s | 820 MB after 90 seconds |
+| 300 programs, as much as they can, killed twice with `kill -9` | 46,600 | most, errors first | 0.4 s | 0.4 s, slowest 16 s | 790 MB |
+
+* Nothing that was confirmed was lost or stored twice, in all of them. After `kill -9` it answered again within half a second.
+* When more comes than it can look at, it still stores all of it, looks at warnings and errors first, and says how many lines it did not look at (`log_lines_not_checked`). Beyond that it answers 429,
+  and the sender tries again.
 
 ## A shop in Kubernetes with broken programs
 
@@ -173,7 +205,7 @@ share of problems that were told. "Before" is the last state without these rules
 |---|---:|---:|---:|---:|---:|---:|
 | BGL, lines 1 to 50,000 (1.7 days) | **29** | 148 | **52%** | 12% | **91%** | 82% |
 | BGL, lines 50,001 to 100,000 | **16** | 192 | **63%** | 6% | **100%** | 100% |
-| HDFS, 7,940 blocks | **24** | 11 | **87%** | 100% | **47%** | 2% |
+| HDFS, 7,940 blocks | **23** | 11 | **93%** | 100% | **46%** | 2% |
 
 A made-up web program with day and night, rare errors, a worker and jobs, about 217,000 lines in three days:
 

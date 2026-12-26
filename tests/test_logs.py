@@ -728,3 +728,13 @@ def test_a_stop_loses_no_line_of_a_container(tmp_path):
 
     Docker(places).run(take, stop)
     assert got == [f"line {i}".encode() for i in range(6)] and places.known
+
+
+def test_sizes_are_those_of_stats(tmp_path):
+    store = LogStore(tmp_path)
+    now = time.time()
+    for i in range(3):
+        store.append("a", [b"INFO %d" % i] * 10, now + i)
+    store.append("b", [b"ERROR x"], now)
+    whole = {r["app"]: (r["lines"], r["to"]) for r in store.stats()}
+    assert {r["app"]: (r["lines"], r["to"]) for r in store.sizes()} == whole

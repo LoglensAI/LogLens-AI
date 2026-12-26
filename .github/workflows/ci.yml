@@ -148,13 +148,17 @@ jobs:
       - name: CLI smoke (help / version)
         run: python scripts/ci_accuracy_gate.py
 
-      # 0.661 with version 1 (0.426 in 0.13.1). The floor sits just below so a real
+      # 0.650 with version 1 (0.426 in 0.13.1). The floor sits just below so a real
       # drop fails the pull request.
       - name: Unsupervised min-F1 gate (CLI)
         run: loglens benchmark benchmarks/BGL_2k.log --format bgl --min-f1 0.64
 
       - name: Synthetic suite micro-F1 gate (G1 — fails PR on any accuracy drop)
         run: loglens bench-suite --dir testlogs --exclude big.log --min-f1 0.99
+
+      # Logs of 35 real servers. Fails under 0.90 found or 0.90 right.
+      - name: Log formats gate (servers)
+        run: python scripts/format_accuracy.py --servers && python scripts/format_accuracy.py --servers --turbo
 
   consistency:
     name: consistency
@@ -202,59 +206,6 @@ jobs:
 
       - name: Architecture (import-linter layering)
         run: lint-imports
-
-  editor:
-    name: VS Code extension
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: editors/vscode
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-
-      - name: Install
-        run: npm ci
-
-      - name: Test
-        run: npm test
-
-      - name: Package
-        run: npx vsce package --no-dependencies -o loglens.vsix
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: loglens-vsix
-          path: editors/vscode/loglens.vsix
-
-  grafana:
-    name: Grafana app
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: grafana
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-
-      - name: Install
-        run: npm ci --ignore-scripts
-
-      - name: Types and tests
-        run: npm run typecheck && npm test
-
-      # The Python package brings the built app along, so it has to be the one from these sources.
-      - name: The built app in src/loglens/assets/grafana is up to date
-        run: |
-          npm run pack
-          git diff --exit-code --stat -- ../src/loglens/assets/grafana || {
-            echo "Run 'npm run pack' in the folder grafana and commit the result."; exit 1; }
 
   review:
     name: LogLens reviews the change

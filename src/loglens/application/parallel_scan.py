@@ -23,6 +23,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     from loglens.application.results_store import canonical_bucket, hour_bucket, to_epoch
     from loglens.detection.fastparse import FastParser
     from loglens.detection.grouping import program
+    from loglens.detection.parser import says_a_failure
     from loglens.detection.run import RunConfig
     from loglens.detection.sequence import MANY_KINDS
     from loglens.detection.shown import is_shown
@@ -78,11 +79,12 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     min_ep: float | None = None
     max_ep: float | None = None
     # Every warning and error, whether something was special about it here or not.
-    severe: dict[tuple[str, str], list] = {}  # kind -> [how often, first time, last time]
+    severe: dict[tuple[str, str], list] = {}  # kind -> [how often, first time, last time, a line]
     for e in entries:
         ep = to_epoch(e.timestamp or "")
-        if get_severity(e.level) <= 4:
-            seen = severe.setdefault((e.level.upper(), key_of(e)), [0, None, None])
+        if get_severity(e.level) <= 4 or says_a_failure(key_of(e), e.message):
+            kind = (e.level.upper(), key_of(e))
+            seen = severe.setdefault(kind, [0, None, None, e.message, program(e.service)])
             seen[0] += 1
             if ep is not None:
                 seen[1] = ep if seen[1] is None else min(seen[1], ep)
@@ -215,7 +217,7 @@ def parallel_analyze_file(
     from the average line length of the first lines. The slice layout depends
     only on the file, so the result is the same for any ``workers`` value.
     """
-    from loglens.application.problems import counts_whole
+    from loglens.application.problems import counts_whole, is_failure
     from loglens.detection.parser import sniff_format
     from loglens.detection.textio import as_plain_utf8
     from loglens.detection.turbo import split_chunks
@@ -334,10 +336,18 @@ def parallel_analyze_file(
         # What is a problem in one slice came as often as it is in the whole file.
         if counts_whole(m["level"], m["reasons"]):
             rows = [r["severe"][key] for r in scanned if key in r["severe"]]
-            m["count"] = max(m["count"], sum(n for n, _a, _b in rows))
-            for _n, begin, end in rows:
+            m["count"] = max(m["count"], sum(row[0] for row in rows))
+            for _n, begin, end, *_more in rows:
                 m["first_epoch"] = _ep_min(m.get("first_epoch"), begin)
                 m["last_epoch"] = _ep_max(m.get("last_epoch"), end)
+
+    # Failures that come all the time are not told, but a person should know that they are there.
+    constant: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in () if model else scanned:
+        for key, (n, _begin, _end, sample, service) in r["severe"].items():
+            if key not in merged and is_failure(key[0], sample, key[1]):
+                one = constant.setdefault(key, {"level": key[0], "sample": sample, "service": service, "count": 0})  # fmt: skip
+                one["count"] += n
 
     families = []
     for m in merged.values():
@@ -365,6 +375,7 @@ def parallel_analyze_file(
         "faulted_slices": faults,
         "fault_reason": fault_reason,
         "families": families,
+        "constant": sorted(constant.values(), key=lambda c: -c["count"])[:100],
         "top_lines": top_lines[: max(limit, 200)],
         "level_time_hist": level_time_hist,
         "time_span": {

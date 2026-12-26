@@ -56,6 +56,10 @@ _LASTING_RE = re.compile(
 )
 _NOTHING = frozenset("0-._/")
 
+# A worker in the background can have an id of its own: it has far more lines than any request, over
+# much of the log. It is no request that went another way.
+_WENT_WELL = re.compile(r"\b(?:success\w*|succeeded)\b", re.IGNORECASE)
+LASTS, MORE_THAN, LONGER_THAN = 0.25, 5, 20
 MANY_KINDS = "many kinds of requests"
 _MAX_STEPS = 40  # distinct steps of one session that are compared pairwise
 
@@ -178,7 +182,7 @@ def _judge(
     cut off, how sure that is, and the steps that show it (none if something is missing)."""
     rare = [t for t in have if seen_in[t] <= limit]
     failed = [t for t in rare if has_failure(t)]
-    rare = failed or ([] if failures_only else rare)
+    rare = failed or ([] if failures_only else [t for t in rare if not _WENT_WELL.search(t)])
     if rare:
         step = min(rare, key=lambda t: seen_in[t])
         share = seen_in[step] / n
@@ -390,6 +394,22 @@ def odd_sessions(
     return found, "", varied
 
 
+def without_workers(
+    sessions: Mapping[str, Sequence[tuple[int, str]]], begin: int, end: int
+) -> dict[str, Sequence[tuple[int, str]]]:
+    """The sessions but for those that go on through much of the log, when the others are short."""
+    spans = {k: ev[-1][0] - ev[0][0] for k, ev in sessions.items()}
+    if len(spans) < 20:
+        return dict(sessions)
+    usual = float(np.percentile(list(spans.values()), 90))
+    least = max(LASTS * (end - begin), LONGER_THAN * max(usual, 1.0))
+    return {
+        k: ev
+        for k, ev in sessions.items()
+        if spans[k] < least or len(ev) < MORE_THAN or any(has_failure(t) for _i, t in ev)
+    }
+
+
 def compare(
     sessions: Mapping[str, Sequence[tuple[int, str]]], begin: int, end: int, lines: int,
     *, min_sessions: int = 5, min_coverage: float = 0.5, limits: Limits | None = None,
@@ -403,7 +423,9 @@ def compare(
             f"{coverage:.0%} of lines keyed (need ≥{min_sessions} and ≥{min_coverage:.0%})"
         )
         return [], set(), note
+    sessions = without_workers(sessions, begin, end)
     odd, note, varied = odd_sessions(sessions, begin, end, limits)
+    ns = len(sessions)
     head = f"sequence: {ns} sessions ({coverage:.0%} of lines keyed)"
     if note:
         return [], set(), f"{head}, {note}"

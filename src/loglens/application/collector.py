@@ -19,11 +19,11 @@ import io
 import json
 import logging
 import math
-import queue
 import re
 import threading
 import time
 import zlib
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,14 +50,14 @@ from loglens.domain.models import Anomaly, LogEntry
 from loglens.domain.pattern import TooMuchWork
 from loglens.domain.redact import redact
 from loglens.domain.severity import canonical_level, get_severity
-from loglens.infrastructure.log_block import LEVELS
+from loglens.infrastructure.log_block import LEVELS, levels_of
 from loglens.infrastructure.log_store import MAX_BEHIND, LogStore, Query
 from loglens.infrastructure.metrics_store import MetricsStore
 
 logger = logging.getLogger("loglens.collector")
 
 MAX_BODY = 16 * 1024 * 1024
-MAX_APPS = 200
+MAX_APPS = 5_000  # the lines of any others are kept together under "other"
 MAX_AT_ONCE = 64
 MAX_CONNECTIONS = 512
 _HERE = ("localhost", "127.0.0.1", "::1")
@@ -68,7 +68,9 @@ SENDING = (
 _BULK = re.compile(r"(?:/([\w.*-]{1,100}))?/_bulk")
 _JSON = re.compile(r"/api/[\w.-]{1,100}/([\w.-]{1,100})/_(json|multi|bulk)")  # OpenObserve's form
 IDLE_EVERY = 5.0  # seconds
-WAITING = 100  # batches of lines that may wait for the detector
+WAITING = 64 << 20  # bytes of lines that may wait for the detector
+SEVERE = {LEVELS.index(x) for x in ("fatal", "error", "warn") if x in LEVELS}
+AT_ONCE = 4 << 20  # and of one program that it gets in one go
 
 
 # In harmless lines too these are worth a look, so they are told whatever the level is.
@@ -158,6 +160,42 @@ def _items(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+class Pile:
+    """Lines that wait for the detector. What one program sent in many small pieces is looked at
+    in one go, which is much quicker, and no program has to wait for all lines of another one."""
+
+    def __init__(self) -> None:
+        self._of: OrderedDict[str, list[bytes]] = OrderedDict()
+        self._bytes = 0
+        self._news = threading.Condition()
+
+    def put(self, name: str, blob: bytes, most: int = 0) -> bool:
+        with self._news:
+            if self._bytes + len(blob) > (most or WAITING) and self._bytes:
+                return False
+            self._of.setdefault(name, []).append(blob)
+            self._bytes += len(blob)
+            self._news.notify()
+            return True
+
+    def get(self, timeout: float) -> tuple[str, bytes] | None:
+        with self._news:
+            if not self._of and not self._news.wait_for(lambda: bool(self._of), timeout):
+                return None
+            name, blobs = self._of.popitem(last=False)
+            size = n = 0
+            while n < len(blobs) and (not n or size + len(blobs[n]) <= AT_ONCE):
+                size += len(blobs[n])
+                n += 1
+            if n < len(blobs):
+                self._of[name] = blobs[n:]  # behind the others
+            self._bytes -= size
+            return name, b"\n".join(blobs[:n])
+
+    def empty(self) -> bool:
+        return not self._of
+
+
 class Collector:
     """What arrives, whichever way it came."""
 
@@ -176,7 +214,7 @@ class Collector:
         self._looker = Looker(list(models), by_name, remember)
         self._models = Follower(models, by_name=by_name) if models or by_name else None
         self._looked = time.monotonic()
-        self._waiting: queue.Queue[tuple[str, bytes] | None] = queue.Queue(maxsize=WAITING)
+        self._waiting = Pile()
         self.skipped = 0  # lines that were stored but not looked at, because too many came
         self.metrics = Metrics(job="loglens")
         self.per_app: dict[str, Metrics] = {}
@@ -190,6 +228,8 @@ class Collector:
         name = _text(name, 80).strip() or "unknown"
         with self._lock:
             if name not in self.per_app and len(self.per_app) >= MAX_APPS:
+                if "other" not in self.per_app:
+                    self.on_note(f"More than {MAX_APPS:,} programs send logs. The lines of new ones are kept under the name \"other\".")  # fmt: skip
                 name = "other"
             return name, self.per_app.setdefault(name, Metrics(job=name))
 
@@ -244,11 +284,13 @@ class Collector:
         if self.logs is not None:
             self.logs.append(name, lines, times)
         blob = b"\n".join(lines)
-        try:
-            self._waiting.put_nowait((name, blob))
-        except queue.Full:
-            self.skipped += len(lines)
-            metrics.count("log_lines_not_checked", len(lines))
+        if not self._waiting.put(name, blob):
+            # Far more than can be looked at: then at least warnings and errors are.
+            bad = [x for x, level in zip(lines, levels_of(blob), strict=False) if level in SEVERE]
+            if bad and not self._waiting.put(name, b"\n".join(bad), 2 * WAITING):
+                bad = []
+            self.skipped += len(lines) - len(bad)
+            metrics.count("log_lines_not_checked", len(lines) - len(bad))
         return len(lines)
 
     def check_room(self) -> None:
@@ -270,10 +312,7 @@ class Collector:
                     if time.monotonic() > end:  # they are stored, only not all were looked at
                         break
                 behind = self.logs.behind() if self.logs is not None else 0
-                try:
-                    job = self._waiting.get(timeout=0.01 if behind else 0.5)
-                except queue.Empty:
-                    job = None
+                job = self._waiting.get(0.01 if behind else 0.5)
                 try:
                     if job is not None:
                         self.look(*job, pool)
@@ -649,6 +688,12 @@ class _Handler(BaseHTTPRequestHandler):
             raise BadRequest("too large", 413)
         return self.rfile.read(size)
 
+    def end_headers(self) -> None:
+        # With many programs, one that says nothing for a while must not keep the others waiting.
+        if getattr(self.server, "crowded", False) and not self.close_connection:
+            self.send_header("Connection", "close")
+        super().end_headers()
+
     def do_OPTIONS(self) -> None:  # noqa: N802 — a browser asks before it sends an error
         ok = self._allowed_origin()
         self.send_response(204 if ok else 403)
@@ -795,7 +840,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/v1/problems":
             self._json(200, {"problems": found[:limit], "total": len(found)})
             return
-        known = self.collector.logs.stats() if self.collector.logs is not None else []
+        known = self.collector.logs.sizes() if self.collector.logs is not None else []
         rows = overview(self.collector.store.select, known, found, span)
         self._json(200, {"services": rows, "version": __version__, "time": time.time()})
 
@@ -933,7 +978,13 @@ class _Server(ThreadingHTTPServer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._open = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._count = 0
+        self._lock = threading.Lock()
         super().__init__(*args, **kwargs)
+
+    @property
+    def crowded(self) -> bool:
+        return self._count > MAX_CONNECTIONS // 2
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self._open.acquire(blocking=False):  # better refuse one than have no thread left
@@ -946,9 +997,13 @@ class _Server(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
+        with self._lock:
+            self._count += 1
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._lock:
+                self._count -= 1
             self._open.release()
 
     def handle_error(self, request: Any, client_address: Any) -> None:

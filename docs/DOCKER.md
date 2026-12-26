@@ -21,7 +21,7 @@ source-available, only competing products are not allowed
 * **The file and line behind an error.** From stack traces of Python, Java, JavaScript, Go, C#, Ruby, PHP, Rust and more, with what went wrong in plain words.
 * **Alert rules in one file.** p99 latency, error rate, SLO burn rate, processor, memory, disk, restarts, certificates, a job that did not run.
 * **All common logs.** nginx, Apache, syslog, journald, Kubernetes, logfmt, and the JSON of zap, pino, winston, logrus, slog, structlog, Logstash, Serilog and others.
-* **Your tools.** Takes in OpenTelemetry, Prometheus, Loki's push API (Promtail, Grafana Alloy), Fluent Bit, Vector and Filebeat, and comes with an app for Grafana.
+* **Your tools.** Takes in OpenTelemetry, Prometheus, Loki's push API (Promtail, Grafana Alloy), Fluent Bit, Vector and Filebeat, and works with any Grafana.
 
 ```bash
 docker logs api 2>&1 | docker run --rm -i loglensai/loglens analyze -            # one container
@@ -58,7 +58,7 @@ docker run --rm -u "$(id -u)" -v "$PWD:/data" loglensai/loglens grafana      # w
 cd monitoring && docker compose up -d
 ```
 
-LogLens, Grafana with the LogLens app, a dashboard and alert rules:
+LogLens, Grafana with a dashboard, and alert rules. There is also a LogLens app for Grafana, as a separate download:
 [docs/GRAFANA.md](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/GRAFANA.md).
 
 ## Tags

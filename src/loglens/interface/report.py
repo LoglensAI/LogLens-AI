@@ -204,13 +204,15 @@ def _always(out: Console, always: Sequence[Problem], verbose: bool) -> None:
     if not always:
         return
     n, kinds = sum(p.count for p in always), len(always)
+    what = "error " if all(get_severity(p.level) <= 3 for p in always) else ""
+    of = "" if what else " of failures"  # some of them are marked as warnings or information
     out.print(Text(
-        f"Not in this list: {n:,} error line{'' if n == 1 else 's'} of {kinds:,} "
-        f"kind{'' if kinds == 1 else 's'} that come{'s' if n == 1 else ''} all the time:",
+        f"Not in this list: {n:,} {what}line{'' if n == 1 else 's'} of {kinds:,} "
+        f"kind{'' if kinds == 1 else 's'}{of} that come{'s' if n == 1 else ''} all the time:",
         style="dim",
     ))  # fmt: skip
-    most = 10 if verbose else 3
-    for p in always[:most]:
+    most = 10 if verbose else 5
+    for p in sorted(always, key=lambda p: -p.count)[:most]:
         service = "" if p.service in ("", "unknown") else f"{p.service}  "
         out.print(Text(f"  {p.count:>7,} x  {service}{essence(clean(p.text))[:100]}", style="dim"))
     if len(always) > most:

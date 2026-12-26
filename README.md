@@ -151,12 +151,12 @@ addresses from outside, certificates, any search in the logs and any PromQL. [Al
 ### See it in Grafana
 
 ```bash
-loglens grafana             # LogLens, Grafana, the LogLens app, a dashboard and alert rules, ready to start
+loglens grafana             # LogLens, Grafana, a dashboard and alert rules, ready to start
 ```
 
-![The LogLens app in Grafana: all services on one time axis, the one that broke first on top](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/grafana/src/img/now.png)
+![The LogLens app in Grafana: all services on one time axis, the one that broke first on top](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/grafana-now.png)
 
-The app opens with what is broken, not with a search box: which service broke first, each problem once with its file and line, log search with a live view, and patterns that turn a hundred
+Metrics and logs work in any Grafana, without a plugin. The **LogLens app for Grafana** is a separate, free download. It opens with what is broken, not with a search box: which service broke first, each problem once with its file and line, log search with a live view, and patterns that turn a hundred
 thousand lines into forty. [LogLens in Grafana](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/GRAFANA.md)
 
 ### Build it into your application
@@ -217,7 +217,7 @@ loglens load http://localhost:3000/ --find-limit           # how many users does
 ### In VS Code
 
 A debugger that goes backwards from the error to its cause, and Live, with the
-[extension for VS Code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md):
+[extension for VS Code](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/EDITOR.md), a separate, free download that uses this package:
 
 ![The LogLens window in VS Code: what is wrong right now, and every tool in the menu](https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/window.png)
 
@@ -232,13 +232,15 @@ Measured on public logs with known answers from [Loghub](https://github.com/logp
 | **Without training** | | | |
 | HDFS file system, 5,706 sessions, never used before | 0.832 | 1.000 | **0.908** |
 | BGL supercomputer, 50,000 lines | 0.732 | 1.000 | **0.845** |
-| Thunderbird cluster, 131,000 lines | 0.753 | 0.997 | **0.858** |
-| Thunderbird, 131,000 other lines, the noisiest of our tests | 0.434 | 0.999 | **0.605** |
+| Thunderbird cluster, 131,000 lines | 0.750 | 0.997 | **0.856** |
+| Thunderbird, 131,000 other lines, the noisiest of our tests | 0.433 | 0.999 | **0.604** |
+| 49 formats: servers, phones, computers, clusters *(kinds of problems)* | 0.952 | 0.944 | **0.948** |
 | **After training** | | | |
 | BGL, tested on 30,000 later lines | 1.000 | 1.000 | **1.000** |
 | Thunderbird, the noisiest, tested on the later 30% | 0.980 | 1.000 | **0.989** |
 
-It rarely misses a problem. On some logs it reports harmless messages too, as the fourth row shows; there `--turbo` (0.798), `loglens teach` or training help.
+It rarely misses a problem. On some logs it reports harmless messages too, as the fourth row shows; there `--turbo` (0.796), `loglens teach` or training help.
+What is a problem in the [49 formats](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BENCHMARK.md#49-log-formats) was said by an AI assistant that read every kind of line first; in the other rows by those who published the logs.
 
 In a real Kubernetes with a small shop, we broke eight things that LogLens had not been tested with before. It told all eight within 12 seconds, and nothing else, in 220,979 lines.
 
@@ -263,7 +265,7 @@ locally (`pip install "loglensai[deep]"`). [Architecture](https://github.com/Log
 ## Questions
 
 **What is LogLens AI?** A log analyzer that runs on your own machine. It reads log files, containers and streams, finds errors and unusual behavior without rules or training, and lists each problem
-once, with its cause, its file and line, and what to look at. It is a command line tool, a server with a Grafana app, a Python library and a VS Code extension in one package.
+once, with its cause, its file and line, and what to look at. It is a command line tool, a server that works with Grafana, and a Python library in one package. An extension for VS Code and an app for Grafana come as separate downloads.
 
 **How do I find errors in a log file?** `pip install loglensai`, then `loglens analyze app.log`. For a running container: `loglens watch "docker logs -f api"`.
 

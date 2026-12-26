@@ -52,3 +52,13 @@ def test_nothing_of_other_formats_is_taken(name):
 def test_parts_of_a_second_of_any_length(digits):
     when = parse_ts(f"2026-12-25T02:14:57.{'213456789'[:digits]}Z")
     assert (when.second, when.microsecond) == (57, int(f"{'213456789'[:digits]:0<6}"[:6]))
+
+
+def test_the_first_words_of_a_message_are_no_program(tmp_path):
+    from loglens import analyze
+
+    log = tmp_path / "a.log"
+    lines = ["2026-12-25 10:00:00 INFO ok 1"] * 50 + ["2026-12-25 10:00:01 ERROR could not open 7"]
+    log.write_text("\n".join(lines) + "\n")
+    (found,) = analyze(str(log)).anomalies
+    assert found.message == "could not open 7"

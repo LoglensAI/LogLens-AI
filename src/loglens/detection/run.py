@@ -58,6 +58,7 @@ def _run_turbo(
     """Scores templates by level, rarity and wording only, like ``loglens analyze --turbo``."""
     from loglens.detection.detector import _build_groups, _build_patterns
     from loglens.detection.sequence import sequence_anomaly_scores
+    from loglens.detection.shown import MARKED_AS_INFO
     from loglens.detection.turbo import score_templates
     from loglens.domain.scoring import threshold_for
     from loglens.domain.severity import get_severity
@@ -80,6 +81,9 @@ def _run_turbo(
     per_group = [found[g.key] for g in registry.groups]
     scores = np.array([per_group[gi].score for gi in registry.entry_group], dtype=np.float64)
     reasons = [list(per_group[gi].reasons) for gi in registry.entry_group]
+    for g in registry.groups:  # one line tells it, as in the detector
+        if MARKED_AS_INFO in found[g.key].reasons and len(g.indices) > 1:
+            scores[g.indices[1:]] = 0.0
     scores = np.maximum(scores, in_session)
     for i in np.flatnonzero(in_session).tolist():
         reasons[i] += why[i]

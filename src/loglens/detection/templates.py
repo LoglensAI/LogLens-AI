@@ -32,7 +32,7 @@ _MASKS: list[tuple[re.Pattern, str]] = [
     ),
     (re.compile(r"\b\d+(\.\d+)?\b"), "<num>"),
     (re.compile(r'"[^"]*"'), "<str>"),
-    (re.compile(r"'[^']*'"), "<str>"),
+    (re.compile(r"(?<![A-Za-z])'[^']*'"), "<str>"),  # not from the "'" of "can't" on
     # Anchored to token starts (same matches): unanchored, a long digit-free run
     # is rescanned from every character, which is quadratic.
     (re.compile(r"(?<!\S)\S*\d\S*"), "<id>"),

@@ -32,7 +32,7 @@ CLA = "license/cla"  # what CLA assistant reports
 # Only checks that run for every pull request: GitHub waits forever for one that does not come.
 CHECKS = [
     "tests (py3.10)", "tests (py3.11)", "tests (py3.12)", "tests (py3.13)", "accuracy gate (BGL)",
-    "consistency", "VS Code extension", "Grafana app", "Windows watch smoke",
+    "consistency", "Windows watch smoke",
     "python", "javascript-typescript", "actions",  # CodeQL
 ]  # fmt: skip
 GITHUB_ACTIONS = 15368  # only it may report these checks

@@ -13,7 +13,14 @@ from loglens.detection.forms import without_ids
 from loglens.detection.forms import zeros as with_zeros
 from loglens.detection.limits import available_memory
 from loglens.detection.templates import template_key
-from loglens.domain.scoring import Signals, has_failure, needs_a_hand, only_counts, threshold_for
+from loglens.domain.scoring import (
+    Reason,
+    Signals,
+    has_failure,
+    needs_a_hand,
+    only_counts,
+    threshold_for,
+)
 from loglens.domain.scoring import score as policy_score
 from loglens.domain.severity import get_severity
 
@@ -280,7 +287,14 @@ def score_templates(
     steps that many sessions have."""
     if total == 0:
         return []
-    from loglens.detection.detector import COUNTS, TAUGHT_BAD, USUAL_STEP
+    from loglens.detection.detector import (
+        COUNTS,
+        SELDOM,
+        TAUGHT_BAD,
+        USUAL_STEP,
+    )
+    from loglens.detection.parser import says_a_failure
+    from loglens.detection.shown import MARKED_AS_INFO
     from loglens.detection.taught import FINE, HARMLESS
 
     threshold = threshold_for(sensitivity)
@@ -311,6 +325,9 @@ def score_templates(
             chronic=_always_there(lvl, all_of_it, sample, total, widest.get(key[:2], 0.0)),
         )
         res = policy_score(sig)
+        if get_severity(lvl) in (5, 6) and all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample):  # fmt: skip
+            res.score = max(res.score, threshold)
+            res.reasons.append(Reason("marked_as_info", MARKED_AS_INFO))
         if key[1] in usual and get_severity(lvl) == 4 and not sig.needs_a_hand:
             res.score = min(res.score, USUAL_STEP)
         out.append(

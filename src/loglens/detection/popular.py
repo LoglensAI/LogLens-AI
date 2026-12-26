@@ -26,6 +26,7 @@ _WORDS = {
     "trc": "TRACE", "dbg": "DEBUG", "inf": "INFO", "wrn": "WARN", "err": "ERROR", "ftl": "CRITICAL", "pnc": "CRITICAL",
     "trac": "TRACE", "debu": "DEBUG", "erro": "ERROR", "fata": "CRITICAL", "pani": "CRITICAL",
     "v": "DEBUG", "d": "DEBUG", "i": "INFO", "w": "WARN", "e": "ERROR", "f": "CRITICAL",
+    "n": "INFO", "c": "CRITICAL",  # etcd
     "#": "WARN", "*": "INFO", "-": "DEBUG", ".": "DEBUG",  # Redis
 }  # fmt: skip
 
@@ -67,7 +68,12 @@ FORMATS: dict[str, re.Pattern[str]] = {
         "NEST": r"^\[Nest\] \d{1,9}\s{1,3}- (?P<t>\d\d/\d\d/\d{4}, \d{1,2}:\d\d:\d\d(?: [AP]M)?)\s{1,9}(?P<l>LOG|ERROR|WARN|DEBUG|VERBOSE|FATAL) (?:\[(?P<s>[^\]\n]{1,100})\] )?(?P<m>.*)",
         "WINDOWS_EVENT": rf"^(?P<t>{_T})[\s,](?P<l>Information|Error|Warning|Critical|Verbose)[\s,](?P<m>.*)",
         "MOSQUITTO": r"^(?P<t>\d{10}): (?:(?P<l>Error|Warning|Notice): )?(?P<m>.*)",
-        "HAPROXY": rf"^(?P<t>[A-Z][a-z]{{2}} [ \d]\d {_CLOCK}|{_T}) \S{{1,255}} (?P<s>haproxy)\[\d{{1,9}}\]: (?P<m>\S{{1,60}} \[[^\]\n]{{10,40}}\] \S{{1,100}} \S{{1,200}} [\d/+-]{{5,60}} (?P<h>-?\d{{1,3}}) .*)",
+        "ETCD": rf"^(?P<t>{_T}) (?P<l>[DNIWEC]) \| (?P<s>[\w/.-]{{1,80}}): (?P<m>.*)",
+        "BIND": rf"^(?P<t>\d\d-[A-Z][a-z]{{2}}-\d{{4}} {_CLOCK}) (?:(?P<s>[a-z-]{{3,20}}): )?(?:(?P<l>debug|info|notice|warning|error|critical)(?: \d{{1,3}})?: )?(?P<m>.*)",
+        "LIGHTTPD": rf"^(?P<t>{_T}): \((?P<s>[\w.-]{{1,60}}\.c)\.\d{{1,6}}\) (?P<m>.*)",
+        "SQUID_CACHE": rf"^(?P<t>{_T})(?: kid\d{{1,4}})?\| (?:(?P<l>WARNING|ERROR|FATAL|CRITICAL): )?(?P<m>.*)",
+        "PGBOUNCER": rf"^(?P<t>{_T}) \[\d{{1,9}}\] (?:(?P<l>NOISE|DEBUG|INFO|WARNING|ERROR|FATAL)|LOG) (?P<m>.*)",
+        "HAPROXY": rf"^(?:(?P<t>[A-Z][a-z]{{2}} [ \d]\d {_CLOCK}|{_T}) \S{{1,255}} (?P<s>haproxy)\[\d{{1,9}}\]: )?(?P<m>\S{{1,60}} \[[^\]\n]{{10,40}}\] \S{{1,100}} \S{{1,200}} [\d/+-]{{5,60}} (?P<h>-?\d{{1,3}}) .*)",
         "LOAD_BALANCER": rf"^(?:https?|h2|grpcs?|wss?) (?P<t>{_T}) (?P<s>\S{{1,200}}) \S{{3,60}} \S{{1,60}} (?P<m>(?:-?[\d.]{{1,12}} ){{3}}(?P<h>\d{{3}}|-) .*)",
         "SQUID": r"^(?P<t>\d{10}\.\d{3})\s{1,8}\d{1,9} \S{3,60} (?P<m>[A-Z_]{3,60}/(?P<h>\d{3}) \d{1,15} .*)",
     }.items()

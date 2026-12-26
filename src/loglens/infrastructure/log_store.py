@@ -249,6 +249,13 @@ class _Journal:
         return times, b"".join(self.blobs[:n])
 
 
+def _ends(piece: _Stored | _Journal) -> float:
+    """The time of the newest line, in milliseconds."""
+    if isinstance(piece, _Stored):
+        return float(piece.head["to"])
+    return max((float(t.max()) for t in list(piece.times) if len(t)), default=0.0)
+
+
 def _private(path: str, flags: int) -> int:
     return os.open(path, flags, 0o600)
 
@@ -475,14 +482,24 @@ class LogStore:
         """The newest lines that fit, the oldest of them first."""
         query = Query.parse(query) if isinstance(query, str) else query
         found: list[tuple[float, int, str, bytes]] = []
-        for name in [app] if app else self.apps():
-            mine: list[tuple[float, int, str, bytes]] = []
-            for piece in self._pieces(name):
-                for stamps, lines in self._in(piece, query, since, until, limit - len(mine)):
-                    mine += [(t / 1000, piece.number, name, x) for t, x in zip(stamps, lines, strict=True)]  # fmt: skip
-                if len(mine) >= limit:
+        if app:
+            for piece in self._pieces(app):
+                for stamps, lines in self._in(piece, query, since, until, limit - len(found)):
+                    found += [(t / 1000, piece.number, app, x) for t, x in zip(stamps, lines, strict=True)]  # fmt: skip
+                if len(found) >= limit:
                     break
-            found += mine
+        else:
+            # The newest pieces of all programs first. Once there are enough lines, a piece that ends
+            # before the oldest of them has nothing to add.
+            pieces = [(_ends(p), name, p) for name in self.apps() for p in self._pieces(name)]
+            pieces.sort(key=lambda p: -p[0])
+            for end, name, piece in pieces:
+                if len(found) >= limit and end / 1000 < found[0][0]:
+                    break
+                fresh = [(t / 1000, piece.number, name, x) for stamps, lines in self._in(piece, query, since, until, limit) for t, x in zip(stamps, lines, strict=True)]  # fmt: skip
+                found += fresh
+                if fresh and len(found) >= limit:
+                    found = sorted(found, key=lambda f: (f[0], f[1]))[-limit:]
         found.sort(key=lambda f: (f[0], f[1]))
         return [Line(t, a, x.decode("utf-8", "replace")) for t, _n, a, x in found[-limit:]]
 
@@ -548,6 +565,16 @@ class LogStore:
                 for slot, k in zip(slots.tolist(), n.tolist(), strict=True):
                     out[since + slot * step] = out.get(since + slot * step, 0) + k
         return dict(sorted(out.items())) or ({} if step else {since: 0})
+
+    def sizes(self) -> list[dict]:
+        """How many lines each program has, and when it last said something: what ``stats`` says
+        without reading a line."""
+        rows = []
+        for app in self.apps():
+            pieces = self._pieces(app)
+            n = sum(p.head["n"] if isinstance(p, _Stored) else p.lines for p in pieces)
+            rows.append({"app": app, "lines": n, "to": max(map(_ends, pieces), default=0) / 1000})
+        return rows
 
     def stats(self) -> list[dict]:
         rows = []

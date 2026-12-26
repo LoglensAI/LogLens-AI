@@ -91,16 +91,18 @@ docker run --rm -v "$PWD/logs:/data" loglensai/loglens:latest \
 make clean      # remove dev containers, image, and cache volume
 ```
 
-## The app for Grafana
+## The extension for VS Code and the app for Grafana
 
-Its source is in the folder `grafana` (TypeScript, built with Grafana's own packages). The built files are in `src/loglens/assets/grafana`, so that `loglens grafana` can hand
-them out without Node. After a change:
+Both are projects of their own, and use LogLens from the outside: the extension calls the `loglens` command, the app asks `loglens serve` over HTTP. What they need is written in
+`tests/data/contract.json`: commands, options, messages, addresses and fields. `tests/test_contract.py` fails when a change takes one of them away. Adding is always fine; removing or
+renaming needs a new major version.
+
+## Accuracy
 
 ```bash
-cd grafana && npm ci --ignore-scripts
-npm run typecheck && npm test
-npm run pack                      # builds it and puts it into the package; CI fails when this was forgotten
-../scripts/grafana_check.sh       # opens it in a real Grafana (needs Docker and Chrome)
+python scripts/format_accuracy.py            # 49 real logs of many programs: are their problems found?
+python scripts/real_accuracy.py              # big logs with labels for each line
+python scripts/live_accuracy.py              # the same as a stream
 ```
 
 ## The default model

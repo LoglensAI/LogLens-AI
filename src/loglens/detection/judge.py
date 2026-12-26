@@ -32,7 +32,7 @@ from loglens.detection.live_sessions import SessionWatch
 from loglens.detection.normal import alike, unpack
 from loglens.detection.outcome import Evidence
 from loglens.detection.pace import Pace
-from loglens.detection.parser import sounds_bad
+from loglens.detection.parser import TIMEOUT_NAME, says_a_failure, sounds_bad
 from loglens.detection.run import RunConfig, run
 from loglens.detection.sequence import session_of
 from loglens.detection.spans import Spans, duration_of, in_words
@@ -83,9 +83,6 @@ _BEFORE_A_NAME = {
     "peer", "node", "device", "domain", "tenant", "bucket", "database", "key", "file", "module", "named",
 }  # fmt: skip
 MANY_NAMES = 4  # this many different words in one place: these are names
-_TIMEOUT_NAME = re.compile(
-    r"(?<![\w.\-])[\w.\-]*time-?outs?\b(?!\s*(?:!|after|while|waiting|occur|expired|exceeded|reached))"
-)
 
 
 @dataclass(slots=True)
@@ -232,7 +229,9 @@ class Judge:
             self.kinds.move_to_end(key)
             return kind
         severity = get_severity(level)
-        failing = self._fails(entry.message, severity) or (severity > 4 and sounds_bad(text))
+        failing = self._fails(entry.message, severity) or (
+            severity > 4 and (sounds_bad(text) or says_a_failure(text, entry.message))
+        )
         kind = None
         if severity <= 3 or failing:
             kind = self._same_but_a_name(level, service, text)
@@ -281,7 +280,7 @@ class Judge:
     @staticmethod
     def _fails(message: str, severity: int) -> bool:
         if severity > 4:  # "timeout=30", "session timeout set to 5": a setting, not a failure
-            message = _TIMEOUT_NAME.sub(" ", message.lower())
+            message = TIMEOUT_NAME.sub(" ", message.lower())
         return has_failure(message) and not (is_settled(message) or tells_of_none(message))
 
     def _same_but_a_name(self, level: str, service: str, text: str) -> Kind | None:

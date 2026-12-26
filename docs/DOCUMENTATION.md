@@ -134,7 +134,7 @@ One answer counts for all messages of that kind, in `analyze`, `watch`, `serve` 
 
 ## Log formats
 
-Level, time, service and message are read from these by themselves. `tests/test_popular_formats.py` checks 93 of them with every change:
+Level, time, service and message are read from these by themselves. `tests/test_popular_formats.py` checks 101 of them with every change:
 
 | | |
 |---|---|
@@ -143,8 +143,8 @@ Level, time, service and message are read from these by themselves. `tests/test_
 | **JavaScript** | winston, pino, bunyan, NestJS |
 | **Go, Rust, .NET** | zap, zerolog, logrus, slog, klog, the standard library; tracing, env_logger; Serilog, .NET console |
 | **Ruby, PHP, Elixir** | Logger, Sidekiq; Monolog (Laravel, Symfony), PHP, PHP-FPM; Elixir Logger |
-| **Servers** | nginx, Apache, IIS, HAProxy, Traefik, Caddy, Envoy, Squid, AWS load balancers |
-| **Databases and queues** | PostgreSQL, Amazon RDS, MySQL, MariaDB, SQL Server, MongoDB, Redis, Cassandra, ClickHouse, Elasticsearch, Kafka, RabbitMQ, NATS, Mosquitto, ZooKeeper |
+| **Servers** | nginx, Apache, lighttpd, IIS, HAProxy, Traefik, Caddy, Envoy, Squid, BIND, AWS load balancers |
+| **Databases and queues** | PostgreSQL, PgBouncer, Amazon RDS, MySQL, MariaDB, SQL Server, MongoDB, Redis, Cassandra, ClickHouse, Elasticsearch, Kafka, RabbitMQ, NATS, Mosquitto, ZooKeeper |
 | **Platforms** | Kubernetes, Docker, containerd, AWS Lambda, Google Cloud, OpenStack, Consul, Vault, Grafana, Prometheus, etcd, Hadoop, Spark |
 | **Systems** | syslog (RFC 3164 and 5424), the journal, the kernel, Postfix, Windows events, Android, supervisord |
 
@@ -261,6 +261,7 @@ for a in result.anomalies:                      # the worst first
     print(a.level, a.score, a.message, a.service, a.reasons)
 
 result.summary()                                # {'entries': 5000, 'anomalies': 13, 'incident': False, ...}
+result.constant                                 # failures that come all the time, with how often: not anomalies
 result.save_html("report.html")
 ```
 

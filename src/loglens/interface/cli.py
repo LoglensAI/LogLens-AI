@@ -126,6 +126,7 @@ if TYPE_CHECKING:
     from loglens.application.problems import (
         SESSION,
         Problem,
+        is_failure,
         left_out,
         problems_of,
         remember,
@@ -149,6 +150,7 @@ def _load():
     from loglens.application.problems import (  # noqa: F401
         SESSION,
         Problem,
+        is_failure,
         left_out,
         problems_of,
         remember,
@@ -1113,6 +1115,7 @@ def _run_parallel(
         order=sort_by,
         lines=result["lines_parsed"], limit=result.get("display_limit", limit),
         note=f"Incident: {'; '.join(why)}" if incident else "",
+        always=[Problem(c["level"], c["sample"], c["count"], c["service"]) for c in result["constant"]],
     )  # fmt: skip
     _detail("Every part was judged on its own; --no-auto-scale judges the file as a whole.")
 
@@ -1440,7 +1443,7 @@ def analyze(
                     always=[
                         Problem(t.level, t.sample, t.count, program(t.service))
                         for t in res.templates
-                        if not t.is_anomaly() and get_severity(t.level) <= 3
+                        if not t.is_anomaly() and is_failure(t.level, t.sample, t.template)
                         and not any(r.startswith("state printed") for r in t.reasons)
                     ],
                     verbose=verbose,

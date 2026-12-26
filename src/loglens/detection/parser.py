@@ -10,7 +10,8 @@ from loglens.detection import popular, structured
 from loglens.detection.cloud import map_cloud_json
 from loglens.detection.templates import plain, shape, template_key
 from loglens.domain.models import LogEntry
-from loglens.domain.scoring import is_settled, needs_a_hand, tells_of_none
+from loglens.domain.scoring import has_failure, is_settled, needs_a_hand, tells_of_none
+from loglens.domain.severity import get_severity
 
 logger = logging.getLogger("loglens.parser")
 
@@ -202,6 +203,14 @@ _SHORT_LEVELS = {"VRB": "DEBUG", "DBG": "DEBUG", "INF": "INFO", "WRN": "WARN", "
 _PG_LEVELS = {"LOG": "INFO", "PANIC": "CRITICAL", "FATAL": "CRITICAL"} | dict.fromkeys(
     ("DETAIL", "HINT", "STATEMENT", "CONTEXT", "QUERY", "LOCATION"), "DEBUG"
 )
+# "LOG" says who should read a line, and not that all is well: "terminated by signal 9" is one.
+_PG_QUERY = re.compile(r"^\s{0,9}(?:duration|statement|execute|parse|bind|parameters|fastpath)\b")
+
+
+def _log_level(message: str) -> str:
+    return "WARN" if get_severity(infer_level(message)) <= 4 else "INFO"
+
+
 _KLOG_LEVELS = {"I": "INFO", "W": "WARN", "E": "ERROR", "F": "CRITICAL"}
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
@@ -222,6 +231,38 @@ _NAMES = re.compile(
     r"-(?:over|fast|open|safe|back|closed|handler|handling|pages?|logs?|reporting|correction|rate|budget)\b"
 )
 _PROSE = {"alert", "info", "notice", "debug", "trace"}
+# "Enabling FPU exception support... done.": it worked.
+_DONE = re.compile(r"\.{3} ?(?:done|ok)\W{0,3}$", re.IGNORECASE)
+# Whatever the model thinks: these are failures.
+# "space usage limit = if greater than 80%": a list of settings. "status = failed" says more.
+_CONFIG_LINE = re.compile(
+    r"^(?!.{0,40}(?:err|fail|status|result|state|reason))\w[\w /.-]{0,40}\s=\s"
+)
+_NORMAL_END = re.compile(
+    r"\bnormal(?:ly)? (?:shutdown|exit|terminat\w+)\b|\b(?:exit\w*|terminated|completed|finished|stopped) normally\b|\bgraceful"
+)
+_REGISTER = re.compile(
+    r"\.{3,}\s?(?:<\w+>|\w+)$"
+)  # "illegal instruction......0": one of many values
+_SURELY_RE = re.compile(
+    r"\bauthentication failures?\b|\bterminated by signal\b|\bexited with (?:an )?(?:abnormal|non-?zero|error)\b|\bkilled by signal\b|\bdetected deadlock\b|\bdeadlock detected\b"
+    r"|\b(?:process|worker|child|service|daemon|thread) .{1,80}\b(?:has died|has crashed|died unexpectedly|exited unexpectedly)\b"
+    r"|\b(?:server|backend|host|node|peer|upstream|service|database|link|interface) \S{1,120} (?:is|went) (?:now )?(?:down|unreachable|dead)\b"
+    r"|\bno server (?:is )?available\b|\bnot properly shut down\b|\bflag provided but not defined\b"
+    r"|\bno such file or directory\b|\bnetwork (?:is )?(?:unreachable|not reachable)\b|\bnot loaded due to errors?\b"
+    r"|\b(?:domain|disk|volume|file ?system|partition|queue|buffer|pool|table|storage|quota)(?: \S{1,80})? is full\b",
+    re.IGNORECASE,
+)
+# Words that are about a failure more often than not. The default model has to agree, but it
+# does not have to be as sure as without them.
+_SOFT_RE = re.compile(
+    r"\b(?:couldn't|didn't|won't|doesn't|(?<!tty=)unknown|invalid|illegal|undefined|broken|missing|killed|stuck|violat\w*|mismatch\w*"
+    r"|conflict\w*|overflow\w*|corrupt\w*|attacks?|break-in|dropped|dropping|gave up|giving up"
+    r"|abnormal(?:ly)?|unexpected(?:ly)?|inconsistent|bad|died|no longer|no response|not able to|there is no)\b"
+    r"|\bnot (?:found|connected|allowed|permitted|available|supported|running|reachable|known|valid|ready|loaded)\b"
+    r"|\bno (?:\w+ ){1,3}(?:available|left|found|reachable)\b|\bstill waiting\b|\bsignal (?:<num>|\d+)",
+    re.IGNORECASE,
+)
 
 
 @lru_cache(maxsize=65_536)
@@ -231,6 +272,8 @@ def _level_by_words(text: str) -> str:
         word = m.group(1)
         if word.islower() and _NAMES.match(text, m.end()):
             continue
+        if text[m.start() - 1 : m.start()] == ":" == text[m.end() : m.end() + 1]:
+            continue  # "-[Task launchedForPath:error:]", the name of a method on a Mac
         # "closed after an alert", "cannot get user info: error": a word, not the level.
         if word.lower() in _PROSE and not word.isupper() and text[: m.start()].strip(" \t[(<\"'"):
             before = text[m.start() - 1]
@@ -239,7 +282,7 @@ def _level_by_words(text: str) -> str:
         found = _PLAINTEXT_LEVEL_MAP.get(word.lower(), "INFO")
         break
     if found:
-        return found
+        return "INFO" if _DONE.search(text) else found
     if _CRASH_RE.search(text):
         return "CRITICAL"
     named = _EXCEPTION_RE.match(text)
@@ -255,6 +298,8 @@ _SETTING = re.compile(
     re.IGNORECASE,
 )
 SURE = 0.85  # of the default model, to call a line without a level a warning
+FINE_BELOW = 0.1
+SURE_WITH_WORDS = 0.36  # that a seldom line is about a failure, when it has words of one
 
 
 @lru_cache(maxsize=65_536)
@@ -266,7 +311,55 @@ def _level_by_meaning(template: str) -> str:
         return "INFO"
     from loglens.detection.reads_bad import reads_bad, words
 
-    return "WARN" if len(words(template)) >= 3 and reads_bad(template) >= SURE else "INFO"
+    if _SURELY_RE.search(template):
+        return "WARN"
+    if len(words(template)) < 3:
+        return "INFO"
+    return "WARN" if reads_bad(template) >= SURE else "INFO"
+
+
+# "timeout=30", "session timeout set to 5": a setting, not a failure
+TIMEOUT_NAME = re.compile(
+    r"(?<![\w.\-])[\w.\-]*time-?outs?\b(?!\s*(?:!|after|while|waiting|occur|expired|exceeded|reached))"
+)
+
+
+# "ERROR could not open the file": no program is called "could".
+_NO_PROGRAM = frozenset(
+    "a an the this that it there is was are were no not none nothing could couldn't can can't cannot did didn't "
+    "does doesn't has have had will won't unable failed failure failing invalid unexpected missing too got "
+    "received connection connecting connected disconnected request starting started stopping stopped lost "
+    "retrying trying waiting while when after before during out unknown unhandled uncaught caught".split()
+)  # fmt: skip
+
+
+def _program(service: str, message: str) -> tuple[str, str]:
+    if service.lower() in _NO_PROGRAM:
+        return "unknown", f"{service} {message}"
+    return service, message
+
+
+def says_a_failure(template: str, message: str = "") -> bool:
+    """Is a line about a failure although nothing calls it one? For lines that come seldom: words
+    of a failure in it are enough if the default model finds that likely. ``message``: the line
+    itself, because "0 failed" and "7 failed" have the same template."""
+    return _says_a_failure(template) and not (message and tells_of_none(message))
+
+
+@lru_cache(maxsize=65_536)
+def _says_a_failure(template: str) -> bool:
+    if _SETTING.search(template[-60:]) or is_settled(template) or tells_of_none(template):
+        return False
+    if any(x.search(template) for x in (_DONE, _REGISTER, _CONFIG_LINE, _NORMAL_END)):
+        return False
+    if _SURELY_RE.search(template):
+        return True
+    from loglens.detection.reads_bad import reads_bad, words
+
+    if len(words(template)) < 3:
+        return False
+    named = has_failure(TIMEOUT_NAME.sub(" ", template)) or _SOFT_RE.search(template)
+    return reads_bad(template) >= (SURE_WITH_WORDS if named else SURE)
 
 
 def sounds_bad(template: str) -> bool:
@@ -497,7 +590,7 @@ def _parse_generic(line: str, layout: dict | None = None) -> LogEntry | None:
         want_service = False
     if idx < len(tokens) and (len(tokens) - idx) >= 2:
         cand = tokens[idx].rstrip(":")
-        if want_service and cand:
+        if want_service and cand and cand.lower() not in _NO_PROGRAM:
             service = cand
             idx += 1
         elif layout is None and _looks_like_component(tokens[idx]):
@@ -611,20 +704,24 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
         if fmt == "STANDARD":
             m = PATTERNS["STANDARD"].match(line)
             if m:
+                service, message = _program(m.group("service"), m.group("message").strip())
                 return LogEntry(
                     timestamp=m.group("time"),
                     level=m.group("level").upper(),
-                    service=m.group("service"),
-                    message=m.group("message").strip(),
+                    service=service,
+                    message=message,
                     raw=line,
                 )
         if fmt == "POSTGRES":
             m = PATTERNS[fmt].match(line)
             if m:
                 level = m["level"]
+                known = _PG_LEVELS.get(level) or _norm_level(level.rstrip("12345"))
+                if level == "LOG" and not _PG_QUERY.match(m["message"]):
+                    known = _log_level(m["message"])
                 return LogEntry(
                     timestamp=m["time"],
-                    level=_PG_LEVELS.get(level) or _norm_level(level.rstrip("12345")),
+                    level=known,
                     service="postgres",
                     message=m["message"].strip(),
                     raw=line,
@@ -691,7 +788,7 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
             if found is not None:
                 return LogEntry(
                     timestamp=found.time,
-                    level=found.level or infer_level(found.message),
+                    level=_level_in(fmt, found),
                     service=found.service or "unknown",
                     message=found.message,
                     raw=line,
@@ -817,6 +914,20 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
         )
 
 
+def _level_in(fmt: str, found: popular.Read) -> str:
+    """The level of a line in one of the popular formats."""
+    if found.level == "WARN" and fmt == "REDIS":  # it also marks its start and its end with "#"
+        from loglens.detection.reads_bad import reads_bad
+
+        template = template_key(found.message)
+        return "WARN" if has_failure(template) or reads_bad(template) >= FINE_BELOW else "INFO"
+    return found.level or _said_or_not(fmt, found.message)
+
+
+def _said_or_not(fmt: str, message: str) -> str:
+    return _log_level(message) if fmt == "PGBOUNCER" else infer_level(message)
+
+
 def _sniff_generic_layout(samples: list[str]) -> dict:
     with_level = 0
     cands: list[str] = []
@@ -898,7 +1009,8 @@ def _learned(seen: Sequence[tuple[str, str]], layout: dict) -> dict | None:
 
 
 _CONTINUATION_RE = re.compile(
-    r"^[ \t]+\S"
+    # Not a line that only lines up its levels ("   INFO 2026-12-25 05:02:34 ...") or its times.
+    r"^[ \t]+(?!(?:(?:TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|CRITICAL|FATAL)[ \t]{1,4})?\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d)[^\s]"
     r"|^(?:at\s+\S"
     r"|Caused by:"
     r"|\.\.\.\s*\d+\s+more"
@@ -948,6 +1060,7 @@ class StreamParser:
         self._first: list[str] | None = [] if learn_layout else None
         self.sticky: str | None = fmt
         self.first_format: str | None = None
+        self._looked = 0  # lines that were compared with the formats of popular programs
         self._pending: LogEntry | None = None
         self._pending_continuations = 0
         self.stats = {
@@ -966,6 +1079,8 @@ class StreamParser:
             return line.lstrip().startswith("{")
         if fmt in ("PLAINTEXT", "UNKNOWN"):
             return False
+        if fmt in popular.FORMATS:
+            return popular.FORMATS[fmt].match(line.strip()) is not None
         probe = _PRI_RE.sub("", line)
         if fmt == "GENERIC":
             return bool(_GENERIC_TS.match(probe))
@@ -981,6 +1096,9 @@ class StreamParser:
             assert self.sticky is not None  # _sticky_matches is False when sticky is None
             return self.sticky
         detected = detect_format(line)
+        if detected != "JSON" and self._looked < LAYOUT_LINES and not is_continuation(line):
+            self._looked += 1  # these are many rules, and a program has its format from the start
+            detected = popular.name_of([line.strip()]) or detected
         if detected in ("PLAINTEXT", "UNKNOWN"):
             return self.sticky or detected
         if self.sticky is not None and detected != self.sticky:

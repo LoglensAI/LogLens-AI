@@ -6,7 +6,7 @@
 no other database.
 
 ```bash
-loglens grafana            # writes a folder with LogLens, Grafana, the LogLens app and a dashboard
+loglens grafana            # writes a folder with LogLens, Grafana, a dashboard and alert rules
 cd monitoring
 export LOGLENS_TOKEN=$(openssl rand -hex 24) LOGLENS_KEY=$(openssl rand -base64 32)
 docker compose up -d       # http://localhost:3000, admin / admin

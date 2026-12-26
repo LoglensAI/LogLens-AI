@@ -1,0 +1,251 @@
+{
+ "about": "What the VS Code extension and the Grafana app use of LogLens. They live in projects of their own, so nothing here may go away or change its name before a new major version. Adding is fine. tests/test_contract.py checks it, and both projects check their copy of this file.",
+ "contract": 1,
+ "commands": {
+  "live": [
+   "--json",
+   "--url",
+   "--log",
+   "--no-docker"
+  ],
+  "load": [
+   "--json",
+   "--for",
+   "--users",
+   "--find-limit",
+   "--most",
+   "--mine"
+  ],
+  "review": [
+   "--json"
+  ],
+  "ship check": [
+   "--json"
+  ],
+  "blame": [
+   "--yes",
+   "--json"
+  ],
+  "prove": [
+   "--yes",
+   "--json"
+  ],
+  "errors": [
+   "--json"
+  ],
+  "debug": [],
+  "dev": [],
+  "undo": [],
+  "rewind": [],
+  "analyze": [],
+  "teach": [
+   "--web"
+  ],
+  "replay": [
+   "--dap"
+  ],
+  "lsp": []
+ },
+ "lsp": [
+  "loglens.markFixed",
+  "loglens.server.refresh"
+ ],
+ "debugger": [
+  "initialize",
+  "launch",
+  "configurationDone",
+  "disconnect",
+  "pause",
+  "setBreakpoints",
+  "setExceptionBreakpoints",
+  "dataBreakpointInfo",
+  "setDataBreakpoints",
+  "threads",
+  "stackTrace",
+  "scopes",
+  "variables",
+  "evaluate",
+  "exceptionInfo",
+  "continue",
+  "reverseContinue",
+  "next",
+  "stepIn",
+  "stepOut",
+  "stepBack",
+  "gotoTargets",
+  "goto",
+  "loglens/cause",
+  "loglens/history",
+  "loglens/overview",
+  "loglens/save"
+ ],
+ "live": [
+  "hello",
+  "tick",
+  "lines",
+  "problem",
+  "error",
+  "change",
+  "check"
+ ],
+ "server": {
+  "GET /v1/overview?span=3600": {
+   "version": null,
+   "services": [
+    {
+     "app": null,
+     "last": null,
+     "stored_lines": null,
+     "status": null,
+     "open": null,
+     "lines": null,
+     "errors": null,
+     "requests": null,
+     "failed": null,
+     "p95": null,
+     "lines_now": null,
+     "errors_now": null,
+     "requests_now": null,
+     "failed_now": null,
+     "p95_now": null
+    }
+   ]
+  },
+  "GET /v1/problems?span=3600&app=shop&open=1": {
+   "total": null,
+   "problems": [
+    {
+     "id": null,
+     "app": null,
+     "title": null,
+     "level": null,
+     "severity": null,
+     "first": null,
+     "last": null,
+     "lines": null,
+     "told": null,
+     "by": null,
+     "sort": null,
+     "why": null,
+     "details": null,
+     "sample": null,
+     "failure": {
+      "kind": null,
+      "title": null,
+      "what": null,
+      "look": null,
+      "sure": null
+     },
+     "stack": {
+      "language": null,
+      "error": null,
+      "message": null,
+      "file": null,
+      "line": null,
+      "function": null,
+      "code": null,
+      "own_code": null,
+      "raised_in": null,
+      "led_to": null,
+      "frames": [
+       {
+        "file": null,
+        "line": null,
+        "function": null,
+        "own": null
+       }
+      ]
+     },
+     "over": null,
+     "open": null
+    }
+   ]
+  },
+  "GET /v1/search?q=price&app=shop&since=0&limit=10": {
+   "lines": null
+  },
+  "GET /v1/count?q=&app=shop&since=0&step=60": {
+   "count": null,
+   "steps": null
+  },
+  "GET /v1/patterns?q=&app=shop&since=0&limit=20000": {
+   "kinds": null,
+   "lines": null,
+   "total": null,
+   "about": null,
+   "patterns": [
+    {
+     "level": null,
+     "severity": null,
+     "pattern": null,
+     "example": null,
+     "count": null,
+     "apps": null,
+     "first": null,
+     "last": null,
+     "trend": null,
+     "problem": null
+    }
+   ]
+  },
+  "GET /v1/apps": {
+   "apps": [
+    {
+     "app": null
+    }
+   ]
+  },
+  "GET /v1/measures": {
+   "measures": [
+    {
+     "name": null,
+     "about": null,
+     "unit": null,
+     "window": null
+    }
+   ]
+  },
+  "GET /api/v1/rules": {
+   "data": {
+    "groups": [
+     {
+      "rules": [
+       {
+        "name": null,
+        "query": null,
+        "duration": null,
+        "state": null,
+        "labels": null,
+        "annotations": null,
+        "alerts": null,
+        "health": null,
+        "lastError": null,
+        "when": null,
+        "app": null,
+        "unit": null
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "GET /api/v1/query_range?query=vector(1)&start=1&end=61&step=60": {
+   "status": null,
+   "data": {
+    "result": [
+     {
+      "metric": null,
+      "values": null
+     }
+    ]
+   }
+  },
+  "GET /api/v1/label/job/values": {
+   "status": null,
+   "data": null
+  },
+  "POST /v1/problems/done": {
+   "done": null
+  }
+ }
+}

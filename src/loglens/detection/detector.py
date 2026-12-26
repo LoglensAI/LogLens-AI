@@ -12,9 +12,11 @@ from loglens.detection.cooccurrence import cooccurrence_boost
 from loglens.detection.dumps import collapse_dumps
 from loglens.detection.limits import DEFAULT_MAX_CLUSTER_GROUPS, max_cluster_groups
 from loglens.detection.parameters import parameter_anomaly_scores
+from loglens.detection.parser import says_a_failure
 from loglens.detection.rate import rate_burst_scores
 from loglens.detection.safety_floor import safety_floor
 from loglens.detection.sequence import sequence_anomaly_scores, session_of
+from loglens.detection.shown import MARKED_AS_INFO
 from loglens.detection.taught import FINE, HARMLESS, Known
 from loglens.detection.templates import TemplateRegistry, parse_timestamp
 from loglens.detection.textvec import unit_rows
@@ -494,6 +496,7 @@ def _parts(places: Sequence[int], n: int) -> float:
     return len({i * PARTS // n for i in places}) / PARTS
 
 
+SELDOM = 0.005  # of the lines
 COUNTS = 0.6  # of a line that only counts others
 
 
@@ -744,6 +747,14 @@ def detect(
             entries, scores, flag_at=cfg.flag_threshold, template_keys=_tkeys
         )
         _add_reasons(reasons, floor_reasons)
+
+    for gi in np.flatnonzero((group_sev == 5) | (group_sev == 6)).tolist():
+        g = registry.groups[gi]
+        if g.count > max(3, SELDOM * n) or not says_a_failure(g.template, g.representative.message):
+            continue
+        first = g.indices[0]  # one line tells it; how often it came is counted for the kind
+        scores[first] = max(scores[first], cfg.flag_threshold)
+        reasons[first] = [*reasons[first], MARKED_AS_INFO]
 
     # A warning that every tenth request has is part of how this program works. What is unusual
     # about such a line is its session, its rate or its numbers, and not that it is there.
