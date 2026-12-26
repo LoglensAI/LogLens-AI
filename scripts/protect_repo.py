@@ -33,6 +33,8 @@ CLA = "license/cla"  # what CLA assistant reports
 CHECKS = [
     "tests (py3.10)", "tests (py3.11)", "tests (py3.12)", "tests (py3.13)", "accuracy gate (BGL)",
     "consistency", "Windows watch smoke",
+    "tests (windows-latest, py3.10)", "tests (windows-latest, py3.13)",
+    "tests (macos-latest, py3.10)", "tests (macos-latest, py3.13)",
     "python", "javascript-typescript", "actions",  # CodeQL
 ]  # fmt: skip
 GITHUB_ACTIONS = 15368  # only it may report these checks

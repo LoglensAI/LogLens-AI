@@ -362,3 +362,24 @@ def test_watch_cli_html_report(fake_llm, tmp_path):
     assert "Root cause" in proc.stdout
     assert out_html.exists() and "Root cause" in out_html.read_text(encoding="utf-8")
     assert out_md.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses sh")
+def test_a_command_that_powershell_does_not_know_is_no_log(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from loglens.detection.ingestion import command
+
+    fake = tmp_path / "powershell.exe"
+    said = "nope : The term 'nope' is not recognized\n    + FullyQualifiedErrorId : CommandNotFoundException\n \n"
+    fake.write_text(f"#!/bin/sh\ncat >&2 <<'X'\n{said}X\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setattr(command, "sys", SimpleNamespace(platform="win32"))
+
+    async def go():
+        return [line async for line in AsyncCommandReader("nope")]
+
+    with pytest.raises(CommandError) as caught:
+        asyncio.run(go())
+    assert caught.value.returncode == 127

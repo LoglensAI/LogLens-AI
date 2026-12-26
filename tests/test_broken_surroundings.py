@@ -184,4 +184,5 @@ def test_the_doctor_finds_what_is_wrong(env, tmp_path):
     (tmp_path / "state" / "key").write_bytes(b"junk")
     ill = loglens(env, "doctor")
     assert ill.returncode == 1
-    assert "vault purge" in ill.stdout and "Something is wrong" in ill.stdout
+    said = " ".join(ill.stdout.split())  # a long path moves the ends of the lines
+    assert "vault purge" in said and "Something is wrong" in said

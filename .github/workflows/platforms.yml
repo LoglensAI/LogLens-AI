@@ -1,7 +1,7 @@
 name: Platforms
 # The whole test suite on Windows and macOS, the Docker image, a real Kubernetes with broken
-# programs, and a real Grafana that asks LogLens. This takes longer than CI, so it runs after a merge, once a week, or by hand
-# (Actions, Platforms, Run workflow). It publishes nothing.
+# programs, and a real Grafana that asks LogLens. This takes longer than CI, but Windows and macOS have to pass before a merge too.
+# It also runs once a week, or by hand (Actions, Platforms, Run workflow). It publishes nothing.
 on:
   pull_request:
     branches: [main]
@@ -41,8 +41,12 @@ jobs:
           pip install --require-hashes -r ci/requirements/dev.txt
           pip install --no-deps --no-build-isolation -e .
 
+      - name: Make the test logs
+        run: python tests/fixtures/generate_logs.py
+
+      # A test that hangs shows where, and ends the job after 5 minutes.
       - name: Run the test suite
-        run: pytest -q -rs
+        run: pytest -q -rs -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true
 
   docker:
     name: Docker image

@@ -20,7 +20,10 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ACTION = ROOT / "action.yml"
 
-needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+# On Windows, "bash" starts WSL and not the bash that GitHub uses for the action.
+needs_bash = pytest.mark.skipif(
+    shutil.which("bash") is None or sys.platform == "win32", reason="needs bash"
+)
 
 
 def _run_scripts() -> dict[str, str]:

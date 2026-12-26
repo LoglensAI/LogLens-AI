@@ -184,8 +184,8 @@ def generate(
     with open(label_path, "w") as f:
         json.dump(label_map, f, indent=2)
 
-    print(f"Generated {len(lines):,} log lines → {output_path}")
-    print(f"Labels saved → {label_path}")
+    print(f"Generated {len(lines):,} log lines -> {output_path}")
+    print(f"Labels saved -> {label_path}")
     print("\nCluster breakdown:")
     from collections import Counter
 

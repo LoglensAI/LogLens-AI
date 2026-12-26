@@ -279,19 +279,17 @@ def test_stopped_run_is_not_a_failure_but_a_crash_is(project):
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX terminals")
 def test_command_keeps_its_terminal(project):
-    import pty
-
-    chunks = []
-
-    def read(fd):
-        data = os.read(fd, 4096)
-        chunks.append(data)
-        return data
-
     code = "import sys; print(sys.stdout.isatty()); print('\\033[31mred\\033[0m'); sys.exit(3)"
-    status = pty.spawn([PY, "-m", "loglens", "run", PY, "-c", code], read)
-    out = b"".join(chunks)
-    assert os.waitstatus_to_exitcode(status) == 3
+    # In a process of its own: pty.spawn forks, and here other threads may run.
+    spawn = "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))"
+    done = subprocess.run(
+        [PY, "-c", spawn, PY, "-m", "loglens", "run", PY, "-c", code],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=120,
+    )
+    out = done.stdout
+    assert done.returncode == 3
     assert b"True\r\n" in out
     assert b"\x1b[31mred" in out
 

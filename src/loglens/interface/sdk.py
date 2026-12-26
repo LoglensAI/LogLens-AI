@@ -69,6 +69,7 @@ class Client:
         self._lock = threading.Lock()
         self._store: Any = None
         self._stop = threading.Event()
+        _net.look_up_proxies()
         self._start()
 
     def _start(self) -> None:
