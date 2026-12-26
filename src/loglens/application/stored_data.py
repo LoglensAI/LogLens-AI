@@ -41,6 +41,8 @@ def stored() -> Iterator[Stored]:
         yield _describe(path, "model")
     for path in _vault.home().glob("answers.taught"):  # what `loglens teach` was told
         yield _describe(path, "taught")
+    for path in _vault.home().glob("problems.board"):  # what the server told
+        yield _describe(path, "problems")
     for path in sorted((_vault.home() / "usual").glob("*/*.usual")):
         yield _describe(path, "usual")
     for path in sorted((_vault.home() / "logs").glob("*/*-*.*")):

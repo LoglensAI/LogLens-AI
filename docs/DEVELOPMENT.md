@@ -90,3 +90,21 @@ docker run --rm -v "$PWD/logs:/data" loglensai/loglens:latest \
 ```bash
 make clean      # remove dev containers, image, and cache volume
 ```
+
+## The extension for VS Code and the app for Grafana
+
+Both are projects of their own, and use LogLens from the outside: the extension calls the `loglens` command, the app asks `loglens serve` over HTTP. What they need is written in
+`tests/data/contract.json`: commands, options, messages, addresses and fields. `tests/test_contract.py` fails when a change takes one of them away. Adding is always fine; removing or
+renaming needs a new major version.
+
+## Accuracy
+
+```bash
+python scripts/format_accuracy.py            # 49 real logs of many programs: are their problems found?
+python scripts/real_accuracy.py              # big logs with labels for each line
+python scripts/live_accuracy.py              # the same as a stream
+```
+
+## The default model
+
+`scripts/train_default_model.py` makes `reads_bad.npz` again and says how it was fed. It needs a C compiler and 20 minutes.

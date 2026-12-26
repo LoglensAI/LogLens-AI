@@ -21,7 +21,7 @@ loglens agent install --docker --alert      # start with the computer (systemd, 
 | `--kubernetes` | All pods of this node |
 | `--journal` | The system journal (Linux) |
 
-Programs can also send their lines themselves, over HTTP: `loglens.init()`, OpenTelemetry (`/v1/logs`), Promtail and Grafana Alloy
+Programs can also send their lines themselves, over HTTP: `loglens.init()`, OpenTelemetry (gRPC on port 4317, HTTP on 4318), Promtail and Grafana Alloy
 (`/loki/api/v1/push`), Fluent Bit, Vector, Filebeat and Logstash (`/_bulk`), whatever you have set up for OpenObserve (`/api/default/NAME/_json`), or
 plain text:
 
@@ -36,11 +36,15 @@ moment can be there twice.
 
 It learns what is normal for each program and tells you when that changes: errors of a new kind, errors that come far more often or are back,
 steps that take longer, a line or a whole program that has stopped, and requests that take another way than the rest. [What is told, and when](DOCUMENTATION.md#watch).
-The same problem comes once, then again after 5 minutes, half an hour, three hours and each day, with the number of lines since then; at most 30
+The same problem comes once, then again after 5 minutes, half an hour, three hours and each day, with the number of lines since then. An error that was there in five different hours belongs to the program: it is told again when there is much more of it, or after a week; at most 30
 messages an hour.
 
 What is normal is kept over a restart (encrypted, in `~/.loglens/usual`), so an update of LogLens does not bring all known errors again.
 `--forget` starts from nothing each time.
+
+An error with a stack trace also says where: the file and line of your code, and in plain words what went wrong.
+
+**Limits of your own**, such as p99 over 800 ms, a disk over 90% or a backup that did not run: `--rules loglens-alerts.toml` ([ALERTS.md](ALERTS.md)).
 
 ## Teach it
 
@@ -94,11 +98,16 @@ It took 90 MB of memory and 0.1% of a processor in our test with a few container
 | File | |
 |---|---|
 | [`loglens.yaml`](../deploy/kubernetes/loglens.yaml) | The server: keeps, searches, tells, answers Grafana |
+| [`pair.yaml`](../deploy/kubernetes/pair.yaml) | Instead of `loglens.yaml`: two servers that keep the same |
 | [`agent.yaml`](../deploy/kubernetes/agent.yaml) | One agent per node, which follows all pods and sends to the server |
 | [`sidecar.yaml`](../deploy/kubernetes/sidecar.yaml) | Inside one pod, for a program that writes to a file |
 
 The agents have a token that can only send. If the server is away, they wait and send the lines later, as long as the files are there.
-These files were checked for their form, but not yet run on a real cluster by us. Please report what you see.
+What it finds is also in `kubectl -n loglens logs deploy/loglens`, without any channel. When a container is killed, for example for too much memory, it can't log that itself; the agent sees that
+Kubernetes started it again and tells you. With `--docker` it tells with which exit code a container ended.
+
+We ran these files in Kubernetes 1.38 with a small shop and broke 16 things in it: [what it found](BENCHMARK.md#a-shop-in-kubernetes-with-broken-programs). `scripts/cluster_check.sh IMAGE`
+tries it in your test cluster.
 
 ## Several machines
 
@@ -106,7 +115,7 @@ These files were checked for their form, but not yet run on a real cluster by us
 loglens agent start --docker --to https://logs.example.com     # only collect here, keep it there
 ```
 
-with `LOGLENS_SEND_TOKEN` of the server. Use https outside of your own network: the token goes with every message.
+with `LOGLENS_SEND_TOKEN` of the server. With [two servers](ENTERPRISE.md#two-servers): `--to https://logs-a.example.com,https://logs-b.example.com`. Use https outside of your own network: the token goes with every message.
 
 ## Search
 
@@ -117,7 +126,7 @@ loglens logs timeout --count
 loglens logs --apps                 # which programs, and what they take up on disk
 ```
 
-In Grafana: [METRICS.md](METRICS.md).
+In Grafana: [GRAFANA.md](GRAFANA.md).
 
 ## Storage
 
@@ -127,4 +136,4 @@ missing. `--no-logs` only looks at the lines and keeps none.
 
 ## Limits
 
-One server, no cluster, no second copy. About 300,000 lines a second on two processor cores. In [ENTERPRISE.md](ENTERPRISE.md) is what that means for you.
+One server, or [two that keep the same](ENTERPRISE.md#two-servers). No cluster that shares the work. About 300,000 lines a second on two processor cores. In [ENTERPRISE.md](ENTERPRISE.md) is what that means for you.

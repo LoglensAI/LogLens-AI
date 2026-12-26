@@ -32,7 +32,7 @@ thread of its own.
 
 | Argument | Variable | Meaning |
 |---|---|---|
-| `url`, `token` | `LOGLENS_URL`, `LOGLENS_TOKEN` | Your LogLens server. Without them everything stays on this computer. |
+| `url`, `token` | `LOGLENS_URL`, `LOGLENS_TOKEN` | Your LogLens server, or [two](ENTERPRISE.md#two-servers) with a comma between them. Without them everything stays on this computer. |
 | `release` | `LOGLENS_RELEASE` | Version that runs. Default: the commit. |
 | `environment` | `LOGLENS_ENVIRONMENT` | Such as `production` |
 | `min_alert_level` | | `ERROR` by default |

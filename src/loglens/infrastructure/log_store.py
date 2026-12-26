@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from loglens import _vault
-from loglens.domain.pattern import Pattern, compile_safe, quoted_end
+from loglens.domain.pattern import Pattern, Together, compile_safe, quoted_end
 from loglens.infrastructure.log_block import (
     LEVELS,
     Block,
@@ -39,6 +39,7 @@ from loglens.infrastructure.log_block import (
 
 BLOCK_LINES = 65_536
 BLOCK_BYTES = 16 * 1024 * 1024
+MAX_OPEN = 128 * 1024 * 1024  # bytes of the unfinished journals of all programs together
 MAX_BEHIND = 128 * 1024 * 1024  # bytes of full journals that may wait to be made blocks
 MAX_LINE = 1024 * 1024
 _SAFE = re.compile(r"[^\w.-]+", re.ASCII)
@@ -54,6 +55,11 @@ class Line:
     @property
     def level(self) -> str:
         return LEVELS[level_of(self.text.encode("utf-8", "replace"))]
+
+
+def _raw(word: str) -> bytes:
+    """As the lines are stored: half a character, which JSON can hold (\\ud800), is a "?"."""
+    return word.encode("utf-8", "replace")
 
 
 def _typed(text: str) -> Iterator[tuple[bool, str, str, str]]:
@@ -92,11 +98,11 @@ class Query:
     @classmethod
     def parse(cls, text: str) -> Query:
         """`timeout "db 1" -retry level:error /user \\d+/`: all of these must fit."""
-        q = cls()
+        q, together = cls(), Together()
         for minus, quoted, pattern, plain in _typed(text):
             if pattern:
                 wanted = compile_safe(pattern.replace(r"\/", "/"), ignore_case=True)
-                (q.without_regex if minus else q.regex).append(wanted)
+                (q.without_regex if minus else q.regex).append(together.add(wanted))
                 continue
             word = re.sub(r"\\(.)", r"\1", quoted) if quoted else plain
             if not quoted and not minus and word.lower().startswith("level:"):
@@ -116,11 +122,11 @@ class Query:
         for word in self.words:
             if not wanted.any():
                 return wanted
-            wanted = wanted & block.find(word.encode(), self.ignore_case)
+            wanted = wanted & block.find(_raw(word), self.ignore_case)
         for word in self.without:
             if not wanted.any():
                 return wanted
-            wanted = wanted & ~block.find(word.encode(), self.ignore_case)
+            wanted = wanted & ~block.find(_raw(word), self.ignore_case)
         if (self.regex or self.without_regex) and wanted.any():
             at = np.flatnonzero(wanted)
             keep = [self._by_regex(line) for line in block.lines(at)]
@@ -130,7 +136,7 @@ class Query:
 
     def on_line(self, line: bytes) -> bool:
         text = line.lower() if self.ignore_case else line
-        fold = (lambda w: w.lower().encode()) if self.ignore_case else str.encode
+        fold = (lambda w: _raw(w.lower())) if self.ignore_case else _raw
         return (
             (not self.levels or level_of(line) in self.levels)
             and all(fold(w) in text for w in self.words)
@@ -248,6 +254,13 @@ class _Journal:
         return times, b"".join(self.blobs[:n])
 
 
+def _ends(piece: _Stored | _Journal) -> float:
+    """The time of the newest line, in milliseconds."""
+    if isinstance(piece, _Stored):
+        return float(piece.head["to"])
+    return max((float(t.max()) for t in list(piece.times) if len(t)), default=0.0)
+
+
 def _private(path: str, flags: int) -> int:
     return os.open(path, flags, 0o600)
 
@@ -287,7 +300,7 @@ def _fitting(times: np.ndarray, blob: bytes, query: Query, low: int, high: int, 
     """The numbers of the last ``limit`` lines that fit, and the lines if they were needed."""
     ends = np.flatnonzero(np.frombuffer(blob, np.uint8) == 10)
     if query.words:  # only lines with the longest word of the query are looked at
-        word, text = escape(max(query.words, key=len).encode()), blob
+        word, text = escape(_raw(max(query.words, key=len))), blob
         if query.ignore_case:
             word, text = word.lower(), blob.lower()
         hits = re.finditer(re.escape(word) + rb"[^\n]*", text)
@@ -328,6 +341,7 @@ class LogStore:
         self.folder = Path(folder) if folder else _vault.home() / "logs"
         self._lock = threading.RLock()
         self._journals: dict[str, _Journal] = {}
+        self._appends = 0
         self._stored: dict[Path, _Stored] = {}
         self._open: OrderedDict[Path, Block] = OrderedDict()  # recently searched
         self._waiting: dict[Path, _Journal] = {}  # full journals that are being made blocks
@@ -350,6 +364,21 @@ class LogStore:
             journal.append(times, blob)
             if journal.lines >= BLOCK_LINES or journal.bytes >= BLOCK_BYTES:
                 self._full(app, journal)
+            self._appends += 1
+            if self._appends % 32 == 0:
+                self._not_too_much()
+
+    def _not_too_much(self) -> None:
+        """Hundreds of programs with a half-full journal each would fill the memory: the biggest
+        ones become blocks earlier."""
+        open_ = sum(j.bytes for j in self._journals.values())
+        if open_ <= MAX_OPEN:
+            return
+        for app, journal in sorted(self._journals.items(), key=lambda kv: -kv[1].bytes):
+            open_ -= journal.bytes
+            self._full(app, journal)
+            if open_ <= 0.9 * MAX_OPEN:
+                return
 
     def _full(self, app: str, journal: _Journal) -> None:
         self._waiting[journal.path] = journal
@@ -381,6 +410,37 @@ class LogStore:
             number = newest or max(numbers, default=0) + 1
             self._journals[app] = _Journal(folder / f"new-{number:010d}.journal")
         return self._journals[app]
+
+    def close_journals(self) -> list[tuple[str, int]]:
+        """End all journals, so that what is here now stays as it is: (program, number of a piece)."""
+        with self._lock:
+            for app in self.apps():
+                self._journal(app)
+            for app, journal in list(self._journals.items()):
+                if journal.lines:
+                    self._full(app, journal)
+            return [
+                (app, p.number)
+                for app in self.apps()
+                for p in reversed(self._pieces(app))
+                if isinstance(p, _Stored) or p.lines
+            ]
+
+    def piece(self, app: str, number: int) -> Iterator[tuple[bytes, np.ndarray]]:
+        """The lines of a piece as they are stored, some megabytes at a time. Nothing when it was
+        deleted because of its age."""
+        found = next((p for p in self._pieces(app) if p.number == number), None)
+        if found is None:
+            return
+        if isinstance(found, _Stored):
+            block = found.block()
+            for at in range(0, block.n, 10_000):
+                rows = np.arange(at, min(at + 10_000, block.n))
+                lines = [escape(x) for x in block.lines(rows)]
+                yield b"\n".join(lines) + b"\n", np.asarray(block.times[rows], dtype=np.int64)
+        elif found.lines:
+            times, blob = found.everything()
+            yield blob, times
 
     def behind(self) -> int:
         """How many bytes wait to be made blocks. They are on disk, and in memory for searching."""
@@ -458,14 +518,24 @@ class LogStore:
         """The newest lines that fit, the oldest of them first."""
         query = Query.parse(query) if isinstance(query, str) else query
         found: list[tuple[float, int, str, bytes]] = []
-        for name in [app] if app else self.apps():
-            mine: list[tuple[float, int, str, bytes]] = []
-            for piece in self._pieces(name):
-                for stamps, lines in self._in(piece, query, since, until, limit - len(mine)):
-                    mine += [(t / 1000, piece.number, name, x) for t, x in zip(stamps, lines, strict=True)]  # fmt: skip
-                if len(mine) >= limit:
+        if app:
+            for piece in self._pieces(app):
+                for stamps, lines in self._in(piece, query, since, until, limit - len(found)):
+                    found += [(t / 1000, piece.number, app, x) for t, x in zip(stamps, lines, strict=True)]  # fmt: skip
+                if len(found) >= limit:
                     break
-            found += mine
+        else:
+            # The newest pieces of all programs first. Once there are enough lines, a piece that ends
+            # before the oldest of them has nothing to add.
+            pieces = [(_ends(p), name, p) for name in self.apps() for p in self._pieces(name)]
+            pieces.sort(key=lambda p: -p[0])
+            for end, name, piece in pieces:
+                if len(found) >= limit and end / 1000 < found[0][0]:
+                    break
+                fresh = [(t / 1000, piece.number, name, x) for stamps, lines in self._in(piece, query, since, until, limit) for t, x in zip(stamps, lines, strict=True)]  # fmt: skip
+                found += fresh
+                if fresh and len(found) >= limit:
+                    found = sorted(found, key=lambda f: (f[0], f[1]))[-limit:]
         found.sort(key=lambda f: (f[0], f[1]))
         return [Line(t, a, x.decode("utf-8", "replace")) for t, _n, a, x in found[-limit:]]
 
@@ -531,6 +601,16 @@ class LogStore:
                 for slot, k in zip(slots.tolist(), n.tolist(), strict=True):
                     out[since + slot * step] = out.get(since + slot * step, 0) + k
         return dict(sorted(out.items())) or ({} if step else {since: 0})
+
+    def sizes(self) -> list[dict]:
+        """How many lines each program has, and when it last said something: what ``stats`` says
+        without reading a line."""
+        rows = []
+        for app in self.apps():
+            pieces = self._pieces(app)
+            n = sum(p.head["n"] if isinstance(p, _Stored) else p.lines for p in pieces)
+            rows.append({"app": app, "lines": n, "to": max(map(_ends, pieces), default=0) / 1000})
+        return rows
 
     def stats(self) -> list[dict]:
         rows = []

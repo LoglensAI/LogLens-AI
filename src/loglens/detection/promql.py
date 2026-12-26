@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from loglens.domain.pattern import compile_text, durations, quoted_end
+from loglens.domain.pattern import Pattern, Together, compile_text, durations, quoted_end
 
 Labels = dict[str, str]
 Select = Callable[
@@ -25,6 +25,8 @@ Select = Callable[
 ]
 LOOKBACK = 300.0
 MAX_STEPS = 11_000
+MAX_POINTS = 20_000_000  # of all subqueries of one query together
+LEAST_STEP = 0.001
 DEFAULT_STEP = 60.0  # of a subquery such as [1h:]
 
 
@@ -131,6 +133,13 @@ def _number(text: str, at: int) -> tuple[str, int]:
     return "number" if "_" not in small and text[at : at + 1] != ":" else "", at
 
 
+def _float(text: str) -> float:
+    if text[:2].lower() != "0x":
+        return float(text)
+    number = int(text, 16)
+    return float(number) if number < 1 << 1023 else math.inf
+
+
 def _tokens(text: str) -> list[tuple[str, str]]:
     """Letter by letter, so that no query takes longer than it is long."""
     out: list[tuple[str, str]] = []
@@ -173,6 +182,7 @@ class _Parser:
         self.tokens = _tokens(text)
         self.at = 0
         self.depth = 0
+        self.together = Together()
 
     def peek(self, ahead: int = 0) -> tuple[str, str]:
         at = self.at + ahead
@@ -256,7 +266,7 @@ class _Parser:
     def primary(self) -> Any:
         kind, text = self.next()
         if kind == "number":
-            return Number(float(int(text, 16)) if text[:2].lower() == "0x" else float(text))
+            return Number(_float(text))
         if kind == "duration":  # Prometheus 3 lets 5m stand for 300
             return Number(duration(text))
         if kind == "string":
@@ -286,6 +296,10 @@ class _Parser:
             low_n, high_n = _FUNCTIONS[text]
             if not low_n <= len(args) <= high_n:
                 raise PromQLError(f"{text} was given {len(args)} arguments")
+            for i, arg in enumerate(args):
+                as_text = i > 0 and text in ("label_replace", "label_join")
+                if isinstance(arg, Text) != as_text:
+                    raise PromQLError(f"argument {i + 1} of {text} must {'' if as_text else 'not '}be a text")  # fmt: skip
             return Call(text, args)
         return Selector(self.matchers(text) if self.take("{") else [("__name__", "=", text)])
 
@@ -307,10 +321,13 @@ class _Parser:
         grouping()
         if (out.param is None) == (op in ("topk", "bottomk", "quantile", "count_values")):
             raise PromQLError(f"wrong number of arguments for {op}")
+        if isinstance(first, Text) or isinstance(out.param, Text) != (op == "count_values"):
+            raise PromQLError(f"{op} was given a text in place of a number, or the other way round")
         return out
 
     def matchers(self, name: str) -> list[tuple[str, str, str]]:
         out = [("__name__", "=", name)] if name else []
+        fits_nothing = []  # for each: does it fit a label that is not there?
         while not self.take("}"):
             kind, label = self.next()
             if kind == "string" and self.peek()[1] in (",", "}"):  # {"metric.name"}
@@ -324,16 +341,16 @@ class _Parser:
                 value = _unquote(value)
                 if op in ("=~", "!~"):
                     try:
-                        compile_text(value)
+                        wanted = self.together.add(compile_text(value))
+                        fits_nothing.append(wanted.fullmatch("") == (op == "=~"))
                     except ValueError as exc:
                         raise PromQLError(f"wrong pattern: {exc}") from None
+                else:
+                    fits_nothing.append((value == "") == (op == "="))
                 out.append((label, op, value))
             if not self.take(",") and self.peek()[1] != "}":
                 raise PromQLError("expected ',' or '}'")
-        if all(
-            compile_text(v).fullmatch("") if op == "=~" else op == "=" and v == "" or op[0] == "!"
-            for _l, op, v in out
-        ):
+        if len(fits_nothing) == len(out) and all(fits_nothing):
             raise PromQLError("a query must name a metric, or have a filter that is not empty")
         return out
 
@@ -342,7 +359,7 @@ class _Parser:
         if kind == "duration":
             return duration(text)
         if kind == "number":
-            return float(int(text, 16)) if text[:2].lower() == "0x" else float(text)
+            return _float(text)
         raise PromQLError(f"expected a duration such as 5m, found {text or 'the end'!r}")
 
     def postfix(self, node: Any) -> Any:
@@ -435,6 +452,10 @@ class Engine:
         self._data: dict[int, list[tuple[Labels, list[float], list[float]]]] = {}
         self._reach: dict[int, tuple[float, float]] = {}
         self._cached: dict[tuple[int, float], Vector] = {}
+        self._parts: dict[tuple[str, str], list[str | None] | None] = {}  # of label_replace
+        self._patterns: dict[str, Pattern] = {}
+        self._together = Together()
+        self._points = 0
 
     # -- entry points ----------------------------------------------------------
 
@@ -539,11 +560,14 @@ class Engine:
             return out
         if isinstance(node, Subquery):
             end, step = when - node.offset, node.step or DEFAULT_STEP
-            at = (math.floor((end - node.span) / step) + 1) * step
             found: dict[tuple, tuple[Labels, Points]] = {}
-            if node.span / step > MAX_STEPS:
+            if step < LEAST_STEP or not abs(end) < 1e11 or node.span / step > MAX_STEPS:
                 raise PromQLError("the subquery has too many steps")
-            while at <= end + 1e-9:
+            first = math.floor((end - node.span) / step) + 1
+            for n in range(first, first + MAX_STEPS + 2):
+                at = n * step
+                if at > end + 1e-9:
+                    break
                 key = (id(node), round(at, 3))
                 value = self._cached.get(key)
                 if value is None:
@@ -555,7 +579,9 @@ class Engine:
                     times, values = found.setdefault(_key(labels), (labels, ([], [])))[1]
                     times.append(at)
                     values.append(v)
-                at += step
+                self._points += len(value) + 10
+                if self._points > MAX_POINTS:
+                    raise PromQLError("the query needs too many points; choose larger steps")
             return list(found.values())
         raise PromQLError("this function needs a range, for example [5m]")
 
@@ -623,13 +649,18 @@ class Engine:
 
     def _label_replace(self, args: list[Any], when: float) -> Vector:
         into, replacement, source, pattern = [a.value for a in args[1:]]
-        try:
-            regex = compile_text(pattern)
-        except ValueError as exc:
-            raise PromQLError(f"wrong pattern: {exc}") from None
+        regex = self._patterns.get(pattern)
+        if regex is None:
+            try:
+                regex = self._patterns[pattern] = self._together.add(compile_text(pattern))
+            except ValueError as exc:
+                raise PromQLError(f"wrong pattern: {exc}") from None
         out: Vector = []
         for labels, v in self._vector(args[0], when):
-            parts = regex.groups(labels.get(source, ""))
+            about = pattern, labels.get(source, "")
+            if about not in self._parts:
+                self._parts[about] = regex.groups(about[1])
+            parts = self._parts[about]
             if parts is not None:
                 parts_by_name = {k: parts[i] for k, i in regex.names.items()}
                 text = _REFERENCE.sub(functools.partial(_filled, parts, parts_by_name), replacement)
@@ -769,7 +800,9 @@ def _filled(parts: list[str | None], names: dict[str, str | None], reference: re
 
 
 def _number_text(v: float) -> str:
-    return str(int(v)) if v == int(v) else repr(v) if math.isfinite(v) else str(v)
+    if not math.isfinite(v):  # as Prometheus writes them
+        return "NaN" if v != v else "+Inf" if v > 0 else "-Inf"
+    return str(int(v)) if v == int(v) else repr(v)
 
 
 # -- functions ----------------------------------------------------------------
@@ -815,9 +848,11 @@ def _regression(times: list[float], values: list[float], at: float) -> tuple[flo
         return (0.0, values[0]) if math.isfinite(values[0]) else (math.nan, math.nan)
     n = len(times)
     xs = [t - at for t in times]
-    mx, my = math.fsum(xs) / n, math.fsum(values) / n
-    cov = math.fsum((x - mx) * (y - my) for x, y in zip(xs, values, strict=True))
-    var = math.fsum((x - mx) ** 2 for x in xs)
+    mx, my = _sum(xs) / n, _sum(values) / n
+    cov = _sum((x - mx) * (y - my) for x, y in zip(xs, values, strict=True))
+    var = _sum((x - mx) * (x - mx) for x in xs)
+    if var == 0:  # so far away that all times are the same
+        return None
     slope = cov / var
     return slope, my - slope * mx
 
@@ -837,9 +872,18 @@ def _quantile(q: float, values: Iterable[float]) -> float:
     return ordered[low] * (1 - weight) + ordered[high] * weight
 
 
+def _sum(values: Iterable[float]) -> float:
+    """fsum is exact, but has no answer when something in it is infinite."""
+    values = list(values)
+    try:
+        return math.fsum(values)
+    except (ValueError, OverflowError):
+        return float(sum(values))
+
+
 def _variance(values: list[float]) -> float:
-    mean = math.fsum(values) / len(values)
-    return math.fsum((v - mean) ** 2 for v in values) / len(values)
+    mean = _sum(values) / len(values)
+    return _sum((v - mean) * (v - mean) for v in values) / len(values)
 
 
 def _low(values: list[float]) -> float:
@@ -880,8 +924,8 @@ _OVER_TIME: dict[str, Callable[..., float | None]] = {
         sum(a != b and not (a != a and b != b) for a, b in zip(v, v[1:], strict=False))
     ),
     "resets": lambda t, v, *_: float(sum(b < a for a, b in zip(v, v[1:], strict=False))),
-    "avg_over_time": lambda t, v, *_: math.fsum(v) / len(v),
-    "sum_over_time": lambda t, v, *_: math.fsum(v),
+    "avg_over_time": lambda t, v, *_: _sum(v) / len(v),
+    "sum_over_time": lambda t, v, *_: _sum(v),
     "min_over_time": lambda t, v, *_: _low(v),
     "max_over_time": lambda t, v, *_: _high(v),
     "count_over_time": lambda t, v, *_: float(len(v)),
@@ -892,8 +936,8 @@ _OVER_TIME: dict[str, Callable[..., float | None]] = {
     "quantile_over_time": lambda t, v, s, e, q: _quantile(q, v),
 }
 _AGGREGATE: dict[str, Callable[[list[float]], float]] = {
-    "sum": lambda v: math.fsum(v) if all(map(math.isfinite, v)) else sum(v),
-    "avg": lambda v: (math.fsum(v) if all(map(math.isfinite, v)) else sum(v)) / len(v),
+    "sum": _sum,
+    "avg": lambda v: _sum(v) / len(v),
     "min": _low, "max": _high, "count": lambda v: float(len(v)),
     "count_values": lambda v: float(len(v)), "group": lambda v: 1.0,
     "stddev": lambda v: math.sqrt(_variance(v)), "stdvar": _variance,
@@ -916,12 +960,19 @@ def _whole(f: Callable[[float], int]) -> Callable[[float], float]:
     return lambda v: float(f(v)) if math.isfinite(v) else v
 
 
+def _round(v: float, to: float = 1.0) -> float:
+    if not math.isfinite(v):
+        return v
+    parts = _div(v, to) + 0.5
+    return math.floor(parts) * to if math.isfinite(parts) else math.nan
+
+
 _EACH: dict[str, Callable[..., float]] = {
     "abs": abs, "ceil": _whole(math.ceil), "floor": _whole(math.floor),
     "sqrt": _safe(math.sqrt), "exp": _safe(math.exp), "ln": _safe(math.log, -math.inf),
     "log2": _safe(math.log2, -math.inf), "log10": _safe(math.log10, -math.inf),
     "sgn": lambda v: v if v != v or v == 0 else math.copysign(1.0, v),
-    "round": lambda v, to=1.0: math.floor(v / to + 0.5) * to if math.isfinite(v) else v,
+    "round": _round,
     "clamp": lambda v, lo, hi: max(lo, min(hi, v)),
     "clamp_min": lambda v, lo: max(lo, v), "clamp_max": lambda v, hi: min(hi, v),
 }  # fmt: skip
@@ -965,6 +1016,8 @@ def _bucket_quantile(q: float, buckets: list[tuple[float, float]]) -> float:
     if counts[-1] == 0:
         return math.nan
     rank = q * counts[-1]
+    if math.isnan(rank):
+        return math.nan
     i = next(n for n, c in enumerate(counts) if c >= rank)
     if i == len(buckets) - 1:
         return buckets[-2][0]

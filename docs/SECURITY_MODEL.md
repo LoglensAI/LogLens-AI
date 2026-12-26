@@ -6,7 +6,7 @@ What LogLens protects, how, and where the limits are. How to set it up in a comp
 
 ## Data on disk
 
-Log lines, trained models, baselines, results, synonyms, errors and the review index are encrypted with AES-256-GCM. The kind of the
+Log lines, trained models, baselines, results, synonyms, errors, open problems and the review index are encrypted with AES-256-GCM. The kind of the
 file is part of the encryption: a changed file, or one put in the place of another, is refused. Files are readable by
 you alone. The key comes from `LOGLENS_KEY`, `LOGLENS_KEY_FILE` or `LOGLENS_KEY_COMMAND`; without them LogLens makes one in
 `~/.loglens/key`, which protects copies of the data but not against somebody who can read all of your files.
@@ -34,6 +34,16 @@ A token on every address except this computer, compared in constant time; a seco
 of requests, also after unpacking; an own engine for regular expressions whose time grows only
 with the length of the text, so that nobody can keep it busy with one (like RE2, it has no look-ahead, look-behind and `\1`); no answer to web pages that you did
 not allow, and without a token only to programs of this computer. It never loads code from what it receives. One token for all programs means that a program can send errors in the name of another.
+
+## The app in Grafana
+
+The browser only talks to Grafana. Grafana adds the token and passes the question on, so the token never reaches a browser. The app loads nothing from other places. Everybody who may use the
+data source in Grafana sees all logs of that server: use one server for each group of people that must not see each other's logs.
+
+## Code in alerts and reports
+
+A stack trace names files, and a log can name any file. LogLens shows a line of code only from the trace itself or from the folder in which `loglens analyze` was started. Alerts only have
+what is in the log.
 
 ## `loglens debug`
 

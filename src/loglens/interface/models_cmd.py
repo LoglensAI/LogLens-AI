@@ -83,7 +83,7 @@ def _percent(x: float | None) -> str:
 
 
 def train(
-    dataset: Path = typer.Argument(..., help="A log with labels, or any log with --problems."),
+    dataset: Path = typer.Argument(..., help="Your log, with or without labels."),
     problems: Path = typer.Option(
         None, "--problems", "-p",
         help="Which lines were problems: line numbers (120 or 120-180), a text or a /regex/, "
@@ -94,6 +94,8 @@ def train(
         0.0, "--min-precision", min=0.0, max=1.0,
         help="Find as much as possible while at least this share of the alarms is right.",
     ),
+    auto: bool = typer.Option(False, "--auto", help="Without labels: learn from how requests ended and from what is always there. The default for a log without labels."),
+    given: Path = typer.Option(None, "--endings", help="Which requests failed, if the log does not say it: traces as CSV or JSON lines."),
     force: bool = typer.Option(False, "--force", help="Use it even if the one before is better."),
     out: Path = typer.Option(None, "--out", "-o", help="Also write the model to this file."),
     fmt: str = typer.Option("auto", "--format", help="How labels are written: auto, bgl, jsonl or labeled."),
@@ -101,7 +103,10 @@ def train(
     no_test: bool = typer.Option(False, "--no-test", "--no-cv", help="Do not measure it (faster)."),
     as_json: bool = typer.Option(False, "--json", help="Print as JSON."),
 ) -> None:  # fmt: skip
-    """Learn from a log in which the problems are known.
+    """Learn from your log. Nobody has to mark anything: LogLens looks at how requests ended.
+
+    Example: loglens train app.log
+    With problems that you know, it learns even more: loglens train app.log --problems problems.txt
 
     LogLens learns from the first part and is tested on what came later, as in real use. Every
     training is a new version; a worse one does not take over. Nothing leaves this computer.
@@ -117,6 +122,9 @@ def train(
         raise typer.BadParameter(f"{fmt!r} is not one of: {', '.join(_FORMATS)}", param_hint="--format")  # fmt: skip
     if not dataset.is_file():
         ui.stop(f"There is no file {dataset}.")
+    if auto or given is not None:
+        _by_itself(dataset, given, limit, as_json)
+        return
     name = name or _plain_name(dataset)
     began = time.perf_counter()
     if problems is not None:
@@ -132,10 +140,14 @@ def train(
     if not entries:
         ui.stop(f"{dataset} has no lines.")
     if found in (0, len(entries)):
+        if problems is None and fmt == "auto":
+            _by_itself(dataset, None, limit, as_json)
+            return
         ui.stop(
-            "Every line is marked as a problem. A log without labels needs --problems FILE."
+            "Every line is marked as a problem, so there is nothing to compare them with."
             if found
-            else "No line is marked as a problem, so there is nothing to learn."
+            else "No line is marked as a problem, so there is nothing to learn.\n"
+            f"Without labels: loglens train {dataset} --auto"
         )
     with ui.err.status(f"Learning from {len(entries):,} lines, {found:,} of them problems"):
         try:
@@ -154,22 +166,108 @@ def train(
     say = ui.out.print
     say(f"\n[bold]{escape(name)}[/bold] version {done.version}, learned from {i.lines:,} lines in {time.perf_counter() - began:.0f} s")  # fmt: skip
     if i.f1 is not None:
-        say(f"Tested on {i.tested_on}, which it had not seen:\n")
-        say(f"  finds       {_percent(i.recall):>6}  of the problems")
-        say(f"  is right in {_percent(i.precision):>6}  of its alarms")
-        better = f"   [dim]without training {i.before:.3f}[/dim]" if i.before is not None else ""
-        say(f"  F1          {i.f1:>6.3f}{better}")
+        _effect(i)
     elif i.note:
         say(f"[yellow]Not tested: {escape(i.note)}.[/yellow]")
     if done.used:
-        say(f"\nUse it: [cyan]loglens analyze NEW.log --model {escape(name)}[/cyan]")
+        say(
+            f"\nIt is switched on. Use it: [cyan]loglens analyze NEW.log --model {escape(name)}[/cyan]"
+        )
     else:
-        say(f"\n[yellow]Kept, but not used:[/yellow] {escape(done.why)}.")
+        say(f"\n[yellow]Kept, but not switched on:[/yellow] {escape(done.why)}.")
+        if i.f1 is not None and i.before is not None and i.f1 < i.before:
+            say("What helps: labels from more days, and from every kind of problem that you have.")
         say(f"Use it anyway: [cyan]loglens models use {escape(name)} {done.version}[/cyan]")
-    if i.f1 is not None and i.before is not None and i.f1 < i.before:
-        say("[yellow]Analysis without a model does better on this log. Try more labelled lines.[/yellow]")  # fmt: skip
     if problems is not None and i.kind == "lines":
         _not_marked(entries, labels)
+
+
+def _by_itself(dataset: Path, given: Path | None, limit: int | None, as_json: bool) -> None:
+    """Without labels: how requests ended, and what is always there."""
+    import asyncio
+
+    from loglens.application import baseline_store, self_training, teaching
+    from loglens.interface.cli import _collect_entries, _load
+
+    _load()
+    began, say = time.perf_counter(), ui.out.print
+    if given is not None and not given.is_file():
+        ui.stop(f"There is no file {given}.")
+    ended = self_training.read_endings(given) if given is not None else None
+    if ended is not None and not ended:
+        ui.stop(f"{given} has no column with a request id and one that says whether it failed.")
+    key = baseline_store.baseline_key(str(dataset))
+    with ui.err.status(f"Learning from {dataset.name}"):
+        entries = asyncio.run(_collect_entries(str(dataset)))[0][:limit]
+        before = baseline_store.load_baseline(key)
+        done = self_training.train(entries, ended, teaching.load(), before)
+        if done.helps and done.learned is not None:
+            baseline_store.save_baseline(key, done.learned)
+    if as_json:
+        told = {k: vars(v) if v else None for k, v in (("before", done.before), ("after", done.after))}  # fmt: skip
+        print(json.dumps({
+            "lines": done.lines, "requests_ended_well": done.well, "requests_failed": done.failed,
+            "harmless": done.harmless, "signs": done.signs, "usual": done.usual, **told,
+            "in_use": done.helps, "why": done.why,
+        }))  # fmt: skip
+        return
+    say(f"\nLearned from {done.lines:,} lines in {time.perf_counter() - began:.0f} s, without labels")  # fmt: skip
+    if done.well or done.failed:
+        say(f"  {done.well:,} requests ended well, {done.failed:,} failed")
+    for title, rows in (("Goes with failures", done.signs), ("Does no harm", done.harmless)):
+        if rows:
+            say(f"\n[bold]{title}[/bold]")
+            for text, why in rows[:5]:
+                say(f"  {escape(' '.join(text.split())[:80])}\n    [dim]{escape(why.partition(': ')[2])}[/dim]", highlight=False)  # fmt: skip
+            if len(rows) > 5:
+                say(f"  and {len(rows) - 5:,} more kinds")
+    if done.usual:
+        say(f"\n[bold]Always there[/bold]\n  {len(done.usual):,} kinds of warnings and errors that every part of the log has")  # fmt: skip
+    if done.before is not None and done.after is not None:
+        _own_proof(done.before, done.after)
+    if done.helps:
+        say(f"\nIt is switched on for this log. Use it: [cyan]loglens analyze {escape(str(dataset))}[/cyan]")  # fmt: skip
+        say("[dim]It goes on learning each time you analyze. Without it: --no-learn[/dim]")
+    else:
+        say(f"\n[yellow]Not switched on:[/yellow] {escape(done.why)}.")
+
+
+def _own_proof(a: Any, b: Any) -> None:
+    say = ui.out.print
+    say("\nTested on the newest 30%, which it had not seen:\n")
+    say("[dim]                                  without    with this training[/dim]")
+    rows = [(f"failed requests found, of {a.failed:,}", a.found, b.found, True)] if a.failed else []
+    if a.in_good or b.in_good:
+        rows.append(("false alarms in good requests", a.in_good, b.in_good, False))
+    rows.append(("lines told as problems", a.lines, b.lines, b.found > a.found))
+    for what, x, y, more in rows:
+        good = y > x if more else y < x
+        change = "" if x == y else f"{y - x:,} more" if y > x else _less(x, y)
+        say(f"  {what:<31} {x:>8,}  {y:>8,}   " + (f"[green]{change}[/green]" if good else change), highlight=False)  # fmt: skip
+
+
+def _effect(i: Any) -> None:
+    """The same lines, judged without and with this training."""
+    say = ui.out.print
+    say(f"Tested on {i.tested_on}, which it had not seen:\n")
+    with_, without = i.test, i.before_test
+    if not without:  # a model of an earlier version
+        say(f"  finds {_percent(i.recall)} of the problems, {_percent(i.precision)} of its alarms are right, F1 {i.f1:.3f}")  # fmt: skip
+        return
+    say("[dim]                    without    with this training[/dim]")
+    for what, key in (("false alarms", "fp"), ("problems missed", "fn")):
+        a, b = without[key], with_[key]
+        change = f"   [green]{_less(a, b)}[/green]" if b < a else f"   [yellow]{b - a:,} more[/yellow]" if b > a else ""  # fmt: skip
+        say(f"  {what:<16} {a:>8,}  {b:>8,}{change}", highlight=False)
+    say(f"  {'F1':<16} {without['f1']:>8.3f}  {with_['f1']:>8.3f}", highlight=False)
+    if with_ == without:
+        say(
+            "\nThis training made no difference here: LogLens judged these lines the same without it."
+        )
+
+
+def _less(a: int, b: int) -> str:
+    return "none left" if not b else f"{100 * (a - b) // a}% fewer" if a >= 10 else f"{a - b} fewer"
 
 
 def _not_marked(entries: list, labels: Any) -> None:
@@ -200,7 +298,10 @@ def _not_marked(entries: list, labels: Any) -> None:
 def _facts(i: Any) -> dict[str, Any]:
     return {
         "judges": i.kind, "lines": i.lines, "problems": i.problems, "precision": i.precision,
-        "recall": i.recall, "f1": i.f1, "f1_without_training": i.before, "tested_on": i.tested_on,
+        "recall": i.recall, "f1": i.f1, "f1_without_training": i.before,
+        "false_alarms": i.test.get("fp"), "false_alarms_without_training": i.before_test.get("fp"),
+        "missed": i.test.get("fn"), "missed_without_training": i.before_test.get("fn"),
+        "tested_on": i.tested_on,
         "threshold": round(i.threshold, 4), "data": i.data, "trained": int(i.trained),
         "loglens": i.version, "note": i.note,
     }  # fmt: skip
@@ -286,7 +387,7 @@ def rollback(name: str) -> None:
 @models_app.command()
 def test(
     name: str = typer.Argument(..., help="NAME, NAME@VERSION, or a model file."),
-    dataset: Path = typer.Argument(..., help="A log with labels, or any log with --problems."),
+    dataset: Path = typer.Argument(..., help="Your log, with or without labels."),
     problems: Path = typer.Option(None, "--problems", "-p", help="As in `loglens train`."),
     fmt: str = typer.Option("auto", "--format", help="auto, bgl, jsonl or labeled."),
     min_f1: float = typer.Option(0.0, "--min-f1", help="Exit 1 below this F1 (for pipelines)."),

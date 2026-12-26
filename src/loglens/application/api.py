@@ -4,14 +4,17 @@ import asyncio
 import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import chain, islice
 from typing import Any
 
 import numpy as np
 
+from loglens.application.problems import Problem, left_out
 from loglens.application.reporting import ask_about_anomalies, html_for_anomalies, rca_for_anomalies
+from loglens.detection import popular
 from loglens.detection.detector import DetectionResult
 from loglens.detection.ingestion import stream_command, stream_lines
-from loglens.detection.parser import StreamParser
+from loglens.detection.parser import StreamParser, sniff_format
 from loglens.detection.run import RunConfig, no_gc, run
 from loglens.detection.taught import Known
 from loglens.detection.textio import open_text
@@ -47,6 +50,12 @@ class AnalysisResult:
     @property
     def groups(self):
         return self.detection.groups
+
+    @property
+    def constant(self) -> list[Problem]:
+        """Kinds of failures that are not in ``anomalies`` because they come all the time."""
+        told = {a.index for a in self.anomalies}
+        return left_out(self.entries, [e for i, e in enumerate(self.entries) if i in told])
 
     def by_level(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -164,8 +173,17 @@ def apply_model(res: AnalysisResult, model_path: str) -> AnalysisResult:
 
 
 def _parse(lines: Iterable[str], fmt: str | None):
+    rest = iter(lines)
+    head = list(islice(rest, 500))
     parser = StreamParser(fmt=fmt)
-    entries = list(parser.parse_all(lines))
+    if fmt is None and head:
+        named, _sure, layout = sniff_format(head)
+        if layout.get("line"):  # an unknown format whose fields could be told apart
+            parser = StreamParser(fmt=named)
+            parser.layout = layout
+        elif named in popular.FORMATS:
+            parser.sticky = named
+    entries = list(parser.parse_all(chain(head, rest)))
     return entries, parser.first_format
 
 

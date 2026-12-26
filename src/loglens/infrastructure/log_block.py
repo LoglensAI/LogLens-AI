@@ -33,12 +33,17 @@ _LEVEL = re.compile(
     rb"(?i)(?<![a-z])(?:(fatal|critical|crit|emerg(?:ency)?|panic|alert)|(error|err|severe|failure)|"
     rb"(warn(?:ing)?)|(info|notice)|(debug|trace|fine))(?![a-z])"
 )
+_KLOG = re.compile(rb"^([IWEF])\x01 \x01:\x01:\x01")  # the parts of Kubernetes itself
+_KLOG_LEVELS = {b"F": 1, b"E": 2, b"W": 3, b"I": 4}
 LEVELS = ("", "fatal", "error", "warn", "info", "debug")
 
 
 def level_of(line: bytes) -> int:
     """Index in LEVELS of the first level word near the start of a line or template."""
-    m = _LEVEL.search(DIGITS.sub(MARK, line[:400])[:160])
+    begin = DIGITS.sub(MARK, line[:400])[:160]
+    if k := _KLOG.match(begin):
+        return _KLOG_LEVELS[k[1]]
+    m = _LEVEL.search(begin)
     return m.lastindex or 0 if m else 0
 
 

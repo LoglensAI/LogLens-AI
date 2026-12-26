@@ -36,6 +36,9 @@ CHUNK = 1 << 20
 MAX_FILES = 2_000
 _CRI = re.compile(rb"^(\d{4}-\d\d-\d\dT\S+) (?:stdout|stderr) ([FP])(?:\S*) (.*)$", re.DOTALL)
 _POD = re.compile(r"[/\\]pods[/\\]([^_/\\]+)_([^_/\\]+)_[^/\\]+[/\\]([^/\\]+)[/\\][^/\\]+$")
+_RUN = re.compile(r"[/\\]pods[/\\][^_/\\]+_([^_/\\]+)_[^/\\]+[/\\]([^/\\]+)[/\\](\d+)\.log$")
+# Ended because somebody asked it to: by itself, with Ctrl-C, or with a request to stop.
+_ON_REQUEST = (0, 130, 143)
 _PRIORITY = {"0": "FATAL", "1": "FATAL", "2": "FATAL", "3": "ERROR", "4": "WARN", "5": "NOTICE", "6": "INFO", "7": "DEBUG"}  # fmt: skip
 
 
@@ -80,6 +83,7 @@ class _File:
         self.fh: IO[bytes] | None = None
         self.rest = b""
         self.partial = b""  # a long line that Kubernetes cut into pieces
+        self.first = b""  # what is told before the first line
         self.inode: int = place[0] if place else 0
         self.at: int = place[1] if place else 0 if from_start else -1
 
@@ -151,11 +155,25 @@ class FileFollower:
                 # A file that appears later is new, so all of it is.
                 start = self.from_start or not self._first
                 self.files[path] = _File(path, app, place, start)
+                if place is None:
+                    self.files[path].first = self._restart(path)
         for path in list(self.files):
             if path not in found and self.files[path].fh is None:
                 self.places.forget(f"file {path}")
                 del self.files[path]
         self._first = False
+
+    def _restart(self, path: str) -> bytes:
+        """A program that was killed, for example for too much memory, can't say so itself. But
+        Kubernetes starts another file when it starts a container again, and counts them."""
+        run = _RUN.search(path)
+        if not run or run[3] == "0":
+            return b""
+        before = os.path.join(os.path.dirname(path), f"{int(run[3]) - 1}.log")
+        if self._first and f"file {before}" not in self.places.known:
+            return b""  # it was so before we came
+        times = "1 restart" if run[3] == "1" else f"{run[3]} restarts"
+        return f"ERROR container {run[2]} of pod {run[1]} ended and was started again, {times} so far".encode()  # fmt: skip
 
     @staticmethod
     def _name(path: str) -> str:
@@ -172,6 +190,9 @@ class FileFollower:
     def _read(self, f: _File, sink: Sink) -> int:
         n = 0
         try:
+            if f.first:
+                sink(f.app, [f.first], [time.time()])
+                f.first = b""
             if f.fh is None:
                 f.rest = b""
                 old = f.renamed()
@@ -287,6 +308,8 @@ class _UnixConnection(http.client.HTTPConnection):
         self._path = path
 
     def connect(self) -> None:
+        if not hasattr(socket, "AF_UNIX"):
+            raise OSError("Python for Windows can't open a unix:// address. Docker Desktop has npipe:////./pipe/docker_engine")  # fmt: skip
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(self._path)
@@ -394,6 +417,17 @@ class DockerFollower:
         for t in self._running.values():
             t.join(max(0.0, until - time.monotonic()))
 
+    def _ended_badly(self, container: str, name: str, key: str) -> bytes:
+        """A program that was killed can't say so itself, but Docker knows how it ended."""
+        state = json.loads(self._ask(f"/containers/{container}/json").read())["State"]
+        code, when = int(state.get("ExitCode") or 0), str(state.get("FinishedAt") or "")
+        full = bool(state.get("OOMKilled"))
+        if (code in _ON_REQUEST and not full) or self.places.known.get(f"{key} end") == when:
+            return b""
+        self.places.set(f"{key} end", when)
+        why = "out of memory: Docker killed it" if full else "it was killed" if code == 137 else f"exit code {code}"  # fmt: skip
+        return f"{'WARN' if code == 137 and not full else 'ERROR'} container {name} ended, {why}".encode()  # fmt: skip
+
     def _follow(self, c: dict[str, Any], sink: Sink, stop: threading.Event) -> None:
         name, key = self.name_of(c), f"docker {c['Id'][:12]}"
         # Of a container that started after LogLens, everything; of others, what comes now.
@@ -418,6 +452,8 @@ class DockerFollower:
                     return
                 last = stamp
                 self.places.set(key, last)
+            if not stop.is_set() and (why := self._ended_badly(c["Id"], name, key)):
+                _give(sink, stop, name, [why], [time.time()])
         except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
             logger.debug("container %s: %s", name, exc)
 

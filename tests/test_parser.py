@@ -258,7 +258,7 @@ def test_a_word_in_a_sentence_is_not_the_level(text, expected):
 
 def test_program_names_with_spaces_and_the_machine():
     entry = parse_line("Jul  4 23:22:09 mac Microsoft Word[14463]: Cocoa error: a", "SYSLOG")
-    assert (entry.service, entry.message) == ("Microsoft Word[14463]", "Cocoa error: a")
+    assert (entry.service, entry.message) == ("Microsoft Word", "Cocoa error: a")
     assert entry.metadata["host"] == "mac"
     entry = parse_line("Jul  4 23:22:09 host sshd: Failed for a b[1]: c", "SYSLOG")
     assert (entry.service, entry.message) == ("sshd", "Failed for a b[1]: c")

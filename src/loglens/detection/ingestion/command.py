@@ -79,6 +79,9 @@ class CommandError(RuntimeError):
 # rapid events) and could be flagged as ERRORs (Stage 1 re-run F-07).
 TOOL_NOTICE_RE = re.compile(r"^tail: ")
 
+# PowerShell has no exit code of its own for this. It says it in the same words in every language.
+_NO_SUCH_COMMAND = re.compile(r"FullyQualifiedErrorId\s*:\s*CommandNotFoundException")
+
 
 class AsyncCommandReader:
     def __init__(
@@ -187,10 +190,17 @@ class AsyncCommandReader:
                 await self._reap(proc, 1.0)
             await self._terminate(proc)
             self.returncode = proc.returncode
+            if self.returncode == 1 and self._powershell_found_nothing():
+                self.returncode = 127
 
         # 126 and 127: the shell could not start it, and only said so.
         if self.returncode in (126, 127) or (self.returncode not in (0, None) and not produced_any):
             raise CommandError(self.display, self.returncode, "\n".join(self._stderr_tail[-5:]))
+
+    def _powershell_found_nothing(self) -> bool:
+        if sys.platform != "win32" or not isinstance(self.cmd, str):
+            return False
+        return any(_NO_SUCH_COMMAND.search(line) for line in self._stderr_tail[-4:])
 
     @staticmethod
     def _signal(proc: asyncio.subprocess.Process, sig: int) -> bool:

@@ -14,14 +14,6 @@ updates:
     # People install LogLens next to other packages. A higher minimum would only get in their way,
     # so it is raised when a new version does not fit and not for every release.
     versioning-strategy: increase-if-necessary
-  - package-ecosystem: npm
-    directory: /editors/vscode
-    schedule:
-      interval: weekly
-    ignore:
-      # A new major version must be tried in a real editor first.
-      - dependency-name: vscode-languageclient
-        update-types: ["version-update:semver-major"]
   - package-ecosystem: pip # the exact versions of the pipelines
     directory: /ci/requirements
     schedule:

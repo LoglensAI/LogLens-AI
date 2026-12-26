@@ -6,8 +6,8 @@
 
 ## VS Code
 
-Install **LogLens AI** from the marketplace, or a file: `code --install-extension loglens.vsix`. It needs the command:
-`pip install loglensai` (1.0 or newer). The extension offers to install it.
+The extension **LogLens AI** is a separate, free download: from the marketplace once it is out there, or as a file with `code --install-extension loglens.vsix`.
+It needs the command: `pip install loglensai` (1.0 or newer), and offers to install it.
 
 ### Try it without setting anything up
 
@@ -89,22 +89,3 @@ local dap = require("dap")
 dap.adapters.loglens = { type = "executable", command = "loglens", args = { "replay", "--dap" } }
 dap.configurations.python = { { type = "loglens", request = "launch", name = "Replay this file", program = "${file}" } }
 ```
-
-## For maintainers: the demo
-
-The shop is in `editors/vscode/demo/shop`. `python editors/vscode/demo/record.py` runs LogLens on it and writes `media/demo.json`. Record
-it again when the answers of a tool change. It needs Docker, git and pytest; the first lines of the file say what else.
-
-## For maintainers: publishing the extension
-
-```bash
-cd editors/vscode && npm ci && npm test
-npx vsce package --no-dependencies          # makes loglens-<version>.vsix
-npx vsce login LoglensAI                    # once; needs the publisher and a token of Azure DevOps
-npx vsce publish --no-dependencies
-npx ovsx publish *.vsix -p <token>          # Open VSX, for Cursor, Windsurf and VSCodium
-```
-
-The publisher `LoglensAI` has to exist first: https://marketplace.visualstudio.com/manage. The token needs the right
-*Marketplace: Manage* for *All accessible organizations*. The version is in `editors/vscode/package.json`. Publish the Python
-package first: the extension needs its new commands.

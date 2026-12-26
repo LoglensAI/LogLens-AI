@@ -3,14 +3,15 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from functools import lru_cache
 
-from loglens.detection import structured
+from loglens.detection import popular, structured
 from loglens.detection.cloud import map_cloud_json
-from loglens.detection.templates import shape, template_key
+from loglens.detection.templates import plain, shape, template_key
 from loglens.domain.models import LogEntry
-from loglens.domain.scoring import is_settled, needs_a_hand, tells_of_none
+from loglens.domain.scoring import has_failure, is_settled, needs_a_hand, tells_of_none
+from loglens.domain.severity import get_severity
 
 logger = logging.getLogger("loglens.parser")
 
@@ -22,6 +23,24 @@ PATTERNS: dict[str, re.Pattern[str]] = {
     ),
     "APACHE": re.compile(
         r'(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<method>\S+) (?P<path>\S+)(?:\s[^"]*)?" (?P<status>\d+) (?P<bytes>\d+)'
+    ),
+    "NGINX_ERR": re.compile(
+        r"^(?P<time>\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[(?P<level>[a-z]+)\] \d+#\d+: (?:\*\d+ )?(?P<message>.+)"
+    ),
+    # Also with user@database, and as Amazon RDS writes it: "UTC:10.0.0.4(5432):shop@orders:[51]:".
+    "POSTGRES": re.compile(
+        r"^(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:[A-Z]{2,5}|[+-]\d{2,4}))(?::\S{0,200}?:)? ?"
+        r"\[(?P<pid>\d+)(?:-\d+)?\]:? ?(?:[^:\]]{0,200} )??"
+        r"(?P<level>DEBUG\d?|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|DETAIL|HINT|STATEMENT|CONTEXT|QUERY|LOCATION):\s{1,2}(?P<message>.*)"
+    ),
+    # The parts of Kubernetes itself: "E1225 02:14:57.213456   24162 kubelet.go:2466] ..."
+    "KLOG": re.compile(
+        r"^(?P<level>[IWEF])(?P<month>[01]\d)(?P<day>[0-3]\d) (?P<time>\d\d:\d\d:\d\d(?:\.\d+)?)\s+\d+ "
+        r"(?P<service>[\w./-]+?)(?:\.go)?:\d+\] (?P<message>.*)"
+    ),
+    "IIS": re.compile(
+        r"^(?P<time>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ (?P<method>GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) "
+        r"(?P<path>\S+) \S+ \d+ .{0,2000}? (?P<status>[1-5]\d\d) \d+ \d+(?: \d+){0,3}$"
     ),
     "APP_LOG": re.compile(
         r"^(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[,\.]\d+)\s+"
@@ -177,11 +196,73 @@ _FAULT_RE = re.compile(
 )
 
 
+# "[02:14:57 WRN] slow query", as Serilog writes it for .NET programs.
+_SHORT_LEVEL = re.compile(r"^.{0,40}?\[(?:[\d:.,\- TZ+]{0,40} )?(VRB|DBG|INF|WRN|ERR|FTL)\]")
+_SHORT_LEVELS = {"VRB": "DEBUG", "DBG": "DEBUG", "INF": "INFO", "WRN": "WARN", "ERR": "ERROR", "FTL": "CRITICAL"}  # fmt: skip
+# A detail, the query, where it was: they belong to the line before.
+_PG_LEVELS = {"LOG": "INFO", "PANIC": "CRITICAL", "FATAL": "CRITICAL"} | dict.fromkeys(
+    ("DETAIL", "HINT", "STATEMENT", "CONTEXT", "QUERY", "LOCATION"), "DEBUG"
+)
+# "LOG" says who should read a line, and not that all is well: "terminated by signal 9" is one.
+_PG_QUERY = re.compile(r"^\s{0,9}(?:duration|statement|execute|parse|bind|parameters|fastpath)\b")
+
+
+def _log_level(message: str) -> str:
+    return "WARN" if get_severity(infer_level(message)) <= 4 else "INFO"
+
+
+_KLOG_LEVELS = {"I": "INFO", "W": "WARN", "E": "ERROR", "F": "CRITICAL"}
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
 def infer_level(text: str) -> str:
+    text = plain(text)
+    if (short := _SHORT_LEVEL.match(text)) is not None:
+        return _SHORT_LEVELS[short[1]]
+    if (proxy := _PROXY_STATUS.search(text)) is not None:
+        return status_to_level(int(proxy[1]))
     return _level_by_words(shape(text))
 
 
+# Squid: "TCP_MISS/503 322 GET http://...". The number tells how it went.
+_PROXY_STATUS = re.compile(r"\b[A-Z]{3,5}_[A-Z_]{2,40}/(\d{3}) \d{1,15} [A-Z]{1,20} ")
+# "type = fail-over", "error-page": a name, not something that happened.
+_NAMES = re.compile(
+    r"-(?:over|fast|open|safe|back|closed|handler|handling|pages?|logs?|reporting|correction|rate|budget)\b"
+)
 _PROSE = {"alert", "info", "notice", "debug", "trace"}
+# "Enabling FPU exception support... done.": it worked.
+_DONE = re.compile(r"\.{3} ?(?:done|ok)\W{0,3}$", re.IGNORECASE)
+# Whatever the model thinks: these are failures.
+# "space usage limit = if greater than 80%": a list of settings. "status = failed" says more.
+_CONFIG_LINE = re.compile(
+    r"^(?!.{0,40}(?:err|fail|status|result|state|reason))\w[\w /.-]{0,40}\s=\s"
+)
+_NORMAL_END = re.compile(
+    r"\bnormal(?:ly)? (?:shutdown|exit|terminat\w+)\b|\b(?:exit\w*|terminated|completed|finished|stopped) normally\b|\bgraceful"
+)
+_REGISTER = re.compile(
+    r"\.{3,}\s?(?:<\w+>|\w+)$"
+)  # "illegal instruction......0": one of many values
+_SURELY_RE = re.compile(
+    r"\bauthentication failures?\b|\bterminated by signal\b|\bexited with (?:an )?(?:abnormal|non-?zero|error)\b|\bkilled by signal\b|\bdetected deadlock\b|\bdeadlock detected\b"
+    r"|\b(?:process|worker|child|service|daemon|thread) .{1,80}\b(?:has died|has crashed|died unexpectedly|exited unexpectedly)\b"
+    r"|\b(?:server|backend|host|node|peer|upstream|service|database|link|interface) \S{1,120} (?:is|went) (?:now )?(?:down|unreachable|dead)\b"
+    r"|\bno server (?:is )?available\b|\bnot properly shut down\b|\bflag provided but not defined\b"
+    r"|\bno such file or directory\b|\bnetwork (?:is )?(?:unreachable|not reachable)\b|\bnot loaded due to errors?\b"
+    r"|\b(?:domain|disk|volume|file ?system|partition|queue|buffer|pool|table|storage|quota)(?: \S{1,80})? is full\b",
+    re.IGNORECASE,
+)
+# Words that are about a failure more often than not. The default model has to agree, but it
+# does not have to be as sure as without them.
+_SOFT_RE = re.compile(
+    r"\b(?:couldn't|didn't|won't|doesn't|(?<!tty=)unknown|invalid|illegal|undefined|broken|missing|killed|stuck|violat\w*|mismatch\w*"
+    r"|conflict\w*|overflow\w*|corrupt\w*|attacks?|break-in|dropped|dropping|gave up|giving up"
+    r"|abnormal(?:ly)?|unexpected(?:ly)?|inconsistent|bad|died|no longer|no response|not able to|there is no)\b"
+    r"|\bnot (?:found|connected|allowed|permitted|available|supported|running|reachable|known|valid|ready|loaded)\b"
+    r"|\bno (?:\w+ ){1,3}(?:available|left|found|reachable)\b|\bstill waiting\b|\bsignal (?:<num>|\d+)",
+    re.IGNORECASE,
+)
 
 
 @lru_cache(maxsize=65_536)
@@ -189,6 +270,10 @@ def _level_by_words(text: str) -> str:
     found = None
     for m in _PLAINTEXT_LEVEL_RE.finditer(text):
         word = m.group(1)
+        if word.islower() and _NAMES.match(text, m.end()):
+            continue
+        if text[m.start() - 1 : m.start()] == ":" == text[m.end() : m.end() + 1]:
+            continue  # "-[Task launchedForPath:error:]", the name of a method on a Mac
         # "closed after an alert", "cannot get user info: error": a word, not the level.
         if word.lower() in _PROSE and not word.isupper() and text[: m.start()].strip(" \t[(<\"'"):
             before = text[m.start() - 1]
@@ -197,7 +282,7 @@ def _level_by_words(text: str) -> str:
         found = _PLAINTEXT_LEVEL_MAP.get(word.lower(), "INFO")
         break
     if found:
-        return found
+        return "INFO" if _DONE.search(text) else found
     if _CRASH_RE.search(text):
         return "CRITICAL"
     named = _EXCEPTION_RE.match(text)
@@ -209,9 +294,12 @@ def _level_by_words(text: str) -> str:
 
 
 _SETTING = re.compile(
-    r"[\w)\]]\s*[=:]\s*(?:no|off|false|none|null|disabled|<num>|0+)\W*$", re.IGNORECASE
+    r"[\w)\]]\s*[=:]\s*(?:no|off|false|none|null|disabled|<num>|0+|not set|not defined|unset|undefined)\W*$",
+    re.IGNORECASE,
 )
-SURE = 0.8  # of the default model, to call a line without a level a warning
+SURE = 0.85  # of the default model, to call a line without a level a warning
+FINE_BELOW = 0.1
+SURE_WITH_WORDS = 0.36  # that a seldom line is about a failure, when it has words of one
 
 
 @lru_cache(maxsize=65_536)
@@ -223,7 +311,65 @@ def _level_by_meaning(template: str) -> str:
         return "INFO"
     from loglens.detection.reads_bad import reads_bad, words
 
-    return "WARN" if len(words(template)) >= 3 and reads_bad(template) >= SURE else "INFO"
+    if _SURELY_RE.search(template):
+        return "WARN"
+    if len(words(template)) < 3:
+        return "INFO"
+    return "WARN" if reads_bad(template) >= SURE else "INFO"
+
+
+# "timeout=30", "session timeout set to 5": a setting, not a failure
+TIMEOUT_NAME = re.compile(
+    r"(?<![\w.\-])[\w.\-]*time-?outs?\b(?!\s*(?:!|after|while|waiting|occur|expired|exceeded|reached))"
+)
+
+
+# "ERROR could not open the file": no program is called "could".
+_NO_PROGRAM = frozenset(
+    "a an the this that it there is was are were no not none nothing could couldn't can can't cannot did didn't "
+    "does doesn't has have had will won't unable failed failure failing invalid unexpected missing too got "
+    "received connection connecting connected disconnected request starting started stopping stopped lost "
+    "retrying trying waiting while when after before during out unknown unhandled uncaught caught".split()
+)  # fmt: skip
+
+
+def _program(service: str, message: str) -> tuple[str, str]:
+    if service.lower() in _NO_PROGRAM:
+        return "unknown", f"{service} {message}"
+    return service, message
+
+
+def says_a_failure(template: str, message: str = "") -> bool:
+    """Is a line about a failure although nothing calls it one? For lines that come seldom: words
+    of a failure in it are enough if the default model finds that likely. ``message``: the line
+    itself, because "0 failed" and "7 failed" have the same template."""
+    return _says_a_failure(template) and not (message and tells_of_none(message))
+
+
+@lru_cache(maxsize=65_536)
+def _says_a_failure(template: str) -> bool:
+    if _SETTING.search(template[-60:]) or is_settled(template) or tells_of_none(template):
+        return False
+    if any(x.search(template) for x in (_DONE, _REGISTER, _CONFIG_LINE, _NORMAL_END)):
+        return False
+    if _SURELY_RE.search(template):
+        return True
+    from loglens.detection.reads_bad import reads_bad, words
+
+    if len(words(template)) < 3:
+        return False
+    named = has_failure(TIMEOUT_NAME.sub(" ", template)) or _SOFT_RE.search(template)
+    return reads_bad(template) >= (SURE_WITH_WORDS if named else SURE)
+
+
+def sounds_bad(template: str) -> bool:
+    """Does a line that its program calls harmless read like a failure? None of the words of the
+    lists has to be in it: "gave up on the order, will not be tried again"."""
+    if _SETTING.search(template[-60:]) or is_settled(template) or tells_of_none(template):
+        return False
+    from loglens.detection.reads_bad import reads_bad, words
+
+    return len(words(template)) >= 4 and reads_bad(template) >= SURE
 
 
 @lru_cache(maxsize=4096)
@@ -401,7 +547,25 @@ def _parse_logfmt(line: str) -> LogEntry:
     )
 
 
+def _parse_learned(line: str, how: dict) -> LogEntry | None:
+    from loglens.detection.layout import read
+
+    found = read(line, how)
+    if found is None:
+        return None
+    return LogEntry(
+        timestamp=found.time,
+        level=found.level,
+        service=found.service or "unknown",
+        message=found.message,
+        raw=line,
+        metadata=dict(found.more),
+    )
+
+
 def _parse_generic(line: str, layout: dict | None = None) -> LogEntry | None:
+    if layout and layout.get("line") and (entry := _parse_learned(line, layout["line"])):
+        return entry
     m = _GENERIC_TS.match(line)
     if not m:
         return None
@@ -426,7 +590,7 @@ def _parse_generic(line: str, layout: dict | None = None) -> LogEntry | None:
         want_service = False
     if idx < len(tokens) and (len(tokens) - idx) >= 2:
         cand = tokens[idx].rstrip(":")
-        if want_service and cand:
+        if want_service and cand and cand.lower() not in _NO_PROGRAM:
             service = cand
             idx += 1
         elif layout is None and _looks_like_component(tokens[idx]):
@@ -450,13 +614,15 @@ MAX_LINE_CHARS = 65_536
 
 def clip_line(line: str) -> str:
     """Cap one log line so a pathological line (a dumped blob, minified bundle)
-    can't swamp parsing, output or memory. Marks how much was dropped."""
+    can't swamp parsing, output or memory. Marks how much was dropped. Without its colours."""
+    line = plain(line)
     if len(line) <= MAX_LINE_CHARS:
         return line
     return f"{line[:MAX_LINE_CHARS]} …[+{len(line) - MAX_LINE_CHARS:,} chars]"
 
 
 # A line of no known form that begins with its time: seconds since 1970, or date and time.
+_PID = re.compile(r"\[\d{1,9}\]$")  # "sshd[812]" is sshd, whichever process it was
 _FIRST_TIME = re.compile(
     r"\W{0,2}(1\d{9}(?=\s)|\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?)"
 )
@@ -538,15 +704,64 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
         if fmt == "STANDARD":
             m = PATTERNS["STANDARD"].match(line)
             if m:
+                service, message = _program(m.group("service"), m.group("message").strip())
                 return LogEntry(
                     timestamp=m.group("time"),
                     level=m.group("level").upper(),
-                    service=m.group("service"),
-                    message=m.group("message").strip(),
+                    service=service,
+                    message=message,
                     raw=line,
                 )
-        if fmt in ("NGINX", "APACHE"):
+        if fmt == "POSTGRES":
             m = PATTERNS[fmt].match(line)
+            if m:
+                level = m["level"]
+                known = _PG_LEVELS.get(level) or _norm_level(level.rstrip("12345"))
+                if level == "LOG" and not _PG_QUERY.match(m["message"]):
+                    known = _log_level(m["message"])
+                return LogEntry(
+                    timestamp=m["time"],
+                    level=known,
+                    service="postgres",
+                    message=m["message"].strip(),
+                    raw=line,
+                )
+        if fmt in ("NGINX", "NGINX_ERR"):  # a container writes both into one stream
+            m = PATTERNS["NGINX_ERR"].match(line)
+            if m:
+                return LogEntry(
+                    timestamp=m["time"].replace("/", "-"),
+                    level=_norm_level(m["level"]),
+                    service="nginx",
+                    message=m["message"].strip(),
+                    raw=line,
+                )
+        if fmt == "NGINX_ERR":
+            fmt = "NGINX"
+        if fmt == "KLOG":
+            m = PATTERNS[fmt].match(line)
+            if m and 1 <= int(m["month"]) <= 12:
+                return LogEntry(
+                    timestamp=f"{_MONTHS[int(m['month']) - 1]} {m['day']} {m['time']}",
+                    level=_KLOG_LEVELS[m["level"]],
+                    service=m["service"],
+                    message=m["message"].strip(),
+                    raw=line,
+                )
+        if fmt == "IIS":
+            m = PATTERNS[fmt].match(line)
+            if m:
+                return LogEntry(
+                    timestamp=m["time"],
+                    level=status_to_level(int(m["status"])),
+                    service="iis",
+                    message=f"{m['method']} {m['path']} {m['status']}",
+                    raw=line,
+                    metadata={"status": m["status"]},
+                )
+        if fmt in ("NGINX", "APACHE"):
+            # With the name of a user where nginx has a "-", it looks like Apache.
+            m = PATTERNS[fmt].match(line) or PATTERNS["APACHE"].match(line)
             if m:
                 status = int(m.group("status"))
                 return LogEntry(
@@ -568,6 +783,17 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
                     raw=line,
                     metadata={"pid": m.group("pid")},
                 )
+        if fmt in popular.FORMATS:
+            found = popular.read(line, fmt)
+            if found is not None:
+                return LogEntry(
+                    timestamp=found.time,
+                    level=_level_in(fmt, found),
+                    service=found.service or "unknown",
+                    message=found.message,
+                    raw=line,
+                )
+            fmt = "GENERIC"  # another line among them
         if fmt == "SYSLOG":
             stripped = _PRI_RE.sub("", line)
             m = PATTERNS["SYSLOG"].match(stripped)
@@ -579,7 +805,7 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
                 return LogEntry(
                     timestamp=m.group("time"),
                     level=lvl,
-                    service=m.group("service").rstrip(":"),
+                    service=_PID.sub("", m.group("service").rstrip(":")),
                     message=msg,
                     raw=line,
                     metadata={"host": m.group("host")},
@@ -675,6 +901,9 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
         # Never let one malformed line abort a whole file — degrade to an
         # unparsed entry. Logged at debug since noisy logs are the norm.
         logger.debug("parse fell back to raw (%s: %s)", type(exc).__name__, exc)
+        if fmt == "JSON":  # the start of a program and its crash are plain text among the JSON
+            other = detect_format(line)
+            return _parse_line(line, "PLAINTEXT" if other == "JSON" else other)
         return LogEntry(
             timestamp="",
             level="INFO",
@@ -683,6 +912,20 @@ def _parse_line(line: str, fmt: str, layout: dict | None = None) -> LogEntry | N
             raw=line,
             parsed=False,
         )
+
+
+def _level_in(fmt: str, found: popular.Read) -> str:
+    """The level of a line in one of the popular formats."""
+    if found.level == "WARN" and fmt == "REDIS":  # it also marks its start and its end with "#"
+        from loglens.detection.reads_bad import reads_bad
+
+        template = template_key(found.message)
+        return "WARN" if has_failure(template) or reads_bad(template) >= FINE_BELOW else "INFO"
+    return found.level or _said_or_not(fmt, found.message)
+
+
+def _said_or_not(fmt: str, message: str) -> str:
+    return _log_level(message) if fmt == "PGBOUNCER" else infer_level(message)
 
 
 def _sniff_generic_layout(samples: list[str]) -> dict:
@@ -714,24 +957,31 @@ def _sniff_generic_layout(samples: list[str]) -> dict:
     return {"service_col": service_col, "has_level": has_level}
 
 
-def sniff_format(lines: list[str], sample: int = 200) -> tuple[str, float, dict]:
-    counts: dict[str, int] = {}
-    seen: list[tuple[str, str]] = []
+def sniff_format(
+    lines: list[str], sample: int = 200, *, learn: bool = True
+) -> tuple[str, float, dict]:
+    """The format, how sure that is, and the layout. ``learn``: also of formats that are unknown."""
+    heads: list[str] = []
+    parts: list[str] = []  # of stack traces: these say nothing about the format
     for raw in lines:
-        s = raw.strip()
-        if not s:
-            continue
-        f = detect_format(s)
-        counts[f] = counts.get(f, 0) + 1
-        seen.append((s, f))
-        if len(seen) >= sample:
+        s = plain(raw).rstrip()
+        if s.strip():
+            (parts if is_continuation(s) else heads).append(s.strip())
+        if len(heads) >= sample:
             break
-    if not seen:
+    heads = heads or parts[:sample]
+    if not heads:
         return "PLAINTEXT", 0.0, {}
+    seen = [(s, detect_format(s)) for s in heads]
+    counts: dict[str, int] = {}
+    for _s, f in seen:
+        counts[f] = counts.get(f, 0) + 1
     # Prefer a concrete format over the PLAINTEXT/UNKNOWN catch-alls when a real
     # one is present on a meaningful share of lines (headers/blank noise aside).
     ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
     fmt, hits = ranked[0]
+    if fmt != "JSON" and (named := popular.name_of(heads)):
+        return named, round(sum(popular.FORMATS[named].match(s) is not None for s in heads) / len(heads), 3), {}  # fmt: skip
     if fmt in ("PLAINTEXT", "UNKNOWN"):
         for cand, n in ranked:
             if cand not in ("PLAINTEXT", "UNKNOWN") and n >= 0.4 * len(seen):
@@ -741,11 +991,26 @@ def sniff_format(lines: list[str], sample: int = 200) -> tuple[str, float, dict]
     layout: dict = {}
     if fmt == "GENERIC":
         layout = _sniff_generic_layout([s for s, f in seen if f == "GENERIC"])
+    if learn and fmt in ("GENERIC", "PLAINTEXT", "UNKNOWN") and (learned := _learned(seen, layout)):
+        fmt, layout = "GENERIC", learned
     return fmt, confidence, layout
 
 
+def _learned(seen: Sequence[tuple[str, str]], layout: dict) -> dict | None:
+    """The order of the fields in lines that are in no known format, where that is of use."""
+    from loglens.detection.layout import learn
+
+    how = learn([s for s, _f in seen if not is_continuation(s)])
+    if how is None or (layout.get("has_level") and not (how.get("service") or how.get("request"))):
+        return None
+    if layout.get("service_col"):
+        return None
+    return {"service_col": False, "has_level": True, "line": how}
+
+
 _CONTINUATION_RE = re.compile(
-    r"^[ \t]+\S"
+    # Not a line that only lines up its levels ("   INFO 2026-12-25 05:02:34 ...") or its times.
+    r"^[ \t]+(?!(?:(?:TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|CRITICAL|FATAL)[ \t]{1,4})?\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d)[^\s]"
     r"|^(?:at\s+\S"
     r"|Caused by:"
     r"|\.\.\.\s*\d+\s+more"
@@ -757,6 +1022,13 @@ _CONTINUATION_RE = re.compile(
     r"(?::\s|:?$)"
     r"|^During handling of the above exception"
     r"|^The above exception was the direct cause"
+    # Go, PHP, Dart, C++, Rust and browsers write parts of a trace without spaces before them.
+    r"|^goroutine \d{1,12} \[|^created by [\w./]|^\[signal SIG|^(?:[Ss]tack (?:back)?trace|stack backtrace):?\s*$"
+    r"|^#\d{1,4}\s{1,10}\S|^[\w./-]{1,200}\.(?:\(\*?[\w.]{1,100}\)\.)?[\w.\[\]]{1,120}\((?:0x[\da-f]|\{0x|\.\.\.\)|\)$)"
+    r"|^Suppressed: |^called `(?:Option|Result)::|^note: run with `RUST_BACKTRACE|^[\w$./<>-]{0,120}@(?:https?|file)://\S{1,300}:\d{1,7}:\d"
+    # What PostgreSQL adds to an error on lines of their own.
+    r"|^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? [A-Z+-]\S{1,200} ?(?:\[\d+(?:-\d+)?\]:? ?)?(?:\S{1,100} )?"
+    r"(?:DETAIL|HINT|STATEMENT|CONTEXT|QUERY|LOCATION):  "
 )
 
 _MAX_CONTINUATION = 200
@@ -784,9 +1056,11 @@ class StreamParser:
         the analysis of a whole file does. ``layout`` is None until then."""
         self.forced_fmt = fmt
         self.layout: dict | None = None
+        self.may_learn = True  # also the order of the fields in an unknown format
         self._first: list[str] | None = [] if learn_layout else None
         self.sticky: str | None = fmt
         self.first_format: str | None = None
+        self._looked = 0  # lines that were compared with the formats of popular programs
         self._pending: LogEntry | None = None
         self._pending_continuations = 0
         self.stats = {
@@ -805,6 +1079,8 @@ class StreamParser:
             return line.lstrip().startswith("{")
         if fmt in ("PLAINTEXT", "UNKNOWN"):
             return False
+        if fmt in popular.FORMATS:
+            return popular.FORMATS[fmt].match(line.strip()) is not None
         probe = _PRI_RE.sub("", line)
         if fmt == "GENERIC":
             return bool(_GENERIC_TS.match(probe))
@@ -820,6 +1096,9 @@ class StreamParser:
             assert self.sticky is not None  # _sticky_matches is False when sticky is None
             return self.sticky
         detected = detect_format(line)
+        if detected != "JSON" and self._looked < LAYOUT_LINES and not is_continuation(line):
+            self._looked += 1  # these are many rules, and a program has its format from the start
+            detected = popular.name_of([line.strip()]) or detected
         if detected in ("PLAINTEXT", "UNKNOWN"):
             return self.sticky or detected
         if self.sticky is not None and detected != self.sticky:
@@ -846,10 +1125,18 @@ class StreamParser:
         fmt = self._format_for(line)
         if self.first_format is None:
             self.first_format = fmt
-        if fmt == "GENERIC" and self._first is not None and self.layout is None:
+        if self._first is not None and self.layout is None and fmt in ("GENERIC", "PLAINTEXT"):
             self._first.append(line.strip())
             if len(self._first) >= LAYOUT_LINES:
-                self.layout, self._first = _sniff_generic_layout(self._first), None
+                first, self._first = self._first, None
+                if fmt == "GENERIC":
+                    self.layout = _sniff_generic_layout(first)
+                if self.may_learn and (
+                    learned := _learned([(s, fmt) for s in first], self.layout or {})
+                ):
+                    self.layout = learned
+        if fmt == "PLAINTEXT" and self.layout is not None and self.layout.get("line"):
+            fmt = "GENERIC"
         entry = parse_line(line, fmt, self.layout)
         if entry is not None and not entry.parsed:
             self.stats["fallback"] += 1

@@ -22,7 +22,7 @@ from typing import Any
 from loglens import _me, _vault
 from loglens.application import teaching, usual
 from loglens.application.models import STRANGE, Follower
-from loglens.application.stream import StreamWatch
+from loglens.application.stream import ALL_SAMPLES, LEAST, SAMPLE, StreamWatch, Turns
 from loglens.detection.judge import sort_of
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import Anomaly, LogEntry
@@ -59,6 +59,7 @@ class Looker:
     ):  # fmt: skip
         self.models = Follower(models, by_name=by_name) if models or by_name else None
         self.remember = remember
+        self._turns = Turns()
         self.streams: dict[str, StreamWatch] = {}
         self._saved = time.monotonic()
         self._told: dict[str, float] = {}  # app -> when it was said that its model is too old
@@ -68,12 +69,21 @@ class Looker:
         watch = self.streams.get(name)
         if watch is None:
             normal = usual.recall(name) if self.remember else None
-            watch = self.streams[name] = StreamWatch(normal=normal, app=name)
+            watch = self.streams[name] = StreamWatch(normal=normal, app=name, turns=self._turns)
+            self._share()
         if self.models is not None:
             model = self.models.get(name)
             if model is not watch.judge.model:
                 watch.judge.use(model)
         return watch
+
+    def _share(self) -> None:
+        """Hundreds of programs share the memory for the lines of the closer looks."""
+        many = len(self.streams)
+        if many % 10 == 0 or many < 10:
+            each = min(SAMPLE, max(LEAST, ALL_SAMPLES // many))
+            for watch in self.streams.values():
+                watch.keep(each)
 
     def look(self, name: str, blob: bytes) -> tuple[dict[int, int], list[Anomaly]]:
         """How many lines there are of each level, and what is unusual."""
@@ -131,16 +141,17 @@ def old_model(name: str, share: float) -> str:
 
 
 def _rows(found: list[Anomaly]) -> list[list[Any]]:
-    return [[a.level, a.score, a.message, a.service, a.timestamp, a.reasons] for a in found]
+    return [[a.level, a.score, a.message, a.service, a.timestamp, a.reasons, a.details, a.raw[:20_000]] for a in found]  # fmt: skip
 
 
 def _back(rows: list[list[Any]]) -> list[Anomaly]:
     return [
         Anomaly(
             level=level, score=score, message=message, service=service, timestamp=when,
-            reasons=reasons, entry=LogEntry(level=level, service=service, message=message, raw=message),
+            reasons=reasons, details=details, raw=raw,
+            entry=LogEntry(level=level, service=service, message=message, raw=raw or message),
         )
-        for level, score, message, service, when, reasons in rows
+        for level, score, message, service, when, reasons, details, raw in rows
     ]  # fmt: skip
 
 

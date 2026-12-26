@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from loglens.application import teaching
+from loglens.application.explained import explain_alert
 from loglens.application.models import Follower
 from loglens.application.reporting import ask_about_anomalies, html_for_anomalies, rca_for_anomalies
 from loglens.detection.detector import get_severity
@@ -70,6 +71,7 @@ class LiveDetector:
         self._parser = StreamParser(fmt=fmt, learn_layout=True)
         if normal is not None:
             self._parser.layout = normal.layout
+            self._parser.may_learn = not normal.kinds  # or all that is known would look new
         # A name follows the version in use; a model that is given stays as it is.
         self.app, self.models = app, None  # type: str, Follower | None
         if isinstance(model, str):
@@ -198,6 +200,7 @@ class LiveDetector:
 
     def _told(self, found: list[Anomaly]) -> list[Anomaly]:
         for a in found:
+            explain_alert(a)
             a.index = self._hits
             self._hits += 1
             if len(self.anomalies) < self.max_kept:

@@ -1,6 +1,7 @@
 """`.loglens.toml` (#10), `check`, `same` and `logcheck`."""
 
 import json
+import re
 import subprocess
 import sys
 
@@ -100,7 +101,8 @@ def test_mistakes_are_reported(project, text, words):
     (project / ".loglens.toml").write_text(text)
     result = loglens("analyze", "a.log")
     assert result.exit_code == 2
-    assert words in " ".join(result.output.replace("│", " ").split())
+    said = re.sub(r"\x1b\[[\d;]*m", "", result.output)  # GitHub has colours
+    assert words in " ".join(said.replace("│", " ").split())
     assert loglens("version").exit_code == 0
 
 

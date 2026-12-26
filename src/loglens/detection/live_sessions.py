@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from loglens.detection.outcome import Evidence, status_of
 from loglens.detection.sequence import Limits, OddSession, odd_sessions, session_of
 from loglens.domain.models import LogEntry
 
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from loglens.detection.log_model import LogModel
 
 MAX_SESSIONS, MAX_STEPS, MAX_TOTAL = 10_000, 200, 300_000
+OVER = 20.0  # seconds without a line, and a request has ended
 ENOUGH = 50  # sessions, before one can stand out
 # In a finished log only the last sessions may still go on; in a stream every one may. So wait
 # much longer before a missing step counts as missing. Lines of several machines reach a stream in
@@ -29,7 +31,18 @@ LIVE = Limits(patience=99.0, stretch=3.0, min_rare=200, min_order=10_000)
 
 
 class Session:
-    __slots__ = ("key", "steps", "last", "entry", "told", "judged", "score")
+    __slots__ = (
+        "key",
+        "steps",
+        "last",
+        "entry",
+        "told",
+        "judged",
+        "score",
+        "kinds",
+        "code",
+        "counted",
+    )
 
     def __init__(self, key: str, entry: LogEntry):
         self.key = key
@@ -38,6 +51,9 @@ class Session:
         self.entry = entry  # the newest line, to show
         self.told = self.judged = False
         self.score = 0.0  # the most that one of its lines had by itself
+        self.kinds: dict[str, float] = {}  # LEVEL|template -> when
+        self.code = 0  # the last status that one of its lines told
+        self.counted = False
 
 
 class SessionWatch:
@@ -46,6 +62,8 @@ class SessionWatch:
         self.open: OrderedDict[str, Session] = OrderedDict()
         self.lines = self.keyed = self.kept = 0
         self._next, self._looked, self._fresh, self._rest = 0.0, 0.0, 0, 0
+        self.ends = Evidence()  # how the requests ended, and with which messages
+        self.news = 0  # requests counted since somebody asked
 
     def skips(self) -> bool:
         """Most programs write no ids. Then one line in a hundred is enough to see when they do.
@@ -76,6 +94,10 @@ class SessionWatch:
             session = self.open[key] = Session(key, entry)
         else:
             self.open.move_to_end(key)
+        if len(session.kinds) < MAX_STEPS:
+            session.kinds.setdefault(f"{entry.level.upper()}|{step}", now)
+        if (code := status_of(entry)) is not None:
+            session.code = code
         if len(session.steps) < MAX_STEPS:
             if key.lower() in step:  # an id of letters only looks like a word
                 step = step.replace(key.lower(), "<id>")
@@ -85,6 +107,27 @@ class SessionWatch:
         while len(self.open) > MAX_SESSIONS or self.kept > MAX_TOTAL:
             _key, old = self.open.popitem(last=False)
             self.kept -= len(old.steps)
+            self._count(old)
+
+    def _count(self, session: Session) -> None:
+        if session.counted:
+            return
+        session.counted = True
+        if session.code >= 500 or 200 <= session.code < 400:
+            self.ends.note(session.kinds, session.code >= 500)
+            self.news += 1
+
+    def finish(self, now: float) -> bool:
+        """Counts the requests that are over. True if there is something new to learn from."""
+        for session in self.open.values():
+            if now - session.last < OVER:
+                break  # the rest is newer
+            self._count(session)
+        if self.news < 20 and not (self.news and self.ends.requests < 50):
+            return False
+        self.news = 0
+        self.ends.fade()
+        return True
 
     @property
     def useful(self) -> bool:

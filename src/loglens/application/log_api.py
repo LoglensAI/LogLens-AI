@@ -18,7 +18,8 @@ from typing import Any
 from loglens.detection import otlp
 from loglens.detection.snappy import unpack
 from loglens.detection.timeutil import epoch
-from loglens.domain.pattern import Pattern, compile_safe, durations, quoted_end
+from loglens.domain.incoming import read_json
+from loglens.domain.pattern import Pattern, Together, compile_safe, durations, quoted_end
 from loglens.infrastructure.log_block import LEVELS
 from loglens.infrastructure.log_store import LogStore, Query
 
@@ -39,7 +40,7 @@ def seconds(value: Any, default: float) -> float:
         return epoch(value) or default
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # a number of 400 digits
         return default
     if not math.isfinite(number):  # 1e999 is a number in JSON; dividing it would never end
         return default
@@ -110,8 +111,8 @@ def _time_and_text(items: list[Any], now: float) -> tuple[list[bytes], list[floa
     except (AttributeError, UnicodeEncodeError):
         return None
     stamps = [x[when] for x in items]
-    unit = next((u for u in (1.0, 1e3, 1e6, 1e9) if type(stamps[0]) is int and 1e8 <= stamps[0] / u <= 1e11), 0)  # fmt: skip
-    if unit and all(type(t) is int and 1e8 <= t / unit <= 1e11 for t in stamps):
+    unit = next((u for u in (1, 10**3, 10**6, 10**9) if type(stamps[0]) is int and 10**8 * u <= stamps[0] <= 10**11 * u), 0)  # fmt: skip
+    if unit and all(type(t) is int and 10**8 * unit <= t <= 10**11 * unit for t in stamps):
         return lines, [t / unit for t in stamps]
     return lines, [seconds(t, now) for t in stamps]
 
@@ -119,11 +120,11 @@ def _time_and_text(items: list[Any], now: float) -> tuple[list[bytes], list[floa
 def json_records(body: bytes, app: str, now: float) -> Batches:
     """An array, one object, or one object per line."""
     try:
-        data = json.loads(body)
+        data = read_json(body)
         items = data if isinstance(data, list) else [data]
     except ValueError:
         try:
-            items = [json.loads(line) for line in body.splitlines() if line.strip()]
+            items = [read_json(line) for line in body.splitlines() if line.strip()]
         except ValueError:
             raise LogApiError("this is neither JSON nor JSON lines") from None
     alike = _time_and_text(items, now) if app else None
@@ -142,13 +143,13 @@ def bulk(body: bytes, app: str, now: float) -> tuple[Batches, int]:
     lines = iter(line for line in body.split(b"\n") if line.strip())
     for line in lines:
         try:
-            action = json.loads(line)
+            action = read_json(line)
             verb, target = next(iter(action.items()))
             if target is not None and not isinstance(target, dict):
                 raise ValueError
             if verb == "delete":
                 continue
-            data = json.loads(next(lines))
+            data = read_json(next(lines))
         except (ValueError, StopIteration, AttributeError):
             raise LogApiError("this is not Elasticsearch's bulk form") from None
         name, text, when = record(data, now)
@@ -175,7 +176,7 @@ def loki_push(body: bytes, now: float, kind: str = "json", limit: int = 1 << 24)
     if "json" not in kind and not body.lstrip()[:1] == b"{":
         return _loki_binary(body, now, limit)
     try:
-        streams = json.loads(body)["streams"]
+        streams = read_json(body)["streams"]
         out = _new()
         for stream in streams:
             labels = stream.get("stream") or {}
@@ -247,6 +248,7 @@ class _Reader:
 
     def __init__(self, text: str):
         self.tokens, self.at = _tokens(text), 0
+        self.together = Together()
 
     def look(self) -> str:
         """The next sign or name; a text in quotes is neither."""
@@ -294,7 +296,7 @@ class _Reader:
         query, chosen = Query(ignore_case=False), list(apps)
         while not self.take("}"):
             name = self.next("name")
-            fits = _matcher(self.need("=", "!=", "=~", "!~"), self.next("text"))
+            fits = _matcher(self.need("=", "!=", "=~", "!~"), self.next("text"), self.together)
             if name in ("app", "service_name", "job"):
                 chosen = [a for a in chosen if fits(a)]
             elif name in ("level", "detected_level"):
@@ -314,7 +316,9 @@ class _Reader:
             elif how == "!=":
                 query.without.append(value)
             else:
-                (query.regex if how == "|~" else query.without_regex).append(_regex(value))
+                (query.regex if how == "|~" else query.without_regex).append(
+                    _regex(value, self.together)
+                )
         return chosen, query
 
 
@@ -325,19 +329,19 @@ def _plain(text: str) -> str:
         return text
 
 
-def _regex(pattern: str) -> Pattern:
+def _regex(pattern: str, together: Together) -> Pattern:
     try:
-        return compile_safe(pattern)
+        return together.add(compile_safe(pattern))
     except ValueError as exc:
         raise LogApiError(str(exc)) from None
 
 
-def _matcher(how: str, value: str) -> Any:
+def _matcher(how: str, value: str, together: Together) -> Any:
     if how == "=":
         return lambda x: x == value
     if how == "!=":
         return lambda x: x != value
-    wanted = _regex(value)
+    wanted = _regex(value, together)
     if how == "=~":
         return lambda x: wanted.fullmatch(x.encode())
     return lambda x: not wanted.fullmatch(x.encode())
@@ -427,6 +431,8 @@ def _counted(
     if not math.isfinite(step):
         raise LogApiError(f"{step_text!r} is not a time")
     step = max(step, 1.0, (until - since) / 11_000)
+    if span <= 0:
+        raise LogApiError("a range must be longer than 0")
     per = 1 / span if what == "rate" else 1.0
     level_sets = [{i} for i in range(1, len(LEVELS))] if by & {"level", "detected_level"} else [query.levels]  # fmt: skip
     rows: dict[tuple[tuple[str, str], ...], dict[float, float]] = {}

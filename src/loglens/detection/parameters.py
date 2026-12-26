@@ -26,6 +26,13 @@ _AROUND = ",;:()[]{}<>=\"'"
 _NUM_TOKEN = re.compile(r"^([0-9][0-9,]*(?:\.\d+)?)([A-Za-z%]{0,4})$")
 
 
+# How much one transfer moved says nothing about its health: "close, 1033 bytes sent, 46810 bytes received".
+_TRAFFIC = re.compile(
+    r"\b(?:sent|received|transferred|downloaded|uploaded|served|written|read)\b", re.IGNORECASE
+)
+_SIZE = re.compile(r"[,)]?\s?\(?(?:bytes?|[KMGT]i?B|[kmg]b)\b")
+
+
 def _blank(m: re.Match[str]) -> str:
     return " " * len(m[0])
 
@@ -51,6 +58,7 @@ def _number_places(t: str) -> tuple[tuple[int, int], ...]:
     if "'" in t:
         t = single.sub(_blank, t)
     places = []
+    moves = bool(_TRAFFIC.search(t))
     for found in _TOKEN.finditer(t):
         tok = found[0]
         if _LETTERS_FIRST.match(tok):  # a word can't be a number
@@ -58,7 +66,7 @@ def _number_places(t: str) -> tuple[tuple[int, int], ...]:
         bare = tok.lstrip(_AROUND)
         at = found.start() + len(tok) - len(bare)
         m = _NUM_TOKEN.match(bare.rstrip(_AROUND))
-        if m:
+        if m and not (moves and _SIZE.match(t, at + len(m[1]))):
             places.append((at, at + len(m[1])))
     return tuple(places)
 

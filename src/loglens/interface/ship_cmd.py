@@ -415,8 +415,10 @@ def _one(found: list[tuple[dict[str, str], float]]) -> float | None:
 
 def _asker() -> Any:
     """A function that answers PromQL, from the server or from the file on this computer."""
-    url = os.environ.get("LOGLENS_URL", "").rstrip("/")
-    if not url:
+    from loglens import _net
+
+    servers = _net.Servers(os.environ.get("LOGLENS_URL", ""))
+    if not servers:
         from loglens.detection.promql import Engine
         from loglens.infrastructure.metrics_store import MetricsStore
 
@@ -427,20 +429,18 @@ def _asker() -> Any:
     import urllib.request
     from urllib.parse import urlencode
 
-    from loglens import _net
-
     def ask(query: str, when: float) -> list[tuple[dict[str, str], float]]:
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         if os.environ.get("LOGLENS_TOKEN"):
             headers["Authorization"] = f"Bearer {os.environ['LOGLENS_TOKEN']}"
         body = urlencode({"query": query, "time": when}).encode()
         try:
-            with _net.urlopen(
-                urllib.request.Request(f"{url}/api/v1/query", body, headers), timeout=20
+            with servers.ask(
+                lambda url: urllib.request.Request(f"{url}/api/v1/query", body, headers), timeout=20
             ) as answer:
                 data = json.loads(answer.read())
         except (urllib.error.URLError, OSError, ValueError) as exc:
-            ui.stop(f"{url}: {exc}", 2)
+            ui.stop(f"{servers}: {exc}", 2)
         return [(r["metric"], float(r["value"][1])) for r in data["data"]["result"]]
 
     return ask

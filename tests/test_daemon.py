@@ -285,3 +285,16 @@ def test_no_shared_folder_without_a_runtime_dir(monkeypatch, tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert d._runtime_dir().startswith(str(tmp_path))
+
+
+def test_a_long_path_gets_a_port_instead_of_a_socket(tmp_path, monkeypatch):
+    folder = tmp_path / ("a" * 60) / ("b" * 60)
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(d, "_runtime_dir", lambda: str(folder))
+    assert d._probe_bind() or d._is_wsl()
+    sock, state = d._bind_listener()
+    with sock:
+        assert state["transport"] == "tcp"
+        client = d._open_client(state)
+        assert client is not None
+        client.close()

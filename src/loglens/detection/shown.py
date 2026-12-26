@@ -7,6 +7,7 @@ from loglens.domain.models import LogEntry
 INFO_KEYWORDS = {"error", "fail", "timeout", "refused", "crash", "panic", "oom", "kill"}
 # Detectors built to find problems in INFO-level lines: rate bursts (B), parameter outliers (P)
 # and session/sequence anomalies (S). Their findings are kept even without an error keyword.
+MARKED_AS_INFO = "reads like a failure, although it is marked as information"
 _INFO_DETECTORS = ("B", "P", "S")
 
 
@@ -17,6 +18,8 @@ def is_shown(entry: LogEntry, flag_at: float = 0.70) -> bool:
     keyword, or when a specific detector flagged it on its own.
     """
     if entry.level.upper() != "INFO" or (entry.metadata or {}).get("taught"):
+        return True
+    if MARKED_AS_INFO in (entry.anomaly_reasons or ()):
         return True
     if any(kw in entry.message.lower() for kw in INFO_KEYWORDS):
         return True

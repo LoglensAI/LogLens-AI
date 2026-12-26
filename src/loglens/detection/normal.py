@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from loglens.detection.pace import Pace
 from loglens.detection.spans import ENOUGH, Spans, in_words
 
 if TYPE_CHECKING:
@@ -37,6 +38,7 @@ class Normal:
         self.layout: dict[str, Any] | None = None  # how its lines are read
         self.all: dict[str, Any] = {}
         self.kinds: dict[str, dict[str, Any]] = {}
+        self.ends: dict[str, Any] | None = None  # how requests ended, and with which messages
 
     @classmethod
     def of(cls, judge: Judge, name: str = "") -> Normal:
@@ -44,6 +46,8 @@ class Normal:
         out, now, wall = cls(name), judge.clock(), time.time()
         out.lines, out.minutes = judge.all.count, judge.all.seen_minutes
         out.all = _pack(judge.all, now, wall)
+        if judge.sessions is not None and judge.sessions.ends.requests:
+            out.ends = judge.sessions.ends.as_dict()
         rows = []
         for key, kind in judge.kinds.items():
             if not kind.count or key != kind.key:  # an alias, or not a line
@@ -57,7 +61,7 @@ class Normal:
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": VERSION, "lines": self.lines, "minutes": self.minutes, "made": self.made,
-                "layout": self.layout, "all": self.all, "kinds": self.kinds}  # fmt: skip
+                "layout": self.layout, "all": self.all, "kinds": self.kinds, "ends": self.ends}  # fmt: skip
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], name: str = "") -> Normal:
@@ -67,6 +71,7 @@ class Normal:
         out.lines, out.minutes = int(data["lines"]), int(data["minutes"])
         out.made, out.all, out.kinds = float(data["made"]), dict(data["all"]), dict(data["kinds"])
         out.layout = dict(data["layout"]) if data.get("layout") else None
+        out.ends = data.get("ends") if isinstance(data.get("ends"), dict) else None
         for row in (*out.kinds.values(), *([out.all] if out.all else [])):
             for k in (*_KEPT, "count", "seen"):
                 if isinstance(row[k], str) is not (k in ("level", "service")):
@@ -79,6 +84,8 @@ def _pack(kind: Kind, now: float, wall: float) -> dict[str, Any]:
     row = {k: round(v, 4) if isinstance(v, float) else v for k, v in row.items()}
     row["peak"] = max(kind.peak, kind.now)
     row["count"], row["seen"] = kind.count, round(wall - (now - kind.last), 1)
+    row["hours"], row["gaps"] = kind.hours, kind.gaps
+    row["pace"] = kind.pace.as_list()
     if kind.told is not None:
         row["told"] = round(wall - (now - kind.told), 1)
     if kind.spans is not None and kind.spans.total:
@@ -92,6 +99,8 @@ def unpack(kind: Kind, row: dict[str, Any], now: float, wall: float, same_moment
         setattr(kind, k, row[k])
     kind.count = kind.before = int(row["count"])
     kind.last = now if same_moment else now - max(0.0, wall - row["seen"])
+    kind.hours, kind.gaps = int(row.get("hours", 0)), int(row.get("gaps", 0))
+    kind.pace = Pace.of(row.get("pace"), kind.last)
     if same_moment:
         kind.times = 0
     elif "told" in row:

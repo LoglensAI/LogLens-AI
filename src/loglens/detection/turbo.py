@@ -13,7 +13,14 @@ from loglens.detection.forms import without_ids
 from loglens.detection.forms import zeros as with_zeros
 from loglens.detection.limits import available_memory
 from loglens.detection.templates import template_key
-from loglens.domain.scoring import Signals, has_failure, needs_a_hand, threshold_for
+from loglens.domain.scoring import (
+    Reason,
+    Signals,
+    has_failure,
+    needs_a_hand,
+    only_counts,
+    threshold_for,
+)
 from loglens.domain.scoring import score as policy_score
 from loglens.domain.severity import get_severity
 
@@ -101,7 +108,16 @@ def file_format(path: str) -> tuple[str, dict, bool] | None:
         return None
     fmt, _sure, layout = sniff_format(head[:500])
     keyed = sum(extract_session_key(s) is not None for s in head)
-    return fmt, layout, keyed >= 0.5 * len(head)
+    return fmt, layout, keyed >= 0.5 * len(head) and _in_time(head, fmt, layout)
+
+
+def _in_time(lines: list[str], fmt: str, layout: dict) -> bool:
+    """Turbo reads the pieces of a file side by side, so it can only compare how sessions went when
+    the lines are in the order of time."""
+    from loglens.detection.parser import parse_line
+    from loglens.detection.run import in_time
+
+    return in_time([e for x in lines if (e := parse_line(x, fmt, layout)) is not None]) is None
 
 
 _PIECE = 4 << 20  # bytes that are looked at in one go
@@ -271,7 +287,15 @@ def score_templates(
     steps that many sessions have."""
     if total == 0:
         return []
-    from loglens.detection.detector import TAUGHT_BAD, USUAL_STEP
+    from loglens.detection.detector import (
+        COUNTS,
+        SELDOM,
+        TAUGHT_BAD,
+        USUAL_STEP,
+    )
+    from loglens.detection.parser import says_a_failure
+    from loglens.detection.shown import MARKED_AS_INFO
+    from loglens.detection.taught import FINE, HARMLESS
 
     threshold = threshold_for(sensitivity)
     # Per-level totals let the policy judge "rare within this level".
@@ -301,6 +325,9 @@ def score_templates(
             chronic=_always_there(lvl, all_of_it, sample, total, widest.get(key[:2], 0.0)),
         )
         res = policy_score(sig)
+        if get_severity(lvl) in (5, 6) and all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample):  # fmt: skip
+            res.score = max(res.score, threshold)
+            res.reasons.append(Reason("marked_as_info", MARKED_AS_INFO))
         if key[1] in usual and get_severity(lvl) == 4 and not sig.needs_a_hand:
             res.score = min(res.score, USUAL_STEP)
         out.append(
@@ -322,7 +349,13 @@ def score_templates(
         over[i].score = min(over[i].score, 0.45)
         over[i].reasons = ["state printed along with a crash; the crash line is flagged"]
     for t in out:
+        if only_counts(t.sample):
+            t.score = min(t.score, COUNTS)
         if known is not None and (said := known.about(t.level, t.template)) is not None:
+            if t.is_anomaly() and said[1] == FINE:
+                known.hushed[t.template] += t.count
+            elif t.is_anomaly() and said[1].startswith(HARMLESS):
+                known.harmless[t.template] += t.count
             t.score = max(t.score, TAUGHT_BAD) if said[0] else min(t.score, USUAL_STEP)
             t.reasons = [said[1], *t.reasons]
     out.sort(key=lambda t: (-t.score, t.level, t.service, t.template))

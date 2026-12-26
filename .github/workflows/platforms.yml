@@ -1,0 +1,170 @@
+name: Platforms
+# The whole test suite on Windows and macOS, the Docker image, a real Kubernetes with broken
+# programs, and a real Grafana that asks LogLens. This takes longer than CI, but Windows and macOS have to pass before a merge too.
+# It also runs once a week, or by hand (Actions, Platforms, Run workflow). It publishes nothing.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install
+        run: |
+          pip install --require-hashes -r ci/requirements/dev.txt
+          pip install --no-deps --no-build-isolation -e .
+
+      - name: Make the test logs
+        run: python tests/fixtures/generate_logs.py
+
+      # A test that hangs shows where, and ends the job after 5 minutes.
+      - name: Run the test suite
+        run: pytest -q -rs -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true
+
+  # GitHub often has no Mac with an Apple chip, and then ends the job after 15 minutes. So we ask
+  # for one Mac and not for two, and if there is none, an Intel Mac does the work. GitHub does not
+  # always give such a job the same result, so the job itself says that it has begun.
+  mac:
+    name: Mac with an Apple chip
+    runs-on: macos-latest
+    timeout-minutes: 60
+    outputs:
+      begun: ${{ steps.begin.outputs.begun }}
+    steps:
+      - name: There is a Mac
+        id: begin
+        run: echo "begun=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.10
+            3.13
+
+      - name: Test with Python 3.10 and 3.13
+        run: scripts/test_on_mac.sh dev
+
+  mac-intel:
+    name: Mac with an Intel chip
+    needs: mac
+    if: ${{ !cancelled() && needs.mac.outputs.begun != 'yes' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.10
+            3.13
+
+      - name: Test with Python 3.10 and 3.13
+        run: scripts/test_on_mac.sh mac-intel
+
+  macos:
+    name: macOS
+    needs: [mac, mac-intel]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Did the tests pass on a Mac?
+        env:
+          APPLE: ${{ needs.mac.result }}
+          INTEL: ${{ needs.mac-intel.result }}
+          BEGUN: ${{ needs.mac.outputs.begun }}
+        run: |
+          echo "Apple chip: $APPLE (begun: ${BEGUN:-no}), Intel chip: $INTEL"
+          if [ "$APPLE" = success ] || [ "$INTEL" = success ]; then exit 0; fi
+          if [ "$BEGUN" != yes ] && [ "$INTEL" != failure ]; then
+            echo "::error::GitHub had no Mac for us. This says nothing about the code: run the failed jobs again."
+          else
+            echo "::error::Tests failed on a Mac. The job 'Mac with ...' shows which."
+          fi
+          exit 1
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the image
+        run: docker build -t loglensai/loglens:check .
+
+      - name: Run it and look at what comes out
+        run: scripts/image_check.sh loglensai/loglens:check
+
+  kubernetes:
+    name: Kubernetes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the image
+        run: docker build -t loglensai/loglens:check .
+
+      # kind and kubectl are part of the runner.
+      - name: Start a cluster
+        run: |
+          kind create cluster --wait 120s
+          kind load docker-image loglensai/loglens:check
+
+      - name: Break programs in it and see what LogLens says
+        run: scripts/cluster_check.sh loglensai/loglens:check
+
+      - name: Two servers, and one of them is killed
+        run: scripts/pair_check.sh loglensai/loglens:check
+
+  grafana:
+    name: Grafana ${{ matrix.grafana }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        grafana: ["11.6.0", "latest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: pip install --require-hashes -r ci/requirements/dev.txt && pip install --no-deps --no-build-isolation -e .
+
+      - name: Metrics, logs and the dashboard in a real Grafana
+        run: scripts/grafana_check.sh ${{ matrix.grafana }}

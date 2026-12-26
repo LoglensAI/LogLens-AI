@@ -40,11 +40,17 @@ def local_ipc_viable() -> bool:
     return _viable_cache
 
 
+def _use_unix() -> bool:
+    """A socket's path may have 103 bytes on macOS and 107 on Linux. With a longer one we use a
+    port of this machine, as on Windows. Some bytes are left for the name of the probe."""
+    return _USE_UNIX and len(os.fsencode(os.path.join(_runtime_dir(), _SOCK_NAME))) <= 90
+
+
 def _probe_bind() -> bool:
     if _is_wsl():
         return False
     try:
-        if _USE_UNIX:
+        if _use_unix():
             probe = os.path.join(_runtime_dir(), f".probe.{os.getpid()}.sock")
             try:
                 os.remove(probe)
@@ -397,7 +403,7 @@ def _term_width() -> int:
 
 def _bind_listener() -> tuple[socket.socket, dict[str, Any]]:
     token = secrets.token_hex(16)
-    if _USE_UNIX:
+    if _use_unix():
         path = os.path.join(_runtime_dir(), _SOCK_NAME)
         try:
             os.remove(path)

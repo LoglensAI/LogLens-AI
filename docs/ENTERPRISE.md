@@ -78,6 +78,36 @@ policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy
 * **Health:** `GET /healthz`.
 * Pin a version or a digest of the image instead of `latest`.
 
+## Two servers
+
+A second server as a backup: both keep everything, and when one is away, nothing is lost and the other one tells.
+
+```bash
+# on logs-a, and the same on logs-b with --peer https://logs-a.example.com:9464
+export LOGLENS_TOKEN=...                 # the same token on both
+loglens serve --host 0.0.0.0 --cert c.pem --key k.pem --alert --peer https://logs-b.example.com:9464
+
+# whoever sends names both, and goes on with the other one by itself
+loglens agent start --docker --to https://logs-a.example.com:9464,https://logs-b.example.com:9464
+export LOGLENS_URL=https://logs-a.example.com:9464,https://logs-b.example.com:9464      # Python SDK and commands
+```
+
+In Kubernetes: [`pair.yaml`](../deploy/kubernetes/pair.yaml) instead of `loglens.yaml`. OpenTelemetry, Promtail, Grafana and others know only one address: give them a Kubernetes service, a load balancer or a
+DNS name in front of both. Any of the two can answer, for all of the data.
+
+* **Both take in lines.** What one has taken, it sends to the other. The sender hears that it was taken when both have it on disk, or after a second when the other one is slow or away.
+* **One was away:** it gets what it missed, in order. The copies wait on disk, encrypted, up to a fifth of `--max-gb`. If that is full, the oldest are deleted, and LogLens says so.
+* **One is lost with its disk:** start a new, empty one at the same address. It gets all logs and metrics that the other one has.
+* **Only one tells,** or you would hear everything twice. If it does not answer for 30 seconds, the other one tells, also what it found in that time, and that its partner is away. If the two cannot reach
+  each other but both run, both tell.
+* **How it is now:** `GET /v1/peer`, and the metrics `loglens_peer_answers` and `loglens_copy_behind_seconds`.
+
+What to know:
+
+* Both do all the work, so a second server makes nothing faster. Give both the disk and the processor of a single one.
+* These are not copied, so set them up on both: alert rules, channels, trained models, `--scrape`, and the answers of `loglens teach`. A new server does not get the list of problems from before.
+* A sender whose server is killed before it could answer sends those lines again, so a few can be there twice.
+
 ## Verify what you install
 
 ```bash
@@ -95,8 +125,8 @@ Be aware of this before you decide:
 * No contract for support or answer times, unless you agree on one with us.
 * No certification (SOC 2, ISO 27001) and no outside security audit or penetration test so far.
 * No user accounts, roles or single sign-on. The server knows two tokens. Put it behind your proxy for more.
-* One server, no cluster. When it is down, programs go on. Agents wait and send later; what the SDK had to
-  send in that time is lost.
+* No cluster that shares the work of many servers. One server, or [two that keep the same](#two-servers). With only one: when it is down, programs go on, agents wait and send later, and what
+  the SDK had to send in that time is lost.
 * `loglens seal` works on Linux and WSL only.
 * The encryption uses the `cryptography` package (OpenSSL). It was not validated under FIPS 140.
 

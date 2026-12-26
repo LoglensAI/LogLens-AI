@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 
 from loglens.detection.forms import without_ids_text
+from loglens.detection.timeutil import as_iso
 from loglens.domain.models import LogEntry
 
 _MASKS: list[tuple[re.Pattern, str]] = [
@@ -31,7 +32,7 @@ _MASKS: list[tuple[re.Pattern, str]] = [
     ),
     (re.compile(r"\b\d+(\.\d+)?\b"), "<num>"),
     (re.compile(r'"[^"]*"'), "<str>"),
-    (re.compile(r"'[^']*'"), "<str>"),
+    (re.compile(r"(?<![A-Za-z])'[^']*'"), "<str>"),  # not from the "'" of "can't" on
     # Anchored to token starts (same matches): unanchored, a long digit-free run
     # is rescanned from every character, which is quadratic.
     (re.compile(r"(?<!\S)\S*\d\S*"), "<id>"),
@@ -81,6 +82,17 @@ _ZEROS = str.maketrans("123456789", "000000000")
 DIGIT_X = re.compile(r"[1-9][xX]")
 
 
+# Colours and other orders to a terminal: "\x1b[31mERROR\x1b[0m".
+_ORDERS = re.compile(
+    r"\x1b(?:\[[0-9;?]{0,40}[ -/]{0,4}[@-~]|\][^\x07\x1b]{0,300}(?:\x07|\x1b\\)|[@-Z\\^_])"
+)
+
+
+def plain(line: str) -> str:
+    """The line without its colours, as programs and containers write them for a terminal."""
+    return _ORDERS.sub("", line) if "\x1b" in line else line
+
+
 @lru_cache(maxsize=131_072)
 def shape(message: str) -> str:
     """The message with every digit as 0, and every long hex number as zeros. No mask looks at which digit it is, except for the 0
@@ -104,7 +116,7 @@ def key_of(entry: LogEntry) -> str:
 
 
 _ISO_RE = re.compile(
-    r"(?P<date>\d{4}-\d{2}-\d{2})[T ](?P<time>\d{2}:\d{2}:\d{2})(?P<frac>\.\d+)?"
+    r"(?P<date>\d{4}-\d{2}-\d{2})[T ](?P<time>\d{2}:\d{2}:\d{2})(?P<frac>[.,]\d+)?"
     r"(?P<tz>Z|[+-]\d{2}:?\d{2})?"
 )
 _SYSLOG_RE = re.compile(
@@ -143,6 +155,8 @@ def parse_timestamp(ts: str) -> float | None:
         sec = float(m.group("sec"))
         if m.group("ms"):
             sec += int(m.group("ms")) / 1000.0
+        elif m[3]:
+            sec += float(m[3])
         return sec
 
     m = _ISO_RE.search(ts)
@@ -151,7 +165,7 @@ def parse_timestamp(ts: str) -> float | None:
         h, mi, s = int(clock[:2]), int(clock[3:5]), int(clock[6:])
         if day is None or h > 23 or mi > 59 or s > 59:
             return None
-        return day + h * 3600 + mi * 60 + s
+        return day + h * 3600 + mi * 60 + s + (float(f"0{m['frac'].replace(',', '.')}") if m["frac"] else 0.0)  # fmt: skip
 
     m = _SYSLOG_RE.search(ts)
     if m:
@@ -172,7 +186,8 @@ def parse_timestamp(ts: str) -> float | None:
         except (ValueError, KeyError):
             return None
 
-    return None
+    again = as_iso(ts)
+    return parse_timestamp(again) if again != ts else None
 
 
 @dataclass

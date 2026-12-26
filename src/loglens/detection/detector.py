@@ -12,10 +12,12 @@ from loglens.detection.cooccurrence import cooccurrence_boost
 from loglens.detection.dumps import collapse_dumps
 from loglens.detection.limits import DEFAULT_MAX_CLUSTER_GROUPS, max_cluster_groups
 from loglens.detection.parameters import parameter_anomaly_scores
+from loglens.detection.parser import says_a_failure
 from loglens.detection.rate import rate_burst_scores
 from loglens.detection.safety_floor import safety_floor
-from loglens.detection.sequence import sequence_anomaly_scores
-from loglens.detection.taught import FINE, Known
+from loglens.detection.sequence import sequence_anomaly_scores, session_of
+from loglens.detection.shown import MARKED_AS_INFO
+from loglens.detection.taught import FINE, HARMLESS, Known
 from loglens.detection.templates import TemplateRegistry, parse_timestamp
 from loglens.detection.textvec import unit_rows
 from loglens.domain.models import LogEntry
@@ -25,6 +27,7 @@ from loglens.domain.scoring import (
     has_catastrophe,
     has_failure,
     needs_a_hand,
+    only_counts,
     soft_cap,  # noqa: F401  (re-exported for callers/tests)
     volume_confidence,
 )
@@ -42,6 +45,8 @@ from loglens.domain.severity import (  # noqa: F401
 CHRONIC_SHARE = 0.15
 CHRONIC_MIN_COUNT = 25
 CHRONIC_SPREAD = 0.50
+EVERYWHERE = 0.1  # and errors in fewer parts than this are no routine, however often they come
+PARTS, OFTEN = 50, 0.4  # bursts in so many of 50 parts of a log are how the program is
 GLOBAL_RARE_SHARE = 0.005
 USUAL_STEP = 0.45
 TAUGHT_BAD = 0.9
@@ -486,9 +491,18 @@ def _add_reasons(reasons: list[list[str]], more: Sequence[list[str]]) -> None:
             reasons[i] = [*reasons[i], *new]
 
 
+def _parts(places: Sequence[int], n: int) -> float:
+    """In what share of the parts of the log these lines are."""
+    return len({i * PARTS // n for i in places}) / PARTS
+
+
+SELDOM = 0.005  # of the lines
+COUNTS = 0.6  # of a line that only counts others
+
+
 def _apply_known(
     known: Known, registry: TemplateRegistry, scores: np.ndarray, reasons: list[list[str]],
-    session: np.ndarray, rate: np.ndarray, entries: Sequence[LogEntry],
+    session: np.ndarray, rate: np.ndarray, entries: Sequence[LogEntry], limit: float,
 ) -> None:  # fmt: skip
     for g in registry.groups:
         said = known.about(g.level, g.template)
@@ -501,11 +515,33 @@ def _apply_known(
                 entries[i].metadata["taught"] = True
         else:
             # What is only usual is told again when there is suddenly much more of it.
-            keep = session if why == FINE else np.maximum(session, rate)
+            # Requests that took this step ended well: that few of them do is no sign either.
+            proved = why.startswith(HARMLESS)
+            if proved and f"{g.level.upper()}|{g.template}" in known.steady:
+                keep = np.zeros(len(scores))
+            else:
+                keep = session if why == FINE else rate if proved else np.maximum(session, rate)
+            if n := int((scores[g.indices] >= limit).sum()):
+                if why == FINE:
+                    known.hushed[g.template] += n
+                elif proved:
+                    known.harmless[g.template] += n
             low = np.minimum(scores[g.indices], USUAL_STEP)
             scores[g.indices] = np.maximum(keep[g.indices], low)
         for i in g.indices:
             reasons[i] = [why, *reasons[i]]
+
+
+def _unusual_but_well(
+    well: frozenset[str], scores: np.ndarray, reasons: list[list[str]], session: np.ndarray,
+    alone: np.ndarray, entries: Sequence[LogEntry], limit: float,
+) -> None:  # fmt: skip
+    """A request that went another way than most, and got a good answer, is not a problem. Lines
+    that say themselves that something is wrong are told all the same."""
+    for i in np.flatnonzero((session >= limit) & (alone < limit)).tolist():
+        if get_severity(entries[i].level) > 4 and session_of(entries[i]) in well:
+            scores[i] = min(scores[i], USUAL_STEP)
+            reasons[i] = ["another way than most requests, but it ended well", *reasons[i]]
 
 
 def detect(
@@ -626,9 +662,11 @@ def detect(
         if not (g.count / n >= CHRONIC_SHARE or g.count >= CHRONIC_MIN_COUNT):
             continue
         span = (g.indices[-1] - g.indices[0]) / max(n - 1, 1)
-        if span < CHRONIC_SPREAD:
+        if span < CHRONIC_SPREAD or _parts(g.indices, n) < EVERYWHERE:
             continue
-        if float(burst_mask[g.indices].mean()) > BURSTY:
+        if float(burst_mask[g.indices].mean()) > BURSTY and not (
+            group_sev[gi] >= 3 and _parts(g.indices, n) >= OFTEN
+        ):
             continue
         group_chronic[gi] = True
 
@@ -710,6 +748,14 @@ def detect(
         )
         _add_reasons(reasons, floor_reasons)
 
+    for gi in np.flatnonzero((group_sev == 5) | (group_sev == 6)).tolist():
+        g = registry.groups[gi]
+        if g.count > max(3, SELDOM * n) or not says_a_failure(g.template, g.representative.message):
+            continue
+        first = g.indices[0]  # one line tells it; how often it came is counted for the kind
+        scores[first] = max(scores[first], cfg.flag_threshold)
+        reasons[first] = [*reasons[first], MARKED_AS_INFO]
+
     # A warning that every tenth request has is part of how this program works. What is unusual
     # about such a line is its session, its rate or its numbers, and not that it is there.
     for gi, g in enumerate(registry.groups):
@@ -717,13 +763,22 @@ def detect(
             own = np.maximum(np.maximum(comp_s[g.indices], comp_p[g.indices]), comp_b[g.indices])
             scores[g.indices] = np.maximum(own, np.minimum(scores[g.indices], USUAL_STEP))
 
+    for g in registry.groups:
+        if only_counts(g.template):
+            scores[g.indices] = np.minimum(scores[g.indices], COUNTS)
+            for i in g.indices:
+                reasons[i] = [*reasons[i], "only says how often another line came"]
+
     scores, dump_lines, dump_note = collapse_dumps(entries, scores, flag_at=cfg.flag_threshold)
     for i in dump_lines:
         reasons[i] = [*reasons[i], "state printed along with a crash; the crash line is flagged"]
 
     if known is not None:
         # A line that is fine by itself can still be part of a request that went another way.
-        _apply_known(known, registry, scores, reasons, comp_s, comp_b, entries)
+        if known.ended_well:
+            alone = np.maximum(np.maximum(comp_n, comp_c), np.maximum(comp_b, comp_p))
+            _unusual_but_well(known.ended_well, scores, reasons, comp_s, alone, entries, cfg.flag_threshold)  # fmt: skip
+        _apply_known(known, registry, scores, reasons, comp_s, comp_b, entries, cfg.flag_threshold)
 
     threshold = cfg.flag_threshold
     if cfg.auto_threshold:

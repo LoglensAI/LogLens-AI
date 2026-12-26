@@ -80,15 +80,17 @@ FAILURE_PATTERNS = [
     r"dead[ -]?lock",
     r"\bcannot\b",
     r"\bcan't\b",
+    r"\bcouldn't\b",
     r"could not",
     r"unable to",
     r"no space left",
     r"enospc",
     r"\bexpired\b",
+    r"\bnot expected\b",
     r"\blost\b",
     r"too many",
-    r"\bdown\b",
-    r"not responding",
+    r"(?<!shutting )(?<!shut )(?<!slow )(?<!count )(?<!going )\bdown\b|\bshutting down (?:due|because)\b|\bnot properly shut down\b",
+    r"not[ -]responding",
 ]
 _FAILURE_RE = re.compile("|".join(FAILURE_PATTERNS))
 
@@ -116,8 +118,8 @@ def has_catastrophe(message: str) -> bool:
 # One of these is in everything that _FAILURE_RE finds. Looking for them is much quicker, and long
 # messages (a whole JSON document in a line) are common.
 _MAYBE_A_FAILURE = (
-    "fail", "out", "exhaust", "declin", "denied", "refus", "reject", "crash", "abort", "oom",
-    "unreachable", "unavailable", "dead", "can", "could not", "unable to", "space", "enospc", "expired", "lost",
+    "fail", "out", "exhaust", "couldn't", "declin", "denied", "refus", "reject", "crash", "abort", "oom",
+    "unreachable", "unavailable", "dead", "can", "could not", "unable to", "space", "enospc", "expired", "lost", "not expected",
     "too many", "down", "responding",
 )  # fmt: skip
 
@@ -151,6 +153,19 @@ def is_settled(message: str) -> bool:
     """Says itself that it is over: "3 errors detected and corrected", "connection restored"."""
     text = message.lower()
     return bool(_SETTLED_RE.search(text)) and not _NOT_SETTLED_RE.search(text)
+
+
+_COUNTS_RE = re.compile(
+    r"\bpreviously skipped \S{1,20} similar messages?\b|\blast message repeated \S{1,20} times?\b"
+    r"|\bsuppressed \S{1,20} (?:similar )?(?:messages?|callbacks?|lines?)\b|\b\S{1,20} (?:messages?|callbacks?|lines?) suppressed\b"
+    r"|\brepeated \S{1,20} times?\W*$"
+)
+
+
+def only_counts(message: str) -> bool:
+    """Says how often another line came, and not what happened: "last message repeated 3 times"."""
+    text = message.lower()
+    return any(w in text for w in ("repeated", "suppressed", "skipped")) and bool(_COUNTS_RE.search(text))  # fmt: skip
 
 
 @dataclass(frozen=True)

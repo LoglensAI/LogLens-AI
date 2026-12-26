@@ -52,19 +52,26 @@ class _Source:
     """The store on this computer, or the server in LOGLENS_URL."""
 
     def __init__(self) -> None:
-        self.url = os.environ.get("LOGLENS_URL", "").rstrip("/")
+        self.servers = _net.Servers(os.environ.get("LOGLENS_URL", ""))
         if not self.url:
             from loglens.infrastructure.log_store import LogStore
 
             self.store = LogStore()
 
+    @property
+    def url(self) -> str:
+        return str(self.servers)
+
     def _ask(self, path: str, **args: Any) -> dict[str, Any]:
         headers = {}
         if os.environ.get("LOGLENS_TOKEN"):
             headers["Authorization"] = f"Bearer {os.environ['LOGLENS_TOKEN']}"
-        url = f"{self.url}{path}?{urlencode(args)}"
+
+        def request(url: str) -> urllib.request.Request:
+            return urllib.request.Request(f"{url}{path}?{urlencode(args)}", headers=headers)
+
         try:
-            with _net.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as answer:
+            with self.servers.ask(request, timeout=60) as answer:
                 return json.loads(answer.read())
         except urllib.error.HTTPError as exc:
             try:

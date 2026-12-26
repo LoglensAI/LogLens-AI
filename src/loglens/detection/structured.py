@@ -11,11 +11,12 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from loglens.detection.templates import plain
 from loglens.domain.severity import SEVERITY_RANK, canonical_level
 
-_WHEN = ("timestamp", "time", "@timestamp", "ts", "@t", "asctime", "datetime", "date", "timeunixnano", "observedtimestamp", "eventtime")  # fmt: skip
+_WHEN = ("timestamp", "time", "@timestamp", "ts", "@t", "asctime", "datetime", "date", "timeunixnano", "observedtimestamp", "eventtime", "__realtime_timestamp", "t")  # fmt: skip
 _LEVEL = ("level", "severity", "levelname", "lvl", "loglevel", "log.level", "severitytext", "severity_text", "@l", "level_name", "priority")  # fmt: skip
-_WHO = ("service", "service.name", "service_name", "app", "application", "logger", "logger_name", "loggername", "component", "target", "category", "module")  # fmt: skip
+_WHO = ("service", "service.name", "service_name", "app", "application", "logger", "logger_name", "loggername", "component", "target", "category", "module", "sourcecontext", "syslog_identifier", "_systemd_unit", "log.logger")  # fmt: skip
 _OWN_NAME = {"pid", "hostname", "levelname", "v"}  # with these "name" is the program's own name
 _WHAT = ("message", "msg", "@m", "event", "body", "log", "text", "@mt", "short_message", "err_msg", "errormessage")  # fmt: skip
 _FAILED = ("error", "err", "exception", "error.message", "exc_info", "@x", "exc", "error_message")  # fmt: skip
@@ -79,8 +80,12 @@ def _failure(value: Any) -> str:
     lines = [x for x in value.strip().splitlines() if x.strip()]
     if not lines:
         return ""
-    # Python writes the exception at the end of a stack trace, the others at the beginning.
-    return (lines[-1] if lines[0].startswith("Traceback") else lines[0]).strip()[:_LONGEST]
+    # Python writes the exception behind a stack trace, the others before it. Its text can have
+    # several lines, of which the first says most, and one exception can lead to the next.
+    begins = [i for i, x in enumerate(lines) if x.startswith("Traceback (most recent call last)")]
+    if begins:
+        lines = [x for x in lines[begins[-1] + 1 :] if x[:1] not in " \t"] or lines[-1:]
+    return lines[0].strip()[:_LONGEST]
 
 
 def _when(value: Any) -> str:
@@ -128,6 +133,7 @@ def read(data: dict[str, Any], line: str) -> tuple[str, str | None, str, str]:
     code = _number(status) or 0
     code = code if 100 <= code < 600 else 0
     text = said if isinstance(said, str) else "" if said is None else json.dumps(said)
+    text = plain(text)
     if code >= 500 and level in (None, "INFO", "DEBUG"):  # "request completed", but how
         level = "CRITICAL" if code in (503, 504) else "ERROR"
         text = f"{text} (status {code})" if text else ""

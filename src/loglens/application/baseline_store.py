@@ -154,6 +154,7 @@ def update_baseline(
     news = _is_news(before.get("part"), times)
     return {
         "schema": SCHEMA,
+        **{k: before[k] for k in ("endings", "asked") if k in before},
         **_parts(before, entries if news else (), times),
         "templates": {k: int(round(v)) for k, v in templates.items()},
         "total": int(round(total)),

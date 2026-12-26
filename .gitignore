@@ -54,3 +54,6 @@ diag_slice.py
 rca-report.html
 test.patch
 dist-packages/
+
+# Public logs that scripts/real_accuracy.py and live_accuracy.py download
+benchmarks/real/

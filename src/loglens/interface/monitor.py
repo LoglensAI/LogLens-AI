@@ -8,6 +8,7 @@ import sys
 import threading
 import traceback
 
+from loglens import _net
 from loglens.detection.culprit import diagnose
 from loglens.detection.detector import get_severity
 from loglens.domain.models import Anomaly, LogEntry
@@ -93,6 +94,7 @@ class Monitor:
         self._min_sev = _sev(min_alert_level)
         self._stopped = False
         self._q: queue.Queue[Anomaly | None]
+        _net.look_up_proxies()
         self._start()
         if hasattr(os, "register_at_fork"):  # gunicorn, celery: a fork does not take threads along
             os.register_at_fork(after_in_child=lambda: None if self._stopped else self._start())

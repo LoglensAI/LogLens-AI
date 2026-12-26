@@ -1,0 +1,138 @@
+[
+ {
+  "name": "python chained",
+  "text": "Traceback (most recent call last):\n  File \"/srv/shop/db.py\", line 12, in get\n    return pool.take()\n  File \"/usr/lib/python3.12/site-packages/psycopg/pool.py\", line 200, in take\n    raise PoolTimeout(\"no connection\")\npsycopg.PoolTimeout: no connection\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/flask/app.py\", line 1484, in run\n    rv = self.dispatch()\n  File \"/srv/shop/orders.py\", line 88, in checkout\n    raise OrderError(\"cannot price order\") from exc\nshop.errors.OrderError: cannot price order",
+  "error": "PoolTimeout",
+  "file": "db.py",
+  "line": 12,
+  "kind": "timeout"
+ },
+ {
+  "name": "java",
+  "text": "java.lang.IllegalStateException: cannot charge card\n\tat org.springframework.web.servlet.DispatcherServlet.doDispatch(DispatcherServlet.java:1067)\n\tat com.acme.pay.CardService.charge(CardService.java:142)\nCaused by: java.net.ConnectException: Connection refused\n\tat java.base/sun.nio.ch.Net.connect(Net.java:579)\n\tat com.acme.pay.BankClient.open(BankClient.java:77)\n\tat com.acme.pay.CardService.charge(CardService.java:138)\n\t... 8 more\n",
+  "error": "ConnectException",
+  "file": "BankClient.java",
+  "line": 77,
+  "kind": "refused"
+ },
+ {
+  "name": "node",
+  "text": "TypeError: Cannot read properties of undefined (reading 'total')\n    at Layer.handle (/app/node_modules/express/lib/router/layer.js:95:5)\n    at priceOf (/app/src/cart/price.ts:41:19)\n    at async checkout (/app/src/routes/checkout.ts:17:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:95:5)",
+  "error": "TypeError",
+  "file": "price.ts",
+  "line": 41,
+  "kind": "nothing"
+ },
+ {
+  "name": "firefox",
+  "text": "TypeError: cart is undefined\npriceOf@https://shop.example.com/static/app.js:41:19\ncheckout@https://shop.example.com/static/app.js:77:3",
+  "error": "TypeError",
+  "file": "app.js",
+  "line": 41,
+  "kind": "nothing"
+ },
+ {
+  "name": "go",
+  "text": "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x18 pc=0x4a2b3c]\n\ngoroutine 34 [running]:\nmain.(*Server).charge(0x0, {0xc000010250, 0x5})\n\t/srv/pay/server.go:57 +0x3c\nmain.(*Server).handlePay(0xc0000b2000, {0x7c5a80, 0xc0000d2000}, 0xc0000ec000)\n\t/srv/pay/server.go:31 +0x115\nnet/http.HandlerFunc.ServeHTTP(0xc000012345, {0x7c5a80, 0xc0000d2000}, 0xc0000ec000)\n\t/usr/local/go/src/net/http/server.go:2136 +0x29",
+  "error": "panic",
+  "file": "server.go",
+  "line": 57,
+  "kind": "nothing"
+ },
+ {
+  "name": "csharp",
+  "text": "System.NullReferenceException: Object reference not set to an instance of an object.\n   at Shop.Pricing.PriceService.Total(Cart cart) in /src/Shop/Pricing/PriceService.cs:line 42\n   at Shop.Api.OrdersController.Post(OrderDto dto) in /src/Shop/Api/OrdersController.cs:line 18\n   at Microsoft.AspNetCore.Mvc.Infrastructure.ActionMethodExecutor.Execute(Object controller)",
+  "error": "NullReferenceException",
+  "file": "PriceService.cs",
+  "line": 42,
+  "kind": "nothing"
+ },
+ {
+  "name": "csharp inner",
+  "text": "System.InvalidOperationException: could not save\n ---> Npgsql.NpgsqlException (0x80004005): Failed to connect to 10.0.0.5:5432\n ---> System.Net.Sockets.SocketException (111): Connection refused\n   at Npgsql.Internal.NpgsqlConnector.Connect(NpgsqlTimeout timeout)\n   at Shop.Data.Store.Open() in C:\\src\\Shop\\Data\\Store.cs:line 77\n   --- End of inner exception stack trace ---\n   at Shop.Api.OrdersController.Post(OrderDto dto) in C:\\src\\Shop\\Api\\OrdersController.cs:line 18",
+  "error": "SocketException",
+  "file": "Store.cs",
+  "line": 77,
+  "kind": "refused"
+ },
+ {
+  "name": "ruby",
+  "text": "/srv/shop/app/models/cart.rb:23:in `total': undefined method `price' for nil:NilClass (NoMethodError)\n\tfrom /srv/shop/app/controllers/orders_controller.rb:12:in `create'\n\tfrom /usr/local/bundle/gems/actionpack-7.0.4/lib/action_controller/metal/basic_implicit_render.rb:6:in `send_action'",
+  "error": "NoMethodError",
+  "file": "cart.rb",
+  "line": 23,
+  "kind": "nothing"
+ },
+ {
+  "name": "php",
+  "text": "PHP Fatal error:  Uncaught Error: Call to a member function getPrice() on null in /var/www/shop/src/Cart.php:58\nStack trace:\n#0 /var/www/shop/src/OrderController.php(21): Shop\\Cart->total()\n#1 /var/www/shop/vendor/symfony/http-kernel/HttpKernel.php(163): Shop\\OrderController->create()\n#2 {main}\n  thrown in /var/www/shop/src/Cart.php on line 58",
+  "error": "Error",
+  "file": "Cart.php",
+  "line": 58,
+  "kind": "nothing"
+ },
+ {
+  "name": "rust",
+  "text": "thread 'main' panicked at src/cart.rs:27:14:\ncalled `Option::unwrap()` on a `None` value\nstack backtrace:\n   0: rust_begin_unwind\n             at /rustc/9fc6b431/library/std/src/panicking.rs:665:5\n   1: core::panicking::panic_fmt\n             at /rustc/9fc6b431/library/core/src/panicking.rs:74:14\n   2: shop::cart::total\n             at ./src/cart.rs:27:14\n   3: shop::main\n             at ./src/main.rs:9:5",
+  "error": "panic",
+  "file": "cart.rs",
+  "line": 27,
+  "kind": "nothing"
+ },
+ {
+  "name": "cpp gdb",
+  "text": "Program terminated with signal SIGSEGV, Segmentation fault.\n#0  0x000055555555513d in total (cart=0x0) at src/cart.c:14\n#1  0x0000555555555172 in main () at src/main.c:9",
+  "error": "SIGSEGV",
+  "file": "cart.c",
+  "line": 14,
+  "kind": "crash"
+ },
+ {
+  "name": "asan",
+  "text": "==123==ERROR: AddressSanitizer: heap-use-after-free on address 0x602000000010\n    #0 0x4f7a1b in Cart::total() /src/shop/cart.cpp:33:12\n    #1 0x4f7c22 in main /src/shop/main.cpp:12:5\n    #2 0x7f1 in __libc_start_main /build/glibc/csu/../csu/libc-start.c:308:16",
+  "error": "heap-use-after-free",
+  "file": "cart.cpp",
+  "line": 33,
+  "kind": "crash"
+ },
+ {
+  "name": "elixir",
+  "text": "** (KeyError) key :price not found in: %{name: \"tea\"}\n    (shop 0.1.0) lib/shop/cart.ex:14: Shop.Cart.total/1\n    (phoenix 1.7.2) lib/phoenix/router.ex:430: Phoenix.Router.__call__/5",
+  "error": "KeyError",
+  "file": "cart.ex",
+  "line": 14,
+  "kind": "missing"
+ },
+ {
+  "name": "dart",
+  "text": "Unhandled Exception: Null check operator used on a null value\n#0      CartPage.total (package:shop/cart_page.dart:41:22)\n#1      StatefulElement.build (package:flutter/src/widgets/framework.dart:5080:27)",
+  "error": "Exception",
+  "file": "cart_page.dart",
+  "line": 41,
+  "kind": "nothing"
+ },
+ {
+  "name": "assert",
+  "text": "shop: src/cart.c:14: total: Assertion `cart != NULL' failed.",
+  "error": "Assertion failed",
+  "file": "cart.c",
+  "line": 14,
+  "kind": "check"
+ },
+ {
+  "name": "perl",
+  "text": "Can't call method \"price\" on an undefined value at /srv/shop/cart.pl line 23.",
+  "error": "",
+  "file": "cart.pl",
+  "line": 23,
+  "kind": "nothing"
+ },
+ {
+  "name": "kotlin",
+  "text": "Exception in thread \"main\" kotlin.KotlinNullPointerException\n\tat com.acme.shop.Cart.total(Cart.kt:19)\n\tat com.acme.shop.MainKt.main(Main.kt:7)",
+  "error": "KotlinNullPointerException",
+  "file": "Cart.kt",
+  "line": 19,
+  "kind": "nothing"
+ }
+]

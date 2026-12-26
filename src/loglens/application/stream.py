@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from loglens.application import teaching
+from loglens.application.explained import explain_alert, fold
 from loglens.detection.forms import with_levels_as_letters
 from loglens.detection.judge import Judge, Kind, base_score
 from loglens.detection.normal import Normal
@@ -33,19 +34,49 @@ MAX_FORMS = 50_000
 SAMPLE = 1_500  # lines of the closer look
 ALIKE = 12  # of one form in the sample, per batch
 
+ENOUGH = SAMPLE // 4  # lines that are worth a look even if all of them are of known kinds
+ALL_SAMPLES, LEAST = 60_000, 200  # lines of all programs together, and of each
+AGAIN = 300.0  # seconds, for the few lines of a quiet program
+
+_OUR_ALERT = b'"reasons": ['
+
+
+class Turns:
+    """The closer looks of all programs together get a quarter of one processor core. With hundreds of
+    programs each waits for its turn, and who has waited longest is next."""
+
+    def __init__(self, share: float = 0.25) -> None:
+        self._rest = 1 / share - 1
+        self._free_at = 0.0
+        self._waiting: OrderedDict[int, float] = OrderedDict()  # who -> when it asked last
+
+    def mine(self, who: int) -> bool:
+        now = time.monotonic()
+        self._waiting[who] = now  # keeps its place
+        while (first := next(iter(self._waiting))) != who and now - self._waiting[first] > 10:
+            del self._waiting[first]  # it has nothing to look at any more
+        return now >= self._free_at and first == who
+
+    def done(self, who: int, took: float) -> None:
+        self._waiting.pop(who, None)
+        self._free_at = time.monotonic() + self._rest * took
+
 
 class StreamWatch:
     def __init__(
         self, clock: Callable[[], float] = time.monotonic, deeper: bool = True,
         model: LogModel | None = None, normal: Normal | None = None,
         taught: Callable[[], Taught] | None = teaching.current, app: str = "",
+        turns: Turns | None = None,
     ):  # fmt: skip
+        self._turns, self._news = turns, False
         self._clock, self._deeper = clock, deeper
         self.judge = Judge(clock, model=model, normal=normal, taught=taught, app=app)
         self._forms: OrderedDict[bytes, Kind] = OrderedDict()
         self._fmt: str | None = None
         self._layout: dict = {}
         self._known = normal.layout if normal is not None else None
+        self._remembers = normal is not None and bool(normal.kinds)
         self._sample: deque[tuple[LogEntry, Kind]] = deque(maxlen=SAMPLE)
         self._next_look, self._looked = 0.0, -math.inf
         self._fresh = 0
@@ -53,7 +84,18 @@ class StreamWatch:
 
     def feed(self, blob: bytes) -> list[Anomaly]:
         """Lines, separated by line breaks."""
+        if _OUR_ALERT in blob:
+            # A program that prints the alerts it gets from LogLens: telling these again would
+            # make more of them for ever.
+            blob = b"\n".join(b"" if _OUR_ALERT in x and b'"score": ' in x else x for x in blob.split(b"\n"))  # fmt: skip
         lines = blob.split(b"\n")
+        traces: dict[int, str] = {}
+        for one, (begin, end) in fold(blob, lines).items():  # one error, not sixty lines
+            traces[one] = b"\n".join(lines[begin:end]).decode("utf-8", "replace")
+            lines[begin:one] = [b""] * (one - begin)
+            lines[one + 1 : end] = [b""] * (end - one - 1)
+        if traces:
+            blob = b"\n".join(lines)
         forms = _IDS.sub(b"0", with_levels_as_letters(blob)).split(b"\n")
         if self._fmt is None:
             self._sniff(lines)
@@ -77,6 +119,7 @@ class StreamWatch:
                     continue
                 if kind is None:
                     kind = judge.kind(e)
+                    self._news |= not kind.count
                     self._forms[form] = kind
                     if len(self._forms) > MAX_FORMS:
                         self._forms.popitem(last=False)
@@ -88,7 +131,7 @@ class StreamWatch:
         self.total += len(lines)
         for i in sorted(read):
             judge.measure(read[i][1], read[i][0], now, out)
-        self._sessions(lines, forms, now)
+        self._sessions(lines, forms, read, now)
         if self._deeper:
             newest = [read[i] for i in sorted(read)[-SAMPLE:]]
             self._sample.extend(newest)
@@ -96,7 +139,16 @@ class StreamWatch:
             self._look(now, out)
         judge.look_at_sessions(now, out)
         judge.tick(now, out)
+        place = {id(e): i for i, (e, _k) in read.items()} if out else {}
+        for a in out:
+            i = place.get(id(a.entry), -1)
+            explain_alert(a, traces[i] if i in traces else "")
         return out
+
+    def keep(self, lines: int) -> None:
+        """For the closer look, so many of the newest lines."""
+        if self._sample.maxlen != lines:
+            self._sample = deque(self._sample, maxlen=lines)
 
     def normal(self, name: str = "") -> Normal:
         out = Normal.of(self.judge, name)
@@ -112,18 +164,20 @@ class StreamWatch:
         self.judge.tick(now, out)
         return out
 
-    def _sessions(self, lines: list[bytes], forms: list[bytes], now: float) -> None:
+    def _sessions(
+        self, lines: list[bytes], forms: list[bytes], read: dict[int, tuple[LogEntry, Kind]], now: float
+    ) -> None:  # fmt: skip
         """A session needs all of its lines, not a sample of them."""
         watch = self.judge.sessions
         if watch is None:
             return
-        for line, form in zip(lines, forms, strict=True):
+        for i, form in enumerate(forms):
             kind = self._forms.get(form)
             if kind is None:
                 continue
             if watch.skips():
                 continue
-            e = self._entry(line)
+            e = read[i][0] if i in read else self._entry(lines[i])
             if e is not None:
                 weight = base_score(kind.severity) if kind.severity <= 3 or kind.failing else 0.0
                 watch.add(e, template_key(e.message), now, weight)
@@ -133,6 +187,8 @@ class StreamWatch:
         self._fmt, sure, self._layout = sniff_format(texts) if texts else ("PLAINTEXT", 0.0, {})
         if self._fmt == "GENERIC" and self._known is not None:
             self._layout = self._known  # as before the restart, or old kinds would look new
+        elif self._remembers and self._layout.get("line"):
+            self._fmt, sure, self._layout = sniff_format(texts, learn=False)
         if len(texts) < 20 and sure < 0.8:
             self._forms.clear()  # too little to be sure; decided again with the next lines
 
@@ -146,6 +202,11 @@ class StreamWatch:
         few = self._fresh < 50  # a quiet program: look less often, and at less
         if few and now - self._looked < 15:
             return
+        if not self._news and self._fresh < ENOUGH and now - self._looked < AGAIN:
+            return  # more of the same
+        if self._turns is not None and not self._turns.mine(id(self)):
+            return
+        self._news = False
         fresh, self._fresh, self._looked = min(self._fresh, len(self._sample)), 0, now
         started = time.perf_counter()
         newest = list(self._sample)[-300 if few else 0 :]
@@ -157,4 +218,7 @@ class StreamWatch:
             now,
             out,
         )
-        self._next_look = now + max(2.0, 4 * (time.perf_counter() - started))
+        took = time.perf_counter() - started
+        self._next_look = now + max(2.0, 4 * took)
+        if self._turns is not None:
+            self._turns.done(id(self), took)

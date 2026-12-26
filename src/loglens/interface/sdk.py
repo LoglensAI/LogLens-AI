@@ -59,7 +59,7 @@ class Client:
         self, app: str, *, url: str = "", token: str = "", release: str = "", environment: str = "",
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ):  # fmt: skip
-        self.app, self.url, self.token = app, url.rstrip("/"), token
+        self.app, self.servers, self.token = app, _net.Servers(url), token
         self.release, self.environment, self.on_event = release, environment, on_event
         self.metrics = Metrics(job=app, instance=f"{socket.gethostname()}:{os.getpid()}")
         self.lost = 0
@@ -69,7 +69,13 @@ class Client:
         self._lock = threading.Lock()
         self._store: Any = None
         self._stop = threading.Event()
+        _net.look_up_proxies()
         self._start()
+
+    @property
+    def url(self) -> str:
+        """The address of the server in use; empty without one."""
+        return str(self.servers)
 
     def _start(self) -> None:
         self._thread = threading.Thread(target=self._work, daemon=True, name="loglens-sdk")
@@ -189,8 +195,11 @@ class Client:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         body = json.dumps(data, default=str).encode()
-        request = urllib.request.Request(self.url + path, data=body, headers=headers)
-        with _net.urlopen(request, timeout=5) as answer:
+
+        def request(url: str) -> urllib.request.Request:
+            return urllib.request.Request(url + path, data=body, headers=headers)
+
+        with self.servers.ask(request, timeout=5) as answer:
             answer.read(1_000)
 
     def close(self, wait: float = 3.0) -> None:
@@ -203,6 +212,9 @@ class Client:
         self._thread.join(wait)
         self._stop.set()
         self._push()
+        if self._store is not None:
+            self._store.close()
+            self._store = None
 
 
 # --------------------------------------------------------------------------- #

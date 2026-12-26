@@ -27,6 +27,7 @@ LONGEST = 1_000  # letters of a pattern
 MOST_WORDS = 5_000
 LONGEST_CHOICE = 50_000  # the same for a|b|c: Grafana sends the names of all your containers
 STEPS = 1_500  # parts of a pattern, with x{20} as twenty
+STEPS_TOGETHER = 10_000  # of all patterns of one search: many big ones take seconds to read
 WORK = 10_000_000  # new things to find out for one pattern; a normal one needs a few thousand
 _KEPT = 1_000  # states that are remembered
 
@@ -434,6 +435,19 @@ def _spell(items: Any) -> list[list[int]] | None:
             return None
         out = [a + b for a in out for b in more]
     return out
+
+
+class Together:
+    """Counts what the patterns of one search need. One is never too much, hundreds can be."""
+
+    def __init__(self) -> None:
+        self._left = STEPS_TOGETHER
+
+    def add(self, pattern: Pattern) -> Pattern:
+        self._left -= max(10, len(pattern._program), len(pattern.pattern) // 50)
+        if self._left < 0:
+            raise ValueError("the regular expressions of this search are too big together")
+        return pattern
 
 
 def compile_text(pattern: str, *, ignore_case: bool = False) -> Pattern:

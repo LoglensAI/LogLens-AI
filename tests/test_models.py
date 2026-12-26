@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import pickle
 import random
+import re
 
 import numpy as np
 import pytest
@@ -146,7 +147,7 @@ def test_names_stay_in_the_folder(name):
 def test_the_whole_way_on_the_command_line(tmp_path):
     log = labelled(tmp_path / "shop.log")
     out = loglens("train", log)
-    assert out.exit_code == 0 and "F1           1.000" in out.output, out.output
+    assert out.exit_code == 0 and re.search(r"F1 +\d.\d+ +1\.000", out.output), out.output
     new = tmp_path / "new.log"
     new.write_text("".join(f"{e.raw}\n" for e in shop(300, 5)[0]))
     found = json.loads(loglens("analyze", new, "--model", "shop", "--format", "json").output)
@@ -187,11 +188,11 @@ def test_any_log_with_a_list_of_problems(tmp_path):
     assert loglens("train", log, "--problems", problems).exit_code == 2
 
 
-def test_a_log_without_labels_is_not_learned(tmp_path):
+def test_a_log_without_labels_says_what_is_missing(tmp_path):
     log = tmp_path / "a.log"
     log.write_text("2026-01-01 INFO x\n" * 20)
     out = loglens("train", log)
-    assert out.exit_code == 1 and "--problems" in out.output
+    assert out.exit_code == 0 and "Not switched on" in out.output
 
 
 def test_training_reads_lines_as_analyze_does(tmp_path, monkeypatch):
@@ -210,13 +211,13 @@ def test_training_reads_lines_as_analyze_does(tmp_path, monkeypatch):
     (tmp_path / "problems.txt").write_text("asked twice\n")
     monkeypatch.chdir(tmp_path)
     run = lambda *a: CliRunner().invoke(app, list(a)).output  # noqa: E731
-    assert "100.0%" in run("train", "shop.log", "--problems", "problems.txt", "--name", "shop")
+    assert "none left" in run("train", "shop.log", "--problems", "problems.txt", "--name", "shop")
     out = run("analyze", "shop.log", "--model", "shop", "--no-learn")
     assert "never saw" not in out and "50 times" in out and out.count("declined") == 1
     # Without a model nothing stands out, but errors that are always there are not kept secret.
     for mode in ([], ["--turbo"]):
         out = run("analyze", "shop.log", "--no-learn", *mode)
-        assert "Nothing unusual" in out and "50 error lines of 1 kind" in out
+        assert "Nothing unusual" in out and "100 lines of 2 kinds of failures" in out
     assert "newsletter" in run("analyze", "shop.log", "--no-learn", "-v")
     with open("shop.log", "a") as f:
         f.write("2026-12-20 15:10:00 FATAL db disk is full, database stopped\n" * 3)
@@ -248,3 +249,95 @@ def test_a_failure_of_a_new_kind_is_not_missed(monkeypatch):
     flagged, _sure, new = model.predict(later)
     assert flagged[-2:].tolist() == new[-2:].tolist() == [True, False] and flagged.sum() == 1
     assert not strict.predict(later)[0].any()
+
+
+def _shop_log(n: int, start: int = 0) -> tuple[list[LogEntry], np.ndarray]:
+    rows, y = [], []
+    for i in range(start, start + n):
+        text, bad = f"order {i} paid in {20 + i % 7} ms", 0
+        if i % 40 == 0:
+            text, bad = f"card of order {i} declined by the bank, asked twice", 1
+        elif i % 25 == 0:
+            text = f"newsletter {i} not sent, mailbox is full"
+        rows.append(LogEntry(level="ERROR" if text[0] in "cn" else "INFO", message=text, raw=f"{i} {text}"))  # fmt: skip
+        y.append(bad)
+    return rows, np.array(y)
+
+
+def test_a_model_that_does_not_help_is_not_switched_on(tmp_path):
+    e, y = _shop_log(3000)
+    model = LogModel.train(e, y)
+    assert model.info.f1 > model.info.before
+    assert (
+        model.info.test["fp"]
+        == model.info.test["fn"]
+        == 0
+        < model.info.before_test["fn"] + model.info.before_test["fp"]
+    )
+    registry = Registry(tmp_path / "m")
+    model.info.before = 1.0
+    model.info.f1 = 0.4
+    done = registry.add("shop", model, e, y)
+    assert not done.used and "without it" in done.why
+    with pytest.raises(LogLensError, match="not switched on"):
+        registry.load("shop")
+    registry.use("shop", 1)
+    assert registry.load("shop").info.f1 == 0.4
+
+
+def test_training_again_is_not_compared_on_lines_that_the_old_version_learned(tmp_path):
+    registry = Registry(tmp_path / "m")
+    e, y = _shop_log(3000)
+    first = LogModel.train(e, y)
+    first.info.f1 = 0.9
+    registry.add("shop", first, e, y)
+    again = LogModel.train(e, y)  # the same lines: the two tests are compared
+    assert registry.add("shop", again, e, y).used
+    more, z = _shop_log(200, 3000)  # nearly all of it was learned from before: nothing to compare
+    again = LogModel.train(e + more, np.append(y, z))
+    assert registry._on_later_part(registry.load("shop"), again, e + more, np.append(y, z)) is None
+    new, z = _shop_log(4000, 5000)
+    assert registry._on_later_part(registry.load("shop"), LogModel.train(new, z), new, z) == 1.0
+
+
+def test_harmless_families_do_not_hide_a_failure():
+    rows, y = [], []
+    for i in range(600):
+        for text, level, bad in (
+            (f"order {i} paid", "INFO", 0),
+            (f"sensors: ERROR no reading from fan {i % 9}", "ERROR", 0),
+            (f"sensors: failed to open bus {i % 5} for polling", "ERROR", 0),
+            (f"db: connected to replica {i}", "INFO", 0),
+            (f"db: pool has {i} members", "INFO", 0),
+            (f"card of order {i} declined by the bank", "ERROR", 1),
+        ):
+            rows.append(LogEntry(level=level, message=text, raw=text))
+            y.append(bad)
+    model = LogModel.train(rows, np.array(y), test=False)
+    assert model.harmless == {"sensors:"}
+    told = lambda text: model.verdict(LogEntry(level="ERROR", message=text, raw=text), 0.9)  # noqa: E731
+    assert told("sensors: invalid checksum in table seven of the chip") is False
+    assert told("sensors: no space left on device") is None
+    assert told("db: connection refused by the primary server") is None
+    again = LogModel.from_arrays(model.to_arrays())
+    assert again.harmless == model.harmless and again.shapes == model.shapes
+
+
+def test_sessions_of_a_new_shape_are_left_to_the_detector():
+    rows, y = [], []
+    for i in range(400):
+        bad = i % 10 == 0
+        steps = [
+            "begins",
+            "reads the basket",
+            "asks the bank",
+            "bank says no" if bad else "is paid",
+        ]
+        for s in steps:
+            rows.append(LogEntry(level="INFO", message=f"blk_{i + 10_000} {s}", raw=s))
+            y.append(int(bad))
+    model = LogModel.train(rows, np.array(y), test=False)
+    assert model.info.kind == "sessions" and model.shapes
+    new = ["<id> begins", "something else entirely"]
+    sure = model.judge_sessions([new, new], [0.1, 0.9])
+    assert sure[0] == 0.0 and sure[1] >= model.info.threshold

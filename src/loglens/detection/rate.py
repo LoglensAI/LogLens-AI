@@ -30,6 +30,9 @@ import numpy as np
 
 from loglens.detection.templates import parse_timestamp, template_key
 from loglens.domain.models import LogEntry
+from loglens.domain.severity import get_severity
+
+HEALTHY = 30  # lines in a minute that are a burst of a line below WARN
 
 
 def _epoch(e: LogEntry) -> float:
@@ -91,6 +94,8 @@ def rate_burst_scores(
         for i, e in enumerate(entries):
             by_template[template_key(e.message or "")].append(i)
 
+    known = ts[~np.isnan(ts)]
+    slots, traffic = np.unique(np.floor(known / window_s).astype(np.int64), return_counts=True)
     max_gap = window_s / burst_min
     bursts = 0
     for idxs in by_template.values():
@@ -106,7 +111,11 @@ def rate_burst_scores(
         ia, tv = ia[order], tv[order]
 
         slot = np.floor(tv / window_s).astype(np.int64)
-        _uniq, inv, counts = np.unique(slot, return_inverse=True, return_counts=True)
+        uniq, inv, counts = np.unique(slot, return_inverse=True, return_counts=True)
+        # With ten times as many requests, ten times as many lines of each kind are no news.
+        rest = traffic[np.searchsorted(slots, uniq)] - counts
+        typical = float(np.median(rest))
+        growth = np.maximum(1.0, rest / typical) if typical >= 10 else np.ones(len(counts))
         median = float(np.median(counts))
         log_counts = np.log1p(counts)
         log_med = float(np.median(log_counts))
@@ -115,7 +124,10 @@ def rate_burst_scores(
             z = np.full(counts.shape, np.inf)
         else:
             z = 0.6745 * (log_counts - log_med) / log_mad
-        hot_slot = (counts >= burst_min) & (counts >= factor * median) & (z >= z_cut)
+        # Twelve logins in a minute instead of one are no news: a line that its program does not
+        # call a warning must come much more often than that.
+        least = HEALTHY if get_severity(entries[ia[0]].level) > 4 else burst_min
+        hot_slot = (counts >= least) & (counts >= factor * median * growth) & (z >= z_cut)
         if not hot_slot.any() or hot_slot.sum() > max_burst_share * len(counts):
             continue
 

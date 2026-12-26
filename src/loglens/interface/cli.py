@@ -1,4 +1,5 @@
 import asyncio
+import codecs
 import errno
 import functools
 import io
@@ -9,6 +10,7 @@ import re
 import signal
 import sys
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
 from urllib.error import URLError
@@ -21,7 +23,7 @@ from rich.table import Table
 
 from loglens import __version__
 from loglens._policy import PolicyError
-from loglens._vault import DamagedError, KeyFileError, VaultError
+from loglens._vault import DamagedError, FolderError, KeyFileError, VaultError
 from loglens.detection.filetype import InvalidSourceError
 from loglens.detection.grouping import program
 from loglens.detection.shown import is_shown as _keep_info_anomaly
@@ -32,6 +34,7 @@ from loglens.domain.severity import (
 )
 from loglens.interface import (
     agent_cmd,
+    alerts_cmd,
     debug_cmd,
     dev_cmd,
     doctor_cmd,
@@ -123,6 +126,7 @@ if TYPE_CHECKING:
     from loglens.application.problems import (
         SESSION,
         Problem,
+        is_failure,
         left_out,
         problems_of,
         remember,
@@ -146,6 +150,7 @@ def _load():
     from loglens.application.problems import (  # noqa: F401
         SESSION,
         Problem,
+        is_failure,
         left_out,
         problems_of,
         remember,
@@ -369,6 +374,14 @@ async def _collect_entries(
     return entries, line_count, fmt or "PLAINTEXT", confidence, layout
 
 
+def _facts_of(members: Sequence[Any], g: Any) -> dict[str, Any]:
+    from loglens.application.explained import facts
+
+    texts = [getattr(m, "raw", "") or "" for m in list(members)[:20]]
+    text = next((t for t in texts if "\n" in t), "") or g.sample
+    return facts(text, g.sample, g.level)
+
+
 def _family_item(
     g, members: list, line_of: dict[int, int], rmap: dict | None = None
 ) -> dict[str, Any]:
@@ -437,6 +450,7 @@ def _family_item(
         "trace_kind": _d.trace_kind,  # deep trace reconstruction only in `explain`
         "origin": _d.origin,  # your_code | dependency | upstream_service | system | unknown
         "origin_detail": _d.origin_detail,  # the specific package / service / signal
+        **_facts_of(members, g),  # failure: what kind it is, in plain words; stack: file and line
         "confidence": confidence,  # triage badge (blends score + routineness)
         "r_value": r_value,  # routineness 0..1 (higher = more routine); None if unknown
         "r_status": r_status,  # measured | partial(k/4) | unknown
@@ -958,6 +972,8 @@ def _run_parallel(
     model: str = "",
     sort_by: str = "severity",
     learn: bool = True,
+    profile: str = "",
+    state_dir: str = "",
 ) -> None:
     import time as _time
 
@@ -1004,11 +1020,12 @@ def _run_parallel(
             limit=limit,
             model=model,
             answers=known.taught.answers if known else (),
+            proved=known.proved if known else None,
             on_progress=progress,
             on_event=None,
         )
 
-    known = _what_is_known(None) if learn else None
+    known = _learned_without_lines(source, profile, state_dir) if learn else None
 
     # Retry with fewer workers on a total failure: halving concurrency roughly
     # halves peak memory, so an OOM-killed scan usually succeeds on the retry.
@@ -1098,6 +1115,7 @@ def _run_parallel(
         order=sort_by,
         lines=result["lines_parsed"], limit=result.get("display_limit", limit),
         note=f"Incident: {'; '.join(why)}" if incident else "",
+        always=[Problem(c["level"], c["sample"], c["count"], c["service"]) for c in result["constant"]],
     )  # fmt: skip
     _detail("Every part was judged on its own; --no-auto-scale judges the file as a whole.")
 
@@ -1369,6 +1387,8 @@ def analyze(
             model="" if deep else model_path,
             sort_by=sort_by.strip().lower(),
             learn=learn,
+            profile=profile,
+            state_dir=state_dir,
         )
         return
 
@@ -1382,6 +1402,7 @@ def analyze(
                 "(skips embeddings, timing & the model)[/dim]"
             )
             loop = asyncio.get_running_loop()
+            _known = _learned_without_lines(source, profile, state_dir) if learn else None
             with console.status("[bold magenta]⚡ Turbo scanning…[/bold magenta]", spinner="dots"):
                 res = await loop.run_in_executor(
                     None,
@@ -1389,7 +1410,7 @@ def analyze(
                         turbo_scan,
                         source,
                         workers=(eff_workers if eff_workers else None),
-                        known=_what_is_known(None) if learn else None,
+                        known=_known,
                     ),
                 )
             _detail(f"Workers: [bold]{res.workers}[/bold]")
@@ -1422,11 +1443,12 @@ def analyze(
                     always=[
                         Problem(t.level, t.sample, t.count, program(t.service))
                         for t in res.templates
-                        if not t.is_anomaly() and get_severity(t.level) <= 3
+                        if not t.is_anomaly() and is_failure(t.level, t.sample, t.template)
                         and not any(r.startswith("state printed") for r in t.reasons)
                     ],
                     verbose=verbose,
                 )  # fmt: skip
+                _say_taught(_known, False)
 
             rca_result = None
             rca_entries = []
@@ -1482,6 +1504,7 @@ def analyze(
                     "trace_kind": _d.trace_kind,
                     "origin": _d.origin,
                     "origin_detail": _d.origin_detail,
+                    **_facts_of([a], a),
                     "confidence": None,
                     "r_value": None,
                     "r_status": "unknown",
@@ -1547,6 +1570,7 @@ def analyze(
         _bkey = _bstore.baseline_key(source, profile)
         _sdir = state_dir or None
         _baseline, learning = _what_was_learned(_bkey, _sdir) if learn else (None, False)
+        _known = _what_is_known(_baseline, entries) if learn else None
 
         # --- anomaly detection ---
         from loglens.detection.run import RunConfig, run
@@ -1555,7 +1579,7 @@ def analyze(
         with console.status(f"[bold cyan]{doing}…[/bold cyan]", spinner="dots"):
             _det = run(
                 entries, RunConfig(mode="deep" if deep else "fast", seed=seed), baseline=_baseline,
-                known=_what_is_known(_baseline) if learn else None,
+                known=_known,
             )  # fmt: skip
         anomalies, labels = _det.anomalies, _det.labels
         _detail(f"Unique templates: [bold]{_det.meta.get('unique_templates', 0):,}[/bold]")
@@ -1565,6 +1589,8 @@ def analyze(
             _anom_ids = {id(a) for a in anomalies}
             _flagged_mask = [id(e) in _anom_ids for e in entries]
             _updated = _bstore.update_baseline(_baseline, entries, _flagged_mask)
+            if _known is not None and _known.endings:
+                _updated["endings"] = _known.endings
         else:
             _updated = None
 
@@ -1653,15 +1679,14 @@ def analyze(
             except OSError as _exc:
                 console.print(f"[yellow]What was learned could not be saved:[/yellow] {_esc(_exc)}")
         if learn and problems:
-            _note_reported(problems)
+            _note_reported(problems, source)
         if not as_json:
             show_report(
                 console, problems, lines=max(line_count, len(entries)), limit=limit, order=sort_by.strip().lower(),
                 note=f"Incident: {'; '.join(inc_reasons)}" if incident else "",
                 always=[] if model_path else left_out(entries, anomalies), verbose=verbose,
             )  # fmt: skip
-            if learn and problems and console.is_terminal and not _det.meta.get("taught"):
-                console.print("[dim]Not a problem? Say it once: loglens teach[/dim]")
+            _say_taught(_known, console.is_terminal and bool(problems))
         _gtimes = {id(g): [time_of(filtered_anomalies[i]) for i in g.indices] for g in groups}
         if groups:
             suppressed = len(anomalies) - len(filtered_anomalies)
@@ -3217,6 +3242,7 @@ for _module in (
     signals_cmd,
     teach_cmd,
     machine_cmd,
+    alerts_cmd,
     serve_cmd,
     agent_cmd,
     models_cmd,
@@ -3393,34 +3419,78 @@ def _should_forward(argv: list[str]) -> bool:
     return False
 
 
+_PLAIN = str.maketrans(
+    {"→": "->", "↓": "v", "↻": "~", "✓": "ok", "✗": "x", "×": "x", "≥": ">=", "≤": "<=", "−": "-", "›": ">"}
+    | dict.fromkeys("—–─╭╮╰╯", "-") | dict.fromkeys("·•●", "*") | {"…": "...", "│": "|"}
+    | dict.fromkeys("▁▂▃▄▅▆▇█", "#") | dict.fromkeys("“”", '"') | {"’": "'"}
+)  # fmt: skip
+
+
+def _in_plain(e: UnicodeError) -> tuple[str, int]:
+    assert isinstance(e, UnicodeEncodeError)
+    plain = e.object[e.start : e.end].translate(_PLAIN)
+    return "".join(c if c.isascii() else "?" for c in plain), e.end
+
+
 def _any_letter() -> None:
-    """On Windows a file or a pipe takes only the letters of the old code page. A ✓ or a letter in
-    a log line that is not among them becomes a ?, and is no reason to stop."""
+    """On Windows a file or a pipe takes only the letters of the old code page. An arrow becomes
+    ->, a letter in a log line that is not among them a ?, and neither is a reason to stop."""
+    codecs.register_error("loglens", _in_plain)
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper) and "utf" not in (stream.encoding or "").lower():
-            stream.reconfigure(errors="replace")
+            stream.reconfigure(errors="loglens")
 
 
-def _what_is_known(baseline: dict | None) -> Any:
-    """What people said about messages, and what this log always has."""
-    from loglens.application import baseline_store, teaching
-    from loglens.detection.taught import Known, Taught
+def _what_is_known(baseline: dict | None, entries: Sequence[LogEntry] = ()) -> Any:
+    """What people said about messages, what this log always has, and how requests end."""
+    from loglens.application import self_training, teaching
+    from loglens.detection.taught import Taught
 
     try:
         taught = teaching.load()
     except (LogLensError, VaultError, OSError) as exc:
         console.print(f"[yellow]The answers of `loglens teach` can't be used:[/yellow] {_esc(exc)}")
         taught = Taught()
-    return Known(taught, usual=baseline_store.usual_in(baseline))
+    return self_training.knows(baseline, taught, entries)
 
 
-def _note_reported(problems: list) -> None:
+def _learned_without_lines(source: str, profile: str, folder: str | None) -> Any:
+    """For the fast ways to read a log, which do not keep its lines: what was learned before."""
+    from loglens.application import baseline_store
+
+    known = _what_is_known(
+        _what_was_learned(baseline_store.baseline_key(source, profile), folder or None)[0]
+    )
+    known.usual = {}  # "usual" needs a look at how many there are now
+    return known
+
+
+def _say_taught(known: Any, ask: bool) -> None:
+    """What the answers did here, or that there is a way to give some."""
+    if known is not None and known.harmless:
+        lines, kinds = sum(known.harmless.values()), len(known.harmless)
+        console.print(
+            f"[dim]Quiet because requests with it end well: {lines:,} line{'s' * (lines != 1)} of "
+            f"{kinds:,} kind{'s' * (kinds != 1)} (loglens analyze --no-learn shows them)[/dim]", highlight=False,
+        )  # fmt: skip
+    if known is not None and known.hushed:
+        lines, kinds = sum(known.hushed.values()), len(known.hushed)
+        console.print(
+            f"[dim]Quiet because you said it is fine: {lines:,} line{'s' * (lines != 1)} of "
+            f"{kinds:,} kind{'s' * (kinds != 1)} (loglens teach --list)[/dim]", highlight=False,
+        )  # fmt: skip
+    elif ask:
+        console.print("[dim]Is some of this fine here? One key per answer: loglens teach[/dim]")
+
+
+def _note_reported(problems: list, source: str = "") -> None:
     """`loglens teach` can ask about these."""
     from loglens.application import teaching
 
     lines = [LogEntry(level=p.level, service=p.service, message=p.text) for p in problems if p.level != SESSION][:50]  # fmt: skip
     try:
-        teaching.note(lines, times=[p.count for p in problems if p.level != SESSION][:50])
+        log = os.path.abspath(source) if source and os.path.isfile(source) else ""
+        teaching.note(lines, times=[p.count for p in problems if p.level != SESSION][:50], log=log)
     except (LogLensError, VaultError, OSError) as exc:
         _detail(f"What was reported could not be noted: {_esc(exc)}")
 
@@ -3436,6 +3506,9 @@ def _what_was_learned(key: str, folder: str | None) -> tuple[dict | None, bool]:
         return learned, True
     except (KeyFileError, DamagedError) as exc:
         sys.stderr.write(f"[LogLens] {exc}\nThis time the earlier runs are not used.\n\n")
+        return None, False
+    except (FolderError, PermissionError) as exc:  # a container with a read-only folder
+        _detail(f"Nothing is learned from this log: {_esc(exc)}")
         return None, False
 
 

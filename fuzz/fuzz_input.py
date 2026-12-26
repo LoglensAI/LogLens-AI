@@ -135,10 +135,15 @@ SEEDS: dict[str, list[bytes]] = {
                b'{"streams":[{"stream":{"app":"a"},"values":[[1767323045,"x"]]}]}',
                b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"timeUnixNano":1767323045000000000,"severityNumber":9}]}]}]}',
                b'{"index":{"_index":"a"}}\n{"log":"x"}\n', b'{"error":"E: x","cause":{"file":"a.py","line":3}}',
-               b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"a"}}]}]}]}', b"\x0a\x04\x12\x02\x12\x00"],
+               b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"a"}}]}]}]}', b"\x0a\x04\x12\x02\x12\x00",
+               b'{"resourceMetrics":[{"scopeMetrics":[{"metrics":[{"name":"x","histogram":{"dataPoints":[{"count":"1","sum":2,"explicitBounds":[1],"bucketCounts":["1","2"]}]}}]}]}]}',
+               b'{"error":"E: \\ud83d","trace":"File \\"a.py\\", line 3, in f"}'],
     "query": [b'timeout "db 1" -retry level:error /user \\d+/'],
-    "logql": [b'{app="shop"} |= "b" != "c"', b'sum by (level) (count_over_time({app=~".+"}[5m]))'],
-    "promql": [b'sum by (a) (rate(x_total{b="c"}[5m])) / 2 > 1', b"histogram_quantile(0.9, x) or vector(0)"],
+    "logql": [b'{app="shop"} |= "b" != "c"', b'sum by (level) (count_over_time({app=~".+"}[5m]))',
+              b'sum(rate({app="shop"} |~ "\\ud83d|b{2}" !~ "x" [5m]))'],
+    "promql": [b'sum by (a) (rate(x_total{b="c"}[5m])) / 2 > 1', b"histogram_quantile(0.9, x) or vector(0)",
+               b'label_replace(vector(1), "a", "$1", "b", "(.*)")', b'count_values("a", round(vector(2), 5))',
+               b"max_over_time(vector(1)[5m:1m] offset 1m)"],
     "model": [b"PK\x03\x04", b"LGLNSv1\n" + b"0" * 60],
     "block": [b"a 1\nb 22\na 003\n", b"\x00\x01\x1d 9\n" * 40],
 }  # fmt: skip
@@ -169,7 +174,7 @@ def changed(rng: random.Random, seed: bytes, words: list[bytes]) -> bytes:
 
 def plain(name: str, times: int, seed: int = 0) -> None:
     rng = random.Random(seed)
-    words = [b'"', b"{", b"}", b"[", b"]", b"(", b")", b"\\", b"\n", b"0", b"-1", b"1e999", b"NaN", b"null", b"\x00", b"9" * 25, b"/", b"\xff"]  # fmt: skip
+    words = [b'"', b"{", b"}", b"[", b"]", b"(", b")", b"\\", b"\n", b"0", b"-1", b"1e999", b"NaN", b"null", b"\x00", b"9" * 25, b"/", b"\xff", b"\\ud83d", b"9" * 400]  # fmt: skip
     for _ in range(times):
         data = changed(rng, rng.choice(SEEDS[name]), words)
         try:
