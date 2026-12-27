@@ -66,6 +66,8 @@ spec:
               valueFrom: {secretKeyRef: {name: loglens, key: token}}
             - name: LOGLENS_SEND_TOKEN      # for agent.yaml; leave it out without agents
               valueFrom: {secretKeyRef: {name: loglens-send, key: token, optional: true}}
+            - name: LOGLENS_READ_TOKEN
+              valueFrom: {secretKeyRef: {name: loglens-read, key: token, optional: true}}
             - name: LOGLENS_KEY_FILE
               value: /run/loglens/key
             - name: LOGLENS_STATE_DIR

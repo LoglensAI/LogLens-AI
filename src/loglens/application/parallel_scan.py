@@ -9,6 +9,7 @@ from typing import Any
 from loglens.application.results_store import to_epoch
 from loglens.detection.overall import FACT, Overall
 from loglens.detection.taught import Answer, Taught
+from loglens.domain.incident import assess_incident
 from loglens.domain.models import Anomaly
 from loglens.infrastructure.workerpool import TaskError, run_pool
 
@@ -43,11 +44,13 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
 
     t0 = time.monotonic()
     entries = []
+    raw_lines = 0
     read, together = FastParser(fmt, layout).parse, Together(fmt)
     with open(path, "rb") as fh:
         fh.seek(start)
         pos = start
         for raw in fh:
+            raw_lines += 1
             pos += len(raw)
             s = raw.decode("utf-8", "replace").rstrip("\r\n")
             taken = together.take(s) if s else True
@@ -182,6 +185,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
         "overall": overall,
         "top_lines": top_lines,
         "lines": res.total,
+        "lines_read": raw_lines,
         "by_level": res.by_level(),
         "incident": res.incident,
         "many_kinds": MANY_KINDS in str(res.detection.meta.get("sequence_note", "")),
@@ -282,9 +286,8 @@ def parallel_analyze_file(
 
     merged: dict[tuple[str, str], dict[str, Any]] = {}
     top_lines: list[dict[str, Any]] = []
-    total = 0
+    total = raw_lines = 0
     by_level: dict[str, int] = {}
-    incident = False
     faults = 0
     level_time_hist: dict[str, dict[str, int]] = {}
     min_epoch: float | None = None
@@ -314,7 +317,7 @@ def parallel_analyze_file(
             fault_reason = fault_reason or f"{r.kind}: {r.message}"[:300]
             continue
         total += r["lines"]
-        incident = incident or r["incident"]
+        raw_lines += r["lines_read"]
         for k, v in r["by_level"].items():
             count = int(v)
             by_level[k] = by_level.get(k, 0) + count
@@ -369,6 +372,7 @@ def parallel_analyze_file(
     families.sort(key=lambda f: (-f["score"], -f["count"], f["level"], f["template"]))
     top_lines.sort(key=lambda a: (-a["score"], a.get("level", ""), a.get("message", "")))
 
+    incident, incident_score, incident_reasons = assess_incident(families, total)
     flagged_lines = sum(f["count"] for f in families)
     return {
         "schema": "loglens.parallel.v2",
@@ -380,10 +384,14 @@ def parallel_analyze_file(
         "slices": len(chunks),
         "workers": min(workers, len(chunks)),
         "lines_parsed": total,
+        "lines_read": raw_lines,
         "anomaly_lines": flagged_lines,
         "family_count": len(families),
         "by_level": dict(sorted(by_level.items())),
         "incident": incident,
+        "incident_score": incident_score,
+        "incident_reasons": incident_reasons,
+        "complete": faults == 0,
         "faulted_slices": faults,
         "fault_reason": fault_reason,
         "families": families,

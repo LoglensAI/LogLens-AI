@@ -8,10 +8,12 @@ several processes, and what is found does not depend on where the parts begin.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import accumulate
 
 import numpy as np
 
@@ -84,6 +86,8 @@ class Overall:
     steady: dict[Key, _Steady] = field(default_factory=dict)
     warned: dict[Key, tuple[str, dict[int, int]]] = field(default_factory=dict)  # without a failure
     begun: dict[Key, tuple[str, dict[int, int]]] = field(default_factory=dict)  # starts
+    failed: dict[Key, tuple[str, dict[int, int]]] = field(default_factory=dict)
+    track_surges: bool = False  # turbo only: full detection already checks rates
     # (program, address) -> minute -> how often it was there, and how often not
     answers: dict[Key, dict[int, list[int]]] = field(default_factory=dict)
     asked: dict[Key, str] = field(default_factory=dict)  # one of these requests
@@ -118,6 +122,12 @@ class Overall:
                 if seen is not None:
                     seen[1][minute] = seen[1].get(minute, 0) + 1
                     self.repeated.setdefault((who, kind), []).append(id(e))
+            if self.track_surges and get_severity(e.level) in (3, 4) and not no:
+                failed = self.failed.get((who, kind))
+                if failed is None and len(self.failed) < MOST_KINDS:
+                    failed = self.failed[who, kind] = (e.message[:200], {})
+                if failed is not None:
+                    failed[1][minute] = failed[1].get(minute, 0) + 1
             if "ip" in e.metadata and (answer := shifts.answer_of(e)) is not None:
                 self._answered(who, *answer, minute, e.message)
             if e.level in ("INFO", "NOTICE", "DEBUG") or get_severity(e.level) >= 5:
@@ -170,6 +180,8 @@ class Overall:
                 _sum(mine.setdefault(minute, {}), steps)
         for key, by in later.refused.items():
             _sum(self.refused.setdefault(key, {}), by)
+        for key, (message, seen) in later.failed.items():
+            _sum(self.failed.setdefault(key, (message, {}))[1], seen)
         for key, (message, seen) in later.begun.items():
             _sum(self.begun.setdefault(key, (message, {}))[1], seen)
         for key, by_minute in later.answers.items():
@@ -194,6 +206,7 @@ class Overall:
         return [
             *self._attacks(), *self._slower(), *self._gone(), *self._silent(), *self._repeats(),
             *self._starts_again(), *self._not_there(), *self._fewer(),
+            *(self._failure_surges() if self.track_surges else []),
         ]  # fmt: skip
 
     def _finding(
@@ -317,6 +330,49 @@ class Overall:
             out[-1][1].metadata[FACT]["lines"] = frozenset(self.repeated.get((who, kind), ()))
         out.sort(key=lambda x: -x[0])
         return [finding for _n, finding in out[:3]]
+
+    def _failure_surges(self) -> list[LogEntry]:
+        """Known warnings or errors suddenly becoming much more common, normalized by log volume."""
+        out = []
+        log_minutes = sorted(self.lines)
+        log_prefix = [0, *accumulate(self.lines[m] for m in log_minutes)]
+        for (who, kind), (message, minutes) in self.failed.items():
+            if sum(minutes.values()) < 20:
+                continue
+            ordered = sorted(minutes)
+            prefix = [0, *accumulate(minutes[m] for m in ordered)]
+            for last in ordered:
+                first = last - 4
+                if first < self.first / 60 + 30:
+                    continue
+                before = prefix[bisect_left(ordered, first)]
+                if not before:
+                    continue  # new errors have their own detector
+                count = sum(minutes.get(m, 0) for m in range(first, last + 1))
+                if count < 20:
+                    continue
+                typical = log_prefix[bisect_left(log_minutes, first)]
+                current = sum(self.lines.get(m, 0) for m in range(first, last + 1))
+                expected = before * current / max(typical, 1)
+                if count < 5 * max(expected, 1):
+                    continue
+                why = [
+                    f"more: {count} occurrences in five minutes, normally about {expected:.1f} at this volume"
+                ]
+                out.append(
+                    self._finding(
+                        who,
+                        60 * first,
+                        message,
+                        why,
+                        count,
+                        60 * first,
+                        60 * last + 59,
+                        f"surge {kind}",
+                    )
+                )
+                break
+        return out[:10]
 
     def _starts_again(self) -> list[LogEntry]:
         """A program that dies right after its start may never write an error."""

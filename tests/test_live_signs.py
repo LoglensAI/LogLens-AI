@@ -109,7 +109,7 @@ def test_a_line_that_stops_is_told_and_so_is_silence():
     told = p.run(15, worker=False)
     assert sorts(told) == ["stopped"] and "job" in told[0].message
     told = p.run(12, worker=False, web=0)
-    assert [a.message for a in told] == ["No more lines come"]
+    assert [a.message for a in told] == ["No lines received during the current gap"]
 
 
 def test_a_line_that_only_changed_its_words_did_not_stop():
@@ -531,7 +531,7 @@ def test_silence_is_told_early_when_there_never_was_a_pause():
             watch.feed(line)
         while clock[0] < end + 1_200:
             clock[0] += 10
-            if any("No more lines" in a.message for a in watch.idle()):
+            if any("No lines received" in a.message for a in watch.idle()):
                 return (clock[0] - end) / 60
         return None
 

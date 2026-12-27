@@ -27,12 +27,13 @@ form can get through. Your own log file is never changed.
 
 LogLens contacts only what you set up: a language model, a channel for alerts, a LogLens server or Grafana. Only http and https are allowed, never the addresses at which cloud
 machines get their keys (`169.254.169.254` and its like), and
-a token is not passed on when a server redirects to another one. A rule file can limit the addresses. A project's `.env` can't change the key, the rules, the search path or how
+cross-origin redirects (including scheme or port changes) are refused before credentials are forwarded. Direct DNS results
+are checked before connecting; when using a proxy, destination resolution and egress enforcement must also be secured at the proxy. A rule file can limit the addresses. A project's `.env` can't change the key, the rules, the search path or how
 Python starts.
 
 ## `loglens serve`
 
-A token on every address except this computer, compared in constant time; a second one that may only send; limits for the size
+A token on every address except this computer, compared in constant time; optional distinct send-only and read-only tokens; limits for the size
 of requests, also after unpacking; an own engine for regular expressions whose time grows only
 with the length of the text, so that nobody can keep it busy with one (like RE2, it has no look-ahead, look-behind and `\1`); no answer to web pages that you did
 not allow, and without a token only to programs of this computer. It never loads code from what it receives. One token for all programs means that a program can send errors in the name of another.

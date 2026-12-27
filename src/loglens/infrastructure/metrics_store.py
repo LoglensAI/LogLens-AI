@@ -65,7 +65,7 @@ class MetricsStore:
             )
             self._all.add(db)
             db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA synchronous=FULL")
             self._local.db = db
         return db
 

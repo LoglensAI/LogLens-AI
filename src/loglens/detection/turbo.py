@@ -19,6 +19,7 @@ from loglens.domain.scoring import (
     has_failure,
     needs_a_hand,
     only_counts,
+    operation_degraded,
     threshold_for,
 )
 from loglens.domain.scoring import score as policy_score
@@ -152,7 +153,7 @@ def _forms(blob: bytes) -> list[bytes]:
 Session = list[tuple[int, str]]  # (place in the file, step)
 
 
-def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session]]:
+def _process_range(args):
     """Count the lines of each kind in a part of the file, and note the steps of each session.
 
     Lines that differ in their digits only are one *form*, and mean the same (except for formats
@@ -162,7 +163,7 @@ def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session
     from loglens.detection.parser import parse_line
     from loglens.detection.sequence import session_of
 
-    path, start, end, form = args
+    path, start, end, form, *with_count = args
     fmt, layout, with_sessions = form or ("PLAINTEXT", {}, False)
     # kind -> [how often, a message, level, program, first place, last place, and for errors:
     # in which part of the file how many of them are]
@@ -171,6 +172,7 @@ def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session
     named: dict[bytes, tuple[int, int]] = {}  # forms with a digit in the name of the program
     sessions: dict[str, Session] = {}
     size = max(1, os.path.getsize(path))
+    raw_count = 0
     shown: dict[tuple[str, ...], dict[int, bytes]] = {}  # an error in each part of the file
 
     def look(raw: bytes, at: int, one: bytes) -> tuple | None:
@@ -198,6 +200,7 @@ def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session
                 break
             if not blob.endswith(b"\n"):
                 blob += f.readline()  # to the end of the line
+            raw_count += blob.count(b"\n") + (not blob.endswith(b"\n"))
             lines = blob.split(b"\n")
             forms = _forms(blob)
             starts = list(accumulate(map(len, lines), initial=0))
@@ -250,7 +253,7 @@ def _process_range(args) -> tuple[dict[tuple[str, ...], list], dict[str, Session
         raw = by_part[max(slot[6], key=lambda p: (slot[6][p], -p))]
         e = parse_line(raw.decode("utf-8", "replace").rstrip("\r\n"), fmt, layout)
         slot[1] = e.message if e is not None else slot[1]
-    return local, sessions
+    return (local, sessions, raw_count) if with_count else (local, sessions)
 
 
 def _narrow(parts: Mapping[int, int], span: float) -> float:
@@ -279,6 +282,8 @@ class Template:
     reasons: list[str] = field(default_factory=list)
     threshold: float = threshold_for("normal")
     sessions: int = 0  # it is about so many requests, jobs or blocks, and not about a line
+    first_seen: str | None = None
+    last_seen: str | None = None
 
     def is_anomaly(self) -> bool:
         return self.score >= self.threshold
@@ -291,13 +296,18 @@ class ScanResult:
     templates: list[Template]
     workers: int
     threshold: float = threshold_for("normal")
+    temporal_checked: bool = False
+    temporal: list[Template] = field(default_factory=list)
 
     def redundancy(self) -> float:
         u = len(self.templates)
         return 0.0 if self.parsed_lines == 0 else 1 - u / self.parsed_lines
 
     def anomalies(self) -> list[Template]:
-        return [t for t in self.templates if t.is_anomaly()]
+        return sorted(
+            [t for t in (*self.templates, *self.temporal) if t.is_anomaly()],
+            key=lambda t: (-t.score, t.level, t.service, t.template),
+        )
 
 
 def _always_there(level: str, count: int, sample: str, total: int, span: float) -> bool:
@@ -371,7 +381,7 @@ def score_templates(
             chronic=_always_there(lvl, all_of_it, sample, total, widest.get(key[:2], 0.0)),
         )
         res = policy_score(sig)
-        if get_severity(lvl) in (5, 6) and all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample):  # fmt: skip
+        if get_severity(lvl) in (5, 6) and (operation_degraded(sample) or (all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample))):  # fmt: skip
             res.score = max(res.score, threshold)
             res.reasons.append(Reason("marked_as_info", MARKED_AS_INFO))
         if _all_at_once(lvl, all_of_it, total, widest.get(key[:2], 1.0)) and res.score < threshold:
@@ -435,6 +445,68 @@ def _odd_sessions(
     return out, usual
 
 
+TEMPORAL_MAX_LINES = 25_000
+TEMPORAL_MAX_BYTES = 16 << 20
+
+
+def _temporal_findings(path: str, fmt, templates: list[Template], known, sensitivity: str):
+    import numpy as np
+
+    from loglens.detection.detector import times_of
+    from loglens.detection.fastparse import FastParser
+    from loglens.detection.overall import FACT, Overall
+    from loglens.detection.parser import Together
+
+    if fmt is None:
+        return False, []
+    form, layout, _sessions = fmt
+    read, together = FastParser(form, layout).parse, Together(form)
+    entries = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            text = raw.rstrip("\r\n")
+            taken = together.take(text) if text else True
+            if taken is not True:
+                entry = taken or read(text)
+                if entry is not None:
+                    entries.append(entry)
+                    if entry is not taken:
+                        together.new(entry)
+            if len(entries) > TEMPORAL_MAX_LINES:
+                return False, []
+    if len(entries) < 50:
+        return False, []
+    times = times_of(entries)
+    if np.isnan(times).mean() > 0.5:
+        return False, []
+    found = Overall(track_surges=True).read(entries, times)
+    present = {(t.service, t.template) for t in templates if t.is_anomaly()}
+    result = []
+    for entry in found.findings():
+        fact = entry.metadata[FACT]
+        if (entry.service, mask_template(entry.message)) in present:
+            continue
+        if known is not None:
+            verdict = known.about(entry.level, fact["template"])
+            if verdict is not None and not verdict[0]:
+                continue
+        result.append(
+            Template(
+                entry.level,
+                fact["template"],
+                fact["count"],
+                entry.message,
+                entry.service,
+                score=entry.anomaly_score,
+                reasons=list(entry.anomaly_reasons or []),
+                threshold=threshold_for(sensitivity),
+                first_seen=fact["first"],
+                last_seen=fact["last"],
+            )
+        )
+    return True, result
+
+
 def scan_file(
     path: str, workers: int | None = None, sensitivity: str = "normal",
     known: Known | None = None, **auto_kw,
@@ -449,12 +521,16 @@ def scan_file(
     # One format for the whole file, so the result does not depend on where
     # chunk boundaries fall (i.e. on the worker count).
     fmt = file_format(path)
-    jobs = [(path, s, e, fmt) for s, e in chunks]
+    jobs = [(path, s, e, fmt, True) for s, e in chunks]
 
     merged: dict[tuple[str, ...], list] = {}
     sessions: dict[str, Session] = {}
 
-    def add(part: tuple[dict, dict]) -> None:
+    raw_lines = 0
+
+    def add(part: tuple[dict, dict, int]) -> None:
+        nonlocal raw_lines
+        raw_lines += part[2]
         for k, v in part[0].items():
             slot = merged.get(k)
             if slot is None:
@@ -488,6 +564,7 @@ def scan_file(
             )
             merged.clear()
             sessions.clear()
+            raw_lines = 0
             for job in jobs:
                 add(_process_range(job))
 
@@ -497,12 +574,19 @@ def scan_file(
     templates = odd + score_templates(
         merged, parsed, sensitivity, span=span, usual=usual, known=known
     )
+    checked, extra = (
+        _temporal_findings(path, fmt, templates, known, sensitivity)
+        if parsed <= TEMPORAL_MAX_LINES and size <= TEMPORAL_MAX_BYTES
+        else (False, [])
+    )
     return ScanResult(
-        total_lines=parsed,
+        total_lines=raw_lines,
         parsed_lines=parsed,
         templates=templates,
         workers=w,
         threshold=threshold_for(sensitivity),
+        temporal_checked=checked,
+        temporal=extra,
     )
 
 

@@ -746,8 +746,18 @@ class Judge:
                 continue  # these are told when they come, or held for a reason
             if not number and not (kind.failing and score >= 0.8):
                 continue  # rare words alone are not a problem
-            if number and kind.spans is not None and not kind.spans.extreme(duration_of(e.message)):
-                continue  # how long it takes is looked at in ``measure``
+            if number and kind.spans is not None:
+                duration = duration_of(e.message)
+                slow = self.kinds.get("slow " + kind.key)
+                if (
+                    duration is not None
+                    and slow is not None
+                    and slow.told is not None
+                    and now - slow.told < 600
+                ):
+                    continue  # the same duration problem was already told
+                if not kind.spans.extreme(duration):
+                    continue  # how long it takes is looked at in ``measure``
             if reasons:
                 self.tell(kind, e, score, reasons, now, out)
 
@@ -877,7 +887,12 @@ class Judge:
     def _stopped_lines(self, now: float, out: list[Anomaly]) -> None:
         if self._stopped(self.all, now, 300):
             self.all.stopped = True
-            e = LogEntry(timestamp="", level="WARN", service="", message="No more lines come")
+            e = LogEntry(
+                timestamp="",
+                level="WARN",
+                service="",
+                message="No lines received during the current gap",
+            )
             why = f"usually {self._how_often(self.all)}, none for {_for(now - max(self.all.last, self._since))}"
             self.tell(self.about("silence"), e, 0.8, [why], now, out)
         if now - self.all.last > max(60.0, 3 * self.all.pace.mean):

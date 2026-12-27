@@ -63,6 +63,8 @@ spec:
               valueFrom: {secretKeyRef: {name: loglens, key: token}}
             - name: LOGLENS_SEND_TOKEN      # for agent.yaml; leave it out without agents
               valueFrom: {secretKeyRef: {name: loglens-send, key: token, optional: true}}
+            - name: LOGLENS_READ_TOKEN
+              valueFrom: {secretKeyRef: {name: loglens-read, key: token, optional: true}}
             - name: LOGLENS_KEY_FILE
               value: /run/loglens/key
             - name: LOGLENS_STATE_DIR
@@ -72,7 +74,7 @@ spec:
             - {name: otel-grpc, containerPort: 4317}
             - {name: otel-http, containerPort: 4318}
           readinessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /-/ready, port: http}
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             initialDelaySeconds: 20

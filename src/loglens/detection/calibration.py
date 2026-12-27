@@ -11,7 +11,7 @@ class ServiceBudget:
     alerts: int  # flagged families attributed to this service
     measured_per_day: float | None  # extrapolated when the window < 1 day; None if unknown
     budget_per_day: float
-    within_budget: bool
+    within_budget: bool | None
     suggested_cutoff: float | None  # score cutoff that would meet the budget (None if N/A)
     basis: str  # "measured" (>=1 day) | "extrapolated" (<1 day) | "unknown" (no window)
 
@@ -39,7 +39,7 @@ def calibrate(
         scores = sorted(by_service[service], reverse=True)
         n = len(scores)
         per_day, basis = _rate(n, window_seconds)
-        within = per_day is None or per_day <= budget_per_day
+        within = None if per_day is None else per_day <= budget_per_day
 
         # how many alerts the budget allows over THIS window (>=1 so we never suggest
         # hiding everything), and the score that admits exactly that many.
@@ -79,5 +79,5 @@ def to_payload(budgets: list[ServiceBudget], budget_per_day: float) -> dict:
             }
             for b in budgets
         ],
-        "over_budget_services": [b.service for b in budgets if not b.within_budget],
+        "over_budget_services": [b.service for b in budgets if b.within_budget is False],
     }

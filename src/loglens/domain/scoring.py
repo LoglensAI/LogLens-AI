@@ -111,6 +111,30 @@ def needs_a_hand(message: str) -> bool:
     return any(w in text for w in _MAYBE_A_HAND) and bool(_NEEDS_A_HAND_RE.search(text)) and not is_settled(text) and not tells_of_none(text)  # fmt: skip
 
 
+# Explicit loss of a service capability is actionable even on an INFO line.
+# Keep the verbs and objects constrained; a planned job ending or stale cache refresh
+# is not in itself an outage.
+_DEGRADED = re.compile(
+    r"\b(?:stopped|ceased|no longer) (?:accepting|processing|serving|handling) "
+    r"(?:new )?(?:writes?|requests?|transactions?|traffic|connections?)\b"
+    r"|\b(?:writes?|transactions?|requests?) (?:are |were )?(?:blocked|suspended) "
+    r"(?:indefinitely|until manually|by (?:storage|the database|the primary))\b",
+    re.IGNORECASE,
+)
+_EXPECTED = re.compile(
+    r"\b(?:planned|scheduled|graceful) (?:shutdown|maintenance|drain)|"
+    r"\b(?:never|not) (?:stopped|ceased)|\b(?:resumed|restored|recovered)\b",
+    re.IGNORECASE,
+)
+
+
+def operation_degraded(message: str) -> bool:
+    text = message[:2000]
+    return bool(_DEGRADED.search(text)) and not (
+        _EXPECTED.search(text) or is_settled(text) or tells_of_none(text)
+    )
+
+
 def has_catastrophe(message: str) -> bool:
     return bool(_CATASTROPHE_RE.search(message.lower()))
 

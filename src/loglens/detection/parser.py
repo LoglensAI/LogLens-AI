@@ -11,7 +11,13 @@ from loglens.detection import joined, popular, structured
 from loglens.detection.cloud import map_cloud_json
 from loglens.detection.templates import plain, shape, template_key
 from loglens.domain.models import LogEntry
-from loglens.domain.scoring import has_failure, is_settled, needs_a_hand, tells_of_none
+from loglens.domain.scoring import (
+    has_failure,
+    is_settled,
+    needs_a_hand,
+    operation_degraded,
+    tells_of_none,
+)
 from loglens.domain.severity import get_severity
 
 logger = logging.getLogger("loglens.parser")
@@ -353,6 +359,8 @@ def says_a_failure(template: str, message: str = "") -> bool:
     """Is a line about a failure although nothing calls it one? For lines that come seldom: words
     of a failure in it are enough if the default model finds that likely. ``message``: the line
     itself, because "0 failed" and "7 failed" have the same template."""
+    if operation_degraded(message or template):
+        return True
     if message and _BAD_ANSWER.search(message[:1_000]):
         return True
     return _says_a_failure(template) and not (message and tells_of_none(message))

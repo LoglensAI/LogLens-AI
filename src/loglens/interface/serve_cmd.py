@@ -166,6 +166,7 @@ def serve(
         store, on_error, logs, on_anomaly, model, by_name=not no_model, remember=not forget,
         on_note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False),
     )  # fmt: skip
+    collector.require_worker = True
     from loglens.application.rules import RulesError
     from loglens.application.watching import Watching
 
@@ -201,7 +202,7 @@ def serve(
     try:
         server = make_server(
             collector, host, port, os.environ.get("LOGLENS_TOKEN", ""), tuple(allow_origin), cert,
-            key, os.environ.get("LOGLENS_SEND_TOKEN", ""),
+            key, os.environ.get("LOGLENS_SEND_TOKEN", ""), os.environ.get("LOGLENS_READ_TOKEN", ""),
         )  # fmt: skip
     except (ValueError, OSError) as exc:
         ui.stop(str(exc), 2)

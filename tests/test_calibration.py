@@ -32,10 +32,10 @@ def test_sub_day_window_extrapolates():
     assert b[0].measured_per_day is not None and b[0].measured_per_day > 5
 
 
-def test_unknown_window_is_within_and_unlabeled():
+def test_unknown_window_is_unknown_and_unlabeled():
     b = calibrate(_alerts(), budget_per_day=5, window_seconds=None)
     assert all(x.basis == "unknown" and x.measured_per_day is None for x in b)
-    assert all(x.within_budget for x in b)
+    assert all(x.within_budget is None for x in b)
 
 
 def test_suggested_cutoff_when_over():

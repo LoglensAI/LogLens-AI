@@ -94,7 +94,7 @@ def _day(n: int, bad: range) -> list[tuple[str, str]]:
     for i in range(n):
         at = {"h": i // 360, "m": i // 6 % 60, "s": i % 6 * 10, "n": i % 9 + 1, "i": 10_000 + i}
         out += [
-            ("billing-1", SPRING.format(**at)),
+            ("billing-1", SPRING.format(**{**at, "h": at["h"] + 1})),  # +01:00, same UTC instant
             ("gateway-1", NGINX.format(**at, c=502 if i in bad else 200)),
         ]
     return out

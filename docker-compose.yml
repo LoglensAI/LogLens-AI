@@ -15,6 +15,8 @@ services:
     command: ["serve", "--host", "0.0.0.0", "--docker"]   # add "--alert" for your channels
     environment:
       LOGLENS_TOKEN: ${LOGLENS_TOKEN:?set a token of 16 characters or more}
+      LOGLENS_SEND_TOKEN: ${LOGLENS_SEND_TOKEN:-}
+      LOGLENS_READ_TOKEN: ${LOGLENS_READ_TOKEN:-}
       LOGLENS_KEY: ${LOGLENS_KEY:?set a key, for example from openssl rand -base64 32}
       DOCKER_HOST: tcp://loglens-docker-api:2375
       LOGLENS_SLACK_WEBHOOK: ${LOGLENS_SLACK_WEBHOOK:-}

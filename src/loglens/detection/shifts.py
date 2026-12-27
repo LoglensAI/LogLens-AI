@@ -77,10 +77,17 @@ LEAST, SHARE = 50, 0.4  # lines in a slot that are usual, and the share that is 
 def usual_then(slots: Mapping[int, int], last: int, begin: int) -> float:
     """What is usual in the three slots up to ``last``, per slot: in the two hours before and at the
     same time of the day before. 0: not known, or too few. ``begin``: the first slot of all."""
-    if begin > last - DAY - HALF_AN_HOUR:
-        return 0.0
     first = last - HALF_AN_HOUR + 1
-    before = sum(slots.get(i, 0) for i in range(first - TWO_HOURS, first)) / TWO_HOURS
+    if begin > first - TWO_HOURS:
+        return 0.0
+    history = [slots.get(i, 0) for i in range(first - TWO_HOURS, first)]
+    before = sum(history) / TWO_HOURS
+    if begin > last - DAY - HALF_AN_HOUR:
+        # With no prior-day data, alert only from a stable, high-volume observed reference.
+        # Avoid claiming a daily pattern from a few minutes of startup.
+        if before < LEAST or min(history) < 0.75 * before or max(history) > 1.25 * before:
+            return 0.0
+        return before
     days = [
         sum(slots.get(i - d * DAY, 0) for i in range(first, last + 1)) / HALF_AN_HOUR
         for d in (1, 7)
@@ -139,7 +146,7 @@ def low_times(slots: Mapping[int, int]) -> list[tuple[int, int, float, float]]:
     start = min(slots)
     end = max(slots)  # which is not whole
     for last in sorted({s + d for s in slots for d in range(HALF_AN_HOUR)}):
-        if not start + DAY + HALF_AN_HOUR <= last < end:
+        if not start + TWO_HOURS + HALF_AN_HOUR <= last < end:
             continue
         found = is_low(slots, last, start)
         if found is None:

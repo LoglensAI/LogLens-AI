@@ -1,12 +1,12 @@
 """The one way out: every request LogLens makes with ``urllib`` goes through here.
 
-It obeys the machine's policy, only speaks http and https, and does not follow a redirect to
-another host. ``urllib`` by itself would carry the ``Authorization`` header, that is your API
+It obeys the machine's policy, only speaks http and https, and does not follow a redirect outside the original HTTP origin. ``urllib`` by itself would carry the ``Authorization`` header, that is your API
 key, along to wherever a redirect points.
 """
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import os
 import socket
@@ -22,14 +22,24 @@ from loglens import _policy
 from loglens.domain.errors import LogLensError
 
 
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    parts = urlsplit(url)
+    port = parts.port
+    return (
+        parts.scheme,
+        parts.hostname,
+        port if port is not None else {"http": 80, "https": 443}.get(parts.scheme),
+    )
+
+
 class _SameHostOnly(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        old, new = urlsplit(req.full_url), urlsplit(newurl)
-        downgrade = old.scheme == "https" and new.scheme != "https"
-        if new.hostname != old.hostname or downgrade:
+        new = urlsplit(newurl)
+        if _origin(req.full_url) != _origin(newurl) or new.username is not None:
             raise urllib.error.HTTPError(
                 req.full_url, code, f"redirect to {new.hostname} was not followed", headers, fp
             )
+        _check_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -71,9 +81,19 @@ class _SystemProxies(urllib.request.BaseHandler):
 
 def _handlers() -> list[Any]:
     if not _ON_MAC or urllib.request.getproxies_environment():
-        return [_SameHostOnly]  # HTTP_PROXY and NO_PROXY: urllib does not ask the system then
+        return [
+            _SameHostOnly,
+            _GuardedHTTP,
+            _GuardedHTTPS,
+        ]  # HTTP_PROXY and NO_PROXY: urllib does not ask the system then
     look_up_proxies()
-    return [_SameHostOnly, urllib.request.ProxyHandler({}), _SystemProxies]
+    return [
+        _SameHostOnly,
+        _GuardedHTTP,
+        _GuardedHTTPS,
+        urllib.request.ProxyHandler({}),
+        _SystemProxies,
+    ]
 
 
 class ForbiddenAddress(LogLensError, ValueError):
@@ -99,15 +119,68 @@ def gives_out_keys(host: str) -> bool:
     return ip.is_link_local or str(ip) in ("fd00:ec2::254", "100.100.100.200", "168.63.129.16")
 
 
-def urlopen(request: urllib.request.Request | str, *, timeout: float) -> Any:
-    url = request if isinstance(request, str) else request.full_url
-    if urlsplit(url).scheme not in ("http", "https"):
-        raise ValueError(f"only http and https addresses can be opened, not {url[:80]!r}")
-    if gives_out_keys(urlsplit(url).hostname or ""):
+def _check_url(url: str) -> None:
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("only http and https addresses can be opened")
+    if not parts.hostname or parts.username is not None:
+        raise ValueError("HTTP destinations require a host and no embedded credentials")
+    if gives_out_keys(parts.hostname):
         raise ForbiddenAddress(
             "This is the address where a cloud gives out keys. LogLens never opens it."
         )
     _policy.check_url(url)
+
+
+def _connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    # Resolve once and use those exact socket addresses, rather than performing a second DNS
+    # lookup which could return a cloud metadata address after the policy check.
+    addresses = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+    if any(gives_out_keys(item[4][0]) for item in addresses):
+        raise ForbiddenAddress("This host resolves to an address where a cloud gives out keys.")
+    error: OSError = OSError("no usable addresses")
+    for family, kind, proto, _, sockaddr in addresses:
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            error = exc
+            if sock is not None:
+                sock.close()
+    raise error
+
+
+class _HTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect
+
+
+class _GuardedHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _GuardedHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._context)
+
+
+def urlopen(request: urllib.request.Request | str, *, timeout: float) -> Any:
+    url = request if isinstance(request, str) else request.full_url
+    _check_url(url)
     return urllib.request.build_opener(*_handlers()).open(request, timeout=timeout)  # noqa: S310
 
 

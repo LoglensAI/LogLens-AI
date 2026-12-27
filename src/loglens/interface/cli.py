@@ -28,6 +28,7 @@ from loglens.detection.filetype import InvalidSourceError
 from loglens.detection.grouping import program
 from loglens.detection.shown import is_shown as _keep_info_anomaly
 from loglens.domain.errors import LogLensError
+from loglens.domain.incident import assess_incident as _assess_incident
 from loglens.domain.models import LogEntry
 from loglens.domain.severity import (
     get_severity,
@@ -258,39 +259,6 @@ _FAIL_ON_RANK = {
     "warn": 4,
     "any": 99,  # any anomaly at all
 }
-
-
-# Severities that, on their own, indicate a real incident.
-_INCIDENT_CRIT_LEVELS = {"EMERGENCY", "ALERT", "FATAL", "CRITICAL"}
-_INCIDENT_SEVERE_RATIO = 0.30  # fraction of parsed lines that are severe → burst
-_INCIDENT_BURST_FAMILIES = 5  # this many critical families → clear burst
-
-
-def _assess_incident(
-    items: list[dict[str, Any]], lines_parsed: int
-) -> tuple[bool, float, list[str]]:
-    crit = [it for it in items if str(it.get("level", "")).upper() in _INCIDENT_CRIT_LEVELS]
-    errs = [it for it in items if str(it.get("level", "")).upper() in ("ERROR",)]
-    severe_lines = sum(int(it.get("count", 1) or 1) for it in (*crit, *errs))
-    ratio = (severe_lines / lines_parsed) if lines_parsed else 0.0
-    max_score = max((float(it.get("score", 0) or 0) for it in items), default=0.0)
-
-    incident = False
-    score = 0.0
-    reasons: list[str] = []
-    if crit:
-        incident = True
-        reasons.append(f"{len(crit)} fatal problem{'' if len(crit) == 1 else 's'}")
-        score = max(score, min(1.0, 0.6 + 0.04 * len(crit)))
-    if ratio >= _INCIDENT_SEVERE_RATIO:
-        incident = True
-        reasons.append(f"{ratio * 100:.0f}% of all lines are errors")
-        score = max(score, min(1.0, 0.3 + ratio))
-    if len(crit) >= _INCIDENT_BURST_FAMILIES:
-        score = max(score, 0.85)
-    if incident:
-        score = max(score, max_score)
-    return incident, round(min(1.0, score), 4), reasons
 
 
 def _template_id(template: str) -> str:
@@ -591,6 +559,8 @@ def _emit_json(
     incident: bool,  # kept for signature stability; recomputed from items below
     items: list[dict[str, Any]],
     alert_budget: float = 5.0,
+    *,
+    coverage: dict[str, Any] | None = None,
 ) -> None:
     """Print a machine-readable analysis result to stdout (for CI/CD)."""
     is_incident, incident_score, incident_reasons = _assess_incident(items, lines_parsed)
@@ -605,6 +575,7 @@ def _emit_json(
         "version": __version__,
         "source": source,
         "mode": mode,
+        "coverage": coverage or {"scope": "full_detector", "complete": True},
         "lines_read": lines_read,
         "lines_parsed": lines_parsed,
         "incident": is_incident,
@@ -872,7 +843,7 @@ def _write_html(
     )
     with open(html_out, "w", encoding="utf-8") as f:
         f.write(html_doc)
-    console.print(f"HTML report saved: [green]{html_out}[/green]")
+    Console(stderr=True).print(f"HTML report saved: [green]{_esc(html_out)}[/green]")
 
 
 def _build_info() -> dict[str, str]:
@@ -1149,14 +1120,15 @@ def _run_parallel(
                 break
             nw = max(1, nw // 2)
         result["elapsed_seconds"] = round(_time.perf_counter() - started, 3)
-        if own_format or _total_failure(result):
+        if own_format or result["faulted_slices"]:
             typer.echo(json.dumps(result, indent=2, sort_keys=True))
         else:
-            _emit_json(source, mode, None, result["lines_parsed"], False, _items_of(result), alert_budget)  # fmt: skip
-        if _total_failure(result):
+            _emit_json(source, mode, result["lines_read"], result["lines_parsed"], False, _items_of(result), alert_budget, coverage={"scope": "per_slice_detector", "complete": True, "approximate": True})  # fmt: skip
+        if result["faulted_slices"]:
+            # The result can still be useful, but must not pass a CI gate.
             raise typer.Exit(code=1)
         if html_out:
-            _write_html(html_out, source, result["lines_parsed"], in_order(merge(_problems_in(result)), sort_by), usual=_usual_in(result))  # fmt: skip
+            _write_html(html_out, source, result["lines_parsed"], in_order(merge(_problems_in(result)), sort_by), usual=_usual_in(result), note="Per-slice analysis; results are approximate.")  # fmt: skip
         _gate(fail_on, _items_of(result), _usual_in(result))
         return
 
@@ -1230,7 +1202,7 @@ def _run_parallel(
     if html_out:
         _write_html(
             html_out, source, result["lines_parsed"], shown, usual=_usual_in(result),
-            note=f"Incident: {'; '.join(why)}" if incident else "",
+            note=" ".join(x for x in (f"Incident: {'; '.join(why)}" if incident else "", "Per-slice analysis; results are approximate.", "Incomplete scan: problems may be missing." if result["faulted_slices"] else "") if x),
         )  # fmt: skip
     _detail("Every part was judged on its own; --no-auto-scale judges the file as a whole.")
 
@@ -1249,6 +1221,8 @@ def _run_parallel(
         f"✓ completed in [bold]{_time.perf_counter() - started:.2f}s[/bold]",
         highlight=False,
     )
+    if result["faulted_slices"]:
+        raise typer.Exit(code=1)
     _gate(fail_on, _items_of(result), _usual_in(result))
 
 
@@ -1545,8 +1519,7 @@ def analyze(
             _detail(f"\nSource: [yellow]{source}[/yellow]")
             _detail(
                 "Mode: [bold magenta]⚡ Turbo (parallel scan)[/bold magenta] "
-                "[dim]— unsupervised; signals: frequency + severity + keywords "
-                "(skips embeddings, timing & the model)[/dim]"
+                "[dim]— template scan, bounded temporal analysis; skips embeddings and trained models[/dim]"
             )
             loop = asyncio.get_running_loop()
             _known = _learned_without_lines(source, profile, state_dir) if learn else None
@@ -1579,8 +1552,13 @@ def analyze(
                 {"level": a.level, "count": a.count, "score": a.score} for a in anomalies
             ]
             is_incident, inc_score, inc_reasons = _assess_incident(_assess_items, res.parsed_lines)
-            _detail(
-                "A quick scan by words, level and rarity; without --turbo LogLens looks closer."
+            limitations = ["embeddings", "general numeric parameter detection", "trained model"]
+            if not res.temporal_checked:
+                limitations.append("whole-log temporal signals")
+            warning = (
+                "Turbo did not evaluate: "
+                + ", ".join(limitations)
+                + ". Use fast/parallel for comprehensive analysis."
             )
 
             always = [
@@ -1602,6 +1580,8 @@ def analyze(
                     always=always, verbose=verbose,
                 )  # fmt: skip
                 _say_taught(_known, False)
+                # Limits remain visible even for a negative result.
+                console.print(f"[yellow]{warning}[/yellow]")
 
             rca_result = None
             rca_entries = []
@@ -1624,7 +1604,15 @@ def analyze(
                 console.print("[dim]RCA skipped — no anomalies to analyze.[/dim]")
 
             if html_out:
-                _write_html(html_out, source, res.parsed_lines, shown, rca_result, usual=always)
+                _write_html(
+                    html_out,
+                    source,
+                    res.parsed_lines,
+                    shown,
+                    rca_result,
+                    usual=always,
+                    note=warning,
+                )
 
             # --- machine-readable output + CI/CD gating ---
             # Turbo is a byte-range/template scan, so it has no per-line numbers;
@@ -1633,7 +1621,20 @@ def analyze(
             if as_json:
                 # incident/score/reasons are recomputed from items inside _emit_json.
                 _emit_json(
-                    source, "turbo", None, res.parsed_lines, False, turbo_items, alert_budget
+                    source,
+                    "turbo",
+                    res.total_lines,
+                    res.parsed_lines,
+                    False,
+                    turbo_items,
+                    alert_budget,
+                    coverage={
+                        "scope": "template_scan",
+                        "complete": True,
+                        "approximate": True,
+                        "temporal_checked": res.temporal_checked,
+                        "not_evaluated": limitations,
+                    },
                 )
             _gate(fail_on, turbo_items, always)
             return  # turbo done — skip the classic pipeline
@@ -1832,7 +1833,7 @@ def analyze(
                 budget_per_day=alert_budget,
                 window_seconds=_window,
             )
-            _over = [b for b in _budgets if not b.within_budget]
+            _over = [b for b in _budgets if b.within_budget is False]
             # A daily rate extrapolated from under an hour of log is noise, not a
             # signal; stay quiet (the JSON report still carries the numbers).
             if _window is not None and _window < 3600:
@@ -2057,7 +2058,7 @@ def explain(
 
     times = [d for e in entries[-200:] if (d := time_of(e)) is not None]
     newest = max([d for _, d in parsed] + times, default=None)
-    anchor = _dt.datetime.now() if now else newest
+    anchor = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) if now else newest
     win_hi = until_dt or anchor
     win_lo = since_dt or (win_hi - dur if win_hi else None)
 

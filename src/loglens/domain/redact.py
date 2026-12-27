@@ -39,6 +39,107 @@ _SECRET_NAME = (
     r"|cookie|session[_-]?id|\bsid\b|\bpin\b|\bcvv\b|\bcvc\b|\bssn\b|\biban\b"
 )
 
+
+# Explicit fields are parsed as assignments, not as single whitespace-delimited words.
+# The match is bounded; the value scanner consumes the complete value, even if a log
+# truncates a quote, or the secret is longer than the ordinary display limit.
+_FIELD = re.compile(
+    r"(?i)(?<![\w.-])(?P<quote>\\?[\"']|)(?P<key>[\w.-]{1,80})(?P=quote)[ \t]*[:=][ \t]*"
+)
+_SECRET_FIELD = re.compile(
+    r"(?i)(?:^|[_.-])(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|"
+    r"access[_-]?key|private[_-]?key|auth|authorization|credential|cookie|"
+    r"session[_-]?id|sid|pin|cvv|cvc|ssn|iban)$"
+)
+_STATUS = re.compile(
+    r"(?i)(?:fail(?:ed|ure)?|succeeded|success|passed|denied|refused|rejected|required|"
+    r"invalid|missing|expired|error|none|null|true|false|unknown|disabled|enabled)$"
+)
+_END_VALUE = re.compile(r"[\r\n;,|}\]]|(?<![ \t])[ \t]+(?=[\w.-]{1,80}[ \t]*[:=])")
+
+
+def is_secret_field(key: str) -> bool:
+    """Whether a structured key explicitly names sensitive data."""
+    return bool(_SECRET_FIELD.search(re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key)))
+
+
+def _value_end(text: str, at: int, quote: str) -> tuple[int, bool]:
+    i = at
+    while i < len(text):
+        if text.startswith(quote, i):
+            return i, True
+        if text[i] == "\\":
+            i += 2
+        else:
+            i += 1
+    return len(text), False
+
+
+def _container_end(text: str, at: int) -> int:
+    # Skip a complete secret-valued object or array; never disclose a suffix of
+    # a truncated or malformed structured credential.
+    stack = []
+    i = at
+    while i < len(text):
+        c = text[i]
+        if c in ('"', "'"):
+            end, closed = _value_end(text, i + 1, c)
+            if not closed:
+                return len(text)
+            i = end + 1
+            continue
+        if c in "{[":
+            stack.append("}" if c == "{" else "]")
+        elif c in "}]":
+            if not stack or stack.pop() != c:
+                return len(text)
+            if not stack:
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def _assignments(text: str) -> str:
+    out: list[str] = []
+    at = 0
+    while m := _FIELD.search(text, at):
+        out.append(text[at : m.end()])
+        at = m.end()
+        if (
+            not is_secret_field(m["key"])
+            or m["key"].lower() in ("cookie", "set-cookie")
+            or at == len(text)
+        ):
+            continue
+        quote = text[at : at + 2] if text[at : at + 2] in (r"\"", r"\'") else text[at : at + 1]
+        if quote in ('"', "'", r"\"", r"\'"):
+            end, closed = _value_end(text, at + len(quote), quote)
+            out.append(quote + "<redacted>" + (quote if closed else ""))
+            at = end + (len(quote) if closed else 0)
+            continue
+        if text[at] in "{[":
+            at = _container_end(text, at)
+            out.append('"<redacted>"')
+            continue
+        match = _END_VALUE.search(text, at)
+        end = match.start() if match else len(text)
+        value = text[at:end].rstrip()
+        # Structured null/bool and an unquoted diagnostic status aren't credentials.
+        # Explicit passwords are never exempt for English words.
+        password = re.search(r"(?i)(?:password|passwd|passphrase|pwd)$", m["key"])
+        if (
+            not value
+            or (value == "<redacted>" or (m["quote"] and value in ("null", "true", "false")))
+            or (not password and _STATUS.fullmatch(value))
+        ):
+            out.append(text[at:end])
+        else:
+            out.append("<redacted>" + text[at + len(value) : end])
+        at = end
+    out.append(text[at:])
+    return "".join(out)
+
+
 # Each pattern maps a match to a stable placeholder. Order matters: more
 # specific patterns (assignments, auth headers) run before generic ones. A pattern looks once at each
 # run of letters, so a hostile line of a megabyte takes no longer than any other megabyte.
@@ -65,7 +166,7 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
     ),
     # Cookie: a=b; c=d
     (
-        re.compile(r"(?i)\b((?:set-)?cookie)\s{0,3}[:=]\s{0,3}(?!<redacted>)[^\r\n|]{4,4000}"),
+        re.compile(r"(?i)\b((?:set-)?cookie)\s{0,3}[:=]\s{0,3}(?!<redacted>)[^\r\n|]+"),
         r"\1: <redacted>",
     ),
     (
@@ -131,7 +232,7 @@ def redact(text: str) -> str:
     """Return ``text`` with likely secrets and PII masked. Never raises."""
     if not text:
         return text
-    out = text
+    out = _assignments(text)
     for pattern, repl in _PATTERNS:
         out = pattern.sub(repl, out)
     return out

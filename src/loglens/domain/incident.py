@@ -1,0 +1,38 @@
+"""Shared incident classification for machine-readable analysis modes."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from loglens.domain.severity import get_severity
+
+# Severities that, on their own, indicate a real incident.
+_INCIDENT_SEVERE_RATIO = 0.30  # fraction of parsed lines that are severe → burst
+_INCIDENT_BURST_FAMILIES = 5  # this many critical families → clear burst
+
+
+def assess_incident(
+    items: list[dict[str, Any]], lines_parsed: int
+) -> tuple[bool, float, list[str]]:
+    crit = [it for it in items if get_severity(str(it.get("level", ""))) <= 2]
+    errs = [it for it in items if get_severity(str(it.get("level", ""))) == 3]
+    severe_lines = sum(int(it.get("count", 1) or 1) for it in (*crit, *errs))
+    ratio = (severe_lines / lines_parsed) if lines_parsed else 0.0
+    max_score = max((float(it.get("score", 0) or 0) for it in items), default=0.0)
+
+    incident = False
+    score = 0.0
+    reasons: list[str] = []
+    if crit:
+        incident = True
+        reasons.append(f"{len(crit)} fatal problem{'' if len(crit) == 1 else 's'}")
+        score = max(score, min(1.0, 0.6 + 0.04 * len(crit)))
+    if ratio >= _INCIDENT_SEVERE_RATIO:
+        incident = True
+        reasons.append(f"{ratio * 100:.0f}% of all lines are errors")
+        score = max(score, min(1.0, 0.3 + ratio))
+    if len(crit) >= _INCIDENT_BURST_FAMILIES:
+        score = max(score, 0.85)
+    if incident:
+        score = max(score, max_score)
+    return incident, round(min(1.0, score), 4), reasons

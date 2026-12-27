@@ -4,8 +4,9 @@ Every program has a folder. New lines go to a journal (one write per batch, so t
 is cheap). When it holds about 65,000 lines it becomes a block (see ``log_block``) of about a
 thirtieth of the size. One process writes; any number may search at the same time.
 
-A line that was accepted survives a crash of LogLens. After a power cut the last seconds may be
-missing, because the system writes to the disk when it likes.
+An acknowledged append has been flushed and fsynced before returning. Journal replacement is
+synced before deleting the original. This is a local-disk guarantee, subject to the filesystem
+and device honoring flushes; remote replicas and detector state have separate guarantees.
 """
 
 from __future__ import annotations
@@ -245,6 +246,10 @@ class _Journal:
             if fh.tell() > self.good:  # the rest of a batch that a crash cut off
                 fh.truncate(self.good)
             fh.write(_frame(body))
+            fh.flush()
+            os.fsync(fh.fileno())
+        if not self.good:
+            _vault.sync_directory(self.path.parent)
         self.good += _FRAME.size + len(body)
         self._add(times, blob)
 
@@ -395,7 +400,8 @@ class LogStore:
         if app not in self._journals:
             folder = self.folder / _folder_name(app)
             _vault.private_dir(folder)
-            (folder / "name").write_text(app, encoding="utf-8")
+            if not (folder / "name").exists():
+                _vault.write_private(folder / "name", app.encode("utf-8"))
             numbers = [int(p.stem.split("-")[1]) for p in folder.glob("*-*.*") if p.suffix in (".journal", ".block")]  # fmt: skip
             newest = 0
             for path in sorted(folder.glob("new-*.journal")):
@@ -465,6 +471,7 @@ class LogStore:
             how(path)
             with self._lock:
                 path.unlink(missing_ok=True)
+                _vault.sync_directory(path.parent)
                 self._waiting.pop(path, None)
             done += 1
 

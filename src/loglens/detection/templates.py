@@ -124,7 +124,7 @@ _SYSLOG_RE = re.compile(
     r"(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2})"
 )
 _NGINX_RE = re.compile(
-    r"(?P<day>\d{2})/(?P<mon>[A-Za-z]{3})/(?P<year>\d{4}):(?P<time>\d{2}:\d{2}:\d{2})"
+    r"(?P<day>\d{2})/(?P<mon>[A-Za-z]{3})/(?P<year>\d{4}):(?P<time>\d{2}:\d{2}:\d{2})(?: ?(?P<tz>[+-]\d{2}:?\d{2}|Z))?"
 )
 _EPOCH_RE = re.compile(r"^(?P<sec>1\d{9})(?P<ms>\d{3})?(\.\d+)?$")
 
@@ -142,6 +142,16 @@ def _midnight(day: str) -> float | None:
         return datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()
     except ValueError:
         return None
+
+
+def _offset_seconds(zone: str | None) -> int | None:
+    if not zone or zone == "Z":
+        return 0
+    zone = zone.replace(":", "")
+    hours, minutes = int(zone[1:3]), int(zone[3:])
+    if hours > 23 or minutes > 59:
+        return None
+    return (hours * 3600 + minutes * 60) * (1 if zone[0] == "+" else -1)
 
 
 @lru_cache(maxsize=65_536)
@@ -163,9 +173,10 @@ def parse_timestamp(ts: str) -> float | None:
     if m:
         day, clock = _midnight(m["date"]), m["time"]
         h, mi, s = int(clock[:2]), int(clock[3:5]), int(clock[6:])
-        if day is None or h > 23 or mi > 59 or s > 59:
+        offset = _offset_seconds(m["tz"])
+        if day is None or offset is None or h > 23 or mi > 59 or s > 59:
             return None
-        return day + h * 3600 + mi * 60 + s + (float(f"0{m['frac'].replace(',', '.')}") if m["frac"] else 0.0)  # fmt: skip
+        return day + h * 3600 + mi * 60 + s - offset + (float(f"0{m['frac'].replace(',', '.')}") if m["frac"] else 0.0)  # fmt: skip
 
     m = _SYSLOG_RE.search(ts)
     if m:
@@ -182,7 +193,13 @@ def parse_timestamp(ts: str) -> float | None:
         try:
             dt = datetime(int(m.group("year")), _MONTHS[m.group("mon")], int(m.group("day")))
             h, mi, s = (int(x) for x in m.group("time").split(":"))
-            return dt.replace(hour=h, minute=mi, second=s, tzinfo=timezone.utc).timestamp()
+            offset = _offset_seconds(m["tz"])
+            return (
+                None
+                if offset is None
+                else dt.replace(hour=h, minute=mi, second=s, tzinfo=timezone.utc).timestamp()
+                - offset
+            )
         except (ValueError, KeyError):
             return None
 

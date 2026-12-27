@@ -56,12 +56,31 @@ class DamagedError(VaultError):
     """The key is right, but the content is not what LogLens wrote."""
 
 
+def sync_directory(path: str | os.PathLike) -> None:
+    """Persist directory entries on POSIX filesystems. Windows has no portable
+    directory fsync API; file contents there are still flushed with fsync."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def private_dir(path: str | os.PathLike) -> str:
     """Make a folder that only this user can open."""
     path = os.fspath(path)
     if not os.path.isdir(path):
         try:
+            missing = []
+            current = Path(path).absolute()
+            while not current.exists():
+                missing.append(current)
+                current = current.parent
             os.makedirs(path, mode=0o700, exist_ok=True)
+            for created in reversed(missing):
+                sync_directory(created.parent)
         except OSError as exc:
             if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
                 raise
@@ -81,15 +100,19 @@ def write_private(path: str | os.PathLike, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
         for wait in (0.01, 0.03, 0.1, 0.3, 1.0):
             try:
                 os.replace(tmp, path)
+                sync_directory(folder)
                 return
             except PermissionError:
                 if os.name != "nt":
                     raise
                 time.sleep(wait)  # somebody is reading it, or a virus scanner looks at it
         os.replace(tmp, path)
+        sync_directory(folder)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -194,6 +217,8 @@ def _make_or_read(path: Path) -> str:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".key-")
     with os.fdopen(fd, "w") as fh:
         fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
     try:  # two processes may get here at once: only the first key counts
         os.link(tmp, path)
     except FileExistsError:
@@ -204,6 +229,7 @@ def _make_or_read(path: Path) -> str:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+    sync_directory(path.parent)
     return path.read_text(encoding="ascii")
 
 
