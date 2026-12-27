@@ -73,22 +73,27 @@ def rotate() -> None:
     this, then remove the old one.
     """
     from loglens.application import audit
-    from loglens.application.stored_data import encrypt_again
+    from loglens.application.stored_data import _encrypt_again
+    from loglens.infrastructure.detection_spool import acquire_owner
     from loglens.interface.agent_cmd import running
 
     if running():
         ui.stop("The agent writes logs right now. First: loglens agent stop")
     own = _vault.key_source() == str(_vault._own_key_file())
-    if own:
-        _vault.rotate_own_key()
-    done, problems = encrypt_again()
+    try:
+        with acquire_owner(_vault.home() / "detection-pending"):
+            if own:
+                _vault.rotate_own_key()
+            done, problems = _encrypt_again()
+            if own and not problems:
+                _vault.forget_old_keys()
+    except OSError as exc:
+        ui.stop(str(exc), 2)
     audit.record("vault rotate", f"{done} files", f"{len(problems)} problems")
     for text in problems:
         ui.out.print(f"[red]✗[/red] {escape(text)}")
     if problems:
         ui.stop(f"{done} files have the new key. The old key is kept for the others.")
-    if own:
-        _vault.forget_old_keys()
     ui.out.print(f"[green]✓[/green] {done} files are encrypted with the current key.")
 
 
@@ -100,24 +105,37 @@ def purge(
     """Delete what LogLens learned from your logs."""
     from loglens.application import audit
     from loglens.application import stored_data as data
+    from loglens.infrastructure.detection_spool import acquire_owner
 
     match = re.fullmatch(r"(\d+)d?", older_than.strip())
     if not match:
         ui.stop("Say how many days, for example --older-than 30d.", 2)
     days = int(match[1])
-    found = [i for i in data.stored() if i.age >= days * data.DAY]
+    found = [i for i in data.stored() if i.age >= days * data.DAY and (not i.pending or days == 0)]
     if days == 0 and ui.confirm("Delete all that LogLens learned from your logs?", yes):
         yes = True
-        if _vault.drop_damaged_key():
-            ui.out.print("The damaged key is gone. LogLens makes a new one when it needs it.")
     elif days == 0:
         raise typer.Exit(1)
-    if not found:
+    if not found and days != 0:
         ui.out.print("There is nothing that old.")
         return
-    if not ui.confirm(f"Delete {len(found)} files that LogLens learned from your logs?", yes):
+    if found and not ui.confirm(
+        f"Delete {len(found)} files that LogLens learned from your logs?", yes
+    ):
         raise typer.Exit(1)
-    gone = data.purge(days)
+    try:
+        if days == 0:
+            # Keep the lock through key removal, even if no stored files exist.
+            with acquire_owner(_vault.home() / "detection-pending"):
+                gone = data._purge(days)
+                if _vault.drop_damaged_key():
+                    ui.out.print(
+                        "The damaged key is gone. LogLens makes a new one when it needs it."
+                    )
+        else:
+            gone = data.purge(days)
+    except OSError as exc:
+        ui.stop(str(exc), 2)
     audit.record("purge", f"{len(gone)} files", f"older than {days} days")
     ui.out.print(f"Deleted {len(gone)} files.")
 

@@ -188,7 +188,7 @@ _CRASH_RE = re.compile(
 # A line that begins with the name of an exception: "KeyError: 'id'", "java.sql.SQLException: ...".
 # Every repeat has a limit, so that a hostile line cannot make this slow.
 _EXCEPTION_RE = re.compile(
-    r"\s{0,40}(?:Caused by: |Uncaught |Unhandled |E {3}|Exception in thread \"[^\"]{0,80}\" )?"
+    r"^\s{0,40}(?:Caused by: |Uncaught |Unhandled |E {3}|Exception in thread \"[^\"]{0,80}\" )?"
     r"(?P<name>[\w.$:]{0,160}(?:Error|Exception|Warning|Fault))(?::\s|\s?$|\s\[)"
 )
 # What programs write when something did not work, without the word "error" in it.

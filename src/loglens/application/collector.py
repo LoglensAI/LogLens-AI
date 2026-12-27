@@ -35,12 +35,12 @@ from importlib.resources import files
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from loglens import _net, _policy
+from loglens import _net, _policy, _vault
 from loglens._version import __version__
 from loglens.application import log_api, otel_grpc, pair, rules
 from loglens.application.board import Board, of_events, overview, read_patterns
 from loglens.application.events import EventStore, apps
-from loglens.application.helper import Helper, Looker
+from loglens.application.helper import Helper, Looker, _back, _rows
 from loglens.application.live import LiveDetector
 from loglens.application.models import Follower
 from loglens.application.room import Room
@@ -51,11 +51,13 @@ from loglens.detection.promql import Engine, PromQLError, Selector, _Parser, par
 from loglens.detection.snappy import unpack
 from loglens.detection.templates import template_key
 from loglens.detection.trace import extract_frames
+from loglens.domain.incident import effective_level
 from loglens.domain.incoming import read_json
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.domain.pattern import TooMuchWork
 from loglens.domain.redact import is_secret_field, redact
 from loglens.domain.severity import canonical_level, get_severity
+from loglens.infrastructure.detection_spool import DetectionSpool, Ticket
 from loglens.infrastructure.log_block import LEVELS, levels_of
 from loglens.infrastructure.log_store import MAX_BEHIND, LogStore, Query
 from loglens.infrastructure.metrics_store import MetricsStore
@@ -77,6 +79,8 @@ SENDING = (
 COPIED = (*SENDING, "/v1/problems/done", "/v1/fixed")  # what the other server gets too
 _BULK = re.compile(r"(?:/([\w.*-]{1,100}))?/_bulk")
 _JSON = re.compile(r"/api/[\w.-]{1,100}/([\w.-]{1,100})/_(json|multi|bulk)")  # OpenObserve's form
+DETECTION_LAG = 120.0  # reject new ingestion when durable work is this far behind
+WORKER_STALL = 15.0  # readiness fails before the helper IPC deadline
 IDLE_EVERY = 5.0  # seconds
 WAITING = 64 << 20  # bytes of lines that may wait for the detector
 SLOWER = 0.5  # share of that from which senders wait too, each for at most so many seconds:
@@ -247,13 +251,21 @@ class Collector:
         self.store, self.logs = store, logs
         self.on_error, self.on_anomaly = on_error, on_anomaly
         self.on_note = on_note or (lambda text: logger.warning("%s", text))
-        self._how = {"models": list(models), "by_name": by_name, "remember": remember}
+        self._how: dict[str, Any] = {
+            "models": list(models),
+            "by_name": by_name,
+            "remember": remember,
+        }
         self._looker = Looker(list(models), by_name, remember)
         self._models = Follower(models, by_name=by_name) if models or by_name else None
         self._looked = time.monotonic()
         self._waiting = Pile()
         self._admission = threading.RLock()
         self._inflight = 0
+        self._spool: DetectionSpool | None = None
+        self._worker_started = 0.0
+        self._worker_error = ""
+        self.alert_health: Callable[[], str] = lambda: ""
         self.looking = False  # does ``work`` run?
         self.require_worker = (
             False  # managed servers require an active detector before accepting logs
@@ -269,6 +281,36 @@ class Collector:
         self._copy = threading.local()  # what is known about the copy that is being applied
         self.rules: Callable[[str], dict[str, Any]] | None = None  # what the alert rules say
         self.room = Room(logs.folder if logs is not None else ".", self.on_note, self.on_note)
+
+    def enable_durable_detection(self) -> None:
+        """Called before starting HTTP listeners or followers in managed serve."""
+        if self.logs is None:
+            return
+        if self.board.load_error is not None:
+            raise _vault.VaultError("cannot open saved incidents") from self.board.load_error
+        _vault.encrypt(b"", "detection key check")
+        self.logs.validate_keys()
+        self._how["durable"] = True
+        self._looker = Looker(**self._how)
+        self._spool = DetectionSpool(_vault.home() / "detection-pending", WAITING)
+        _, pending, _ = self._spool.snapshot()
+        self.metrics.count("loglens_detection_recovered", pending)
+
+    def close_detection(self) -> None:
+        if self._spool is not None:
+            self._spool.close()
+
+    def detection_health(self) -> str:
+        if self.require_worker and not self.looking:
+            return "detection worker is unavailable"
+        if self._worker_error:
+            return self._worker_error
+        started = self._worker_started
+        if started and time.monotonic() - started > WORKER_STALL:
+            return "detection worker has stopped making progress"
+        if self._spool is not None and self._spool.snapshot()[2] > DETECTION_LAG:
+            return "durable detection backlog exceeds the readiness lag limit"
+        return ""
 
     def now(self) -> float:
         """When this came: for a copy, when it came to the other server."""
@@ -359,6 +401,8 @@ class Collector:
             metrics.count("loglens_anomalies", level=a.level.upper(), why=sort_of(a.reasons))
             if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
                 self.board.add(name, a)
+                if self._spool is not None:
+                    self.board.save(force=True, strict=True)
             if self.on_anomaly is not None:
                 self._aloud(partial(self.on_anomaly, name, a))
 
@@ -374,7 +418,13 @@ class Collector:
         size = sum(sum(map(len, lines)) + max(0, len(lines) - 1) for lines, _ in batches.values())
         with self._admission:
             self.check_room()
-            if self.looking and not getattr(self._copy, "old", False):
+            if self._spool is not None:
+                if size > WAITING or not self._spool.wait_for_capacity(size, PAUSE):
+                    self.metrics.count("loglens_ingest_backpressure")
+                    raise Busy(
+                        "LogLens is behind with durable detection. Send this again in a moment."
+                    )
+            elif self.looking and not getattr(self._copy, "old", False):
                 if not self._waiting.wait_for_capacity(size):
                     self.metrics.count("loglens_ingest_backpressure")
                     raise Busy("LogLens is behind with detection. Send this again in a moment.")
@@ -399,7 +449,19 @@ class Collector:
                 if not self.room.lost(exc):
                     raise
                 lost = exc
-        if not getattr(self._copy, "old", False):  # else the other server looked at them in time
+        if self._spool is not None:
+            # No acknowledged record is left only in RAM. If either write fails,
+            # the sender gets a retryable failure (possibly duplicate storage).
+            if lost is not None:
+                raise NotKept(f"This was not kept: {self.room.why}. Send it again later.") from lost
+            blob = b"\n".join(lines)
+            try:
+                self._spool.put(name, blob)
+            except (OSError, _vault.VaultError, BufferError) as exc:
+                self.room.lost(exc)
+                raise NotKept("Detection work could not be saved. Send it again later.") from exc
+            metrics.count("loglens_detection_enqueued", blob.count(b"\n") + 1)
+        elif not getattr(self._copy, "old", False):  # else the other server looked at them in time
             self._look_later(name, metrics, self.room.fresh(lines), admitted)
         else:
             metrics.count("loglens_log_records_replica_only", len(lines))
@@ -433,12 +495,12 @@ class Collector:
     def check_room(self) -> None:
         """Without this limit the memory would fill up when lines come faster than they can be
         packed, and in the end all of them would be lost."""
-        if self.require_worker and not self.looking:
+        if self.detection_health():
             self.metrics.count("loglens_ingest_backpressure")
             raise Busy("LogLens detection is unavailable. Send this again in a moment.")
         if self.logs is not None and self.logs.behind() > MAX_BEHIND:
             raise Busy("LogLens is behind with storing. Send this again in a moment.")
-        if self.looking:
+        if self.looking and self._spool is None:
             self._waiting.wait_for_room()
 
     def work(self, stop: threading.Event, process: bool = True) -> None:
@@ -449,15 +511,22 @@ class Collector:
         seal_at, end = 0.0, 0.0
         self.looking = True
         try:
-            while not stop.is_set() or not self._waiting.empty():
+            while not stop.is_set() or not (self._spool or self._waiting).empty():
                 if stop.is_set():
                     end = end or time.monotonic() + 5
                     if time.monotonic() > end:  # they are stored, only not all were looked at
                         break
                 behind = self.logs.behind() if self.logs is not None else 0
-                job = self._waiting.get(0.01 if behind else 0.5)
+                delay = 0.01 if behind else 0.5
+                ticket = self._spool.get(delay) if self._spool is not None else None
+                job = self._waiting.get(delay) if self._spool is None else None
+                self._worker_started = time.monotonic()
                 try:
-                    if job is not None:
+                    if ticket is not None:
+                        self._inflight = ticket.lines
+                        self._work_ticket(ticket, pool)
+                        self._inflight = 0
+                    elif job is not None:
                         self._inflight = job[1].count(b"\n") + 1
                         try:
                             self.look(*job, pool)
@@ -477,17 +546,67 @@ class Collector:
                     if self.logs is not None and not end and (urgent or began >= seal_at):
                         self.logs.seal(pool.seal if pool else None, most=1)
                         seal_at = 2 * time.monotonic() - began
-                except Exception as exc:  # noqa: BLE001 — the next batch may be fine
+                    self._worker_error = ""
+                except Exception as exc:  # noqa: BLE001 — retry durable work; the next batch may be fine
+                    if ticket is not None:
+                        self.metrics.count("loglens_detection_retries")
+                        self._inflight = 0
+                        # The helper may have mutated its state before the outcome
+                        # could be staged. Restart it before any re-analysis.
+                        if pool is not None:
+                            pool.abort()
+                        self._worker_error = "durable detection is retrying an unfinished batch"
+                    else:
+                        self._worker_error = "detection worker operation failed"
                     if self.room.lost(exc):
                         seal_at = time.monotonic() + 10
                     else:
                         logger.exception("looking at log lines failed")
+                    stop.wait(0.5)
+                finally:
+                    self._worker_started = 0.0
         finally:
             self.looking = False
             if pool:
                 pool.close()
             else:
                 self._looker.save()
+
+    def _work_ticket(self, ticket: Ticket, pool: Helper | None) -> None:
+        spool = self._spool
+        assert spool is not None
+        outcome = spool.outcome(ticket)
+        if outcome is None:
+            levels, found = (pool or self._looker).look(ticket.app, ticket.blob, durable=True)
+            outcome = {"levels": list(levels.items()), "found": _rows(found)}
+            spool.stage(ticket, outcome)
+        else:
+            found = _back(outcome["found"])
+        visible = [
+            a for a in found if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY
+        ]
+        self.board.commit_batch(ticket.id, ticket.app, visible)
+        # The durable board is the source of truth. External callbacks are
+        # at-least-once attempts, not an exactly-once delivery protocol.
+        if self.on_anomaly is not None:
+            for index, a in enumerate(found):
+                a.delivery_id = f"{ticket.id}:{index}"
+                say = partial(self.on_anomaly, ticket.app, a)
+                if get_severity(effective_level(a.level, a.message)) <= 3:
+                    # Critical notifications must not depend on a volatile
+                    # secondary-node wait list. Paired nodes can both notify;
+                    # downstream incident deduplication is recommended.
+                    say()
+                else:
+                    self._aloud(say)
+        spool.complete(ticket)
+        metrics = self.app(ticket.app)[1]
+        for level, n in outcome["levels"]:
+            metrics.count("log_lines", n, level=LEVELS[int(level)].upper() or "NONE")
+        for a in found:
+            metrics.count("loglens_anomalies", level=a.level.upper(), why=sort_of(a.reasons))
+        metrics.count("loglens_detection_processed", ticket.lines)
+        self._note(pool)
 
     def look(self, name: str, blob: bytes, pool: Helper | None = None) -> None:
         metrics = self.app(name)[1]
@@ -593,12 +712,14 @@ class Collector:
             )
 
     def detection_metrics(self) -> None:
-        size, lines, oldest = self._waiting.snapshot()
+        size, lines, oldest = (self._spool or self._waiting).snapshot()
         self.metrics.gauge("loglens_detection_queue_bytes", size)
         self.metrics.gauge("loglens_detection_queue_lines", lines)
         self.metrics.gauge("loglens_detection_oldest_seconds", oldest)
         self.metrics.gauge("loglens_detection_inflight_lines", self._inflight)
         self.metrics.gauge("loglens_detection_running", float(self.looking))
+        self.metrics.gauge("loglens_detection_ready", float(not self.detection_health()))
+        self.metrics.gauge("loglens_detection_durable", float(self._spool is not None))
 
     def flush(self) -> None:
         """Write our own counters into the store. Called every few seconds."""
@@ -1003,8 +1124,7 @@ class _Handler(BaseHTTPRequestHandler):
         path = parts.path.rstrip("/") or "/"
         if path in ("/-/healthy", "/-/ready", "/healthz"):
             why = self.collector.room.why
-            if self.collector.require_worker and not self.collector.looking:
-                why = why or "detection worker is unavailable"
+            why = why or self.collector.detection_health() or self.collector.alert_health()
             said = (
                 f"LogLens runs, but can't keep new lines: {why}.\n"
                 if why

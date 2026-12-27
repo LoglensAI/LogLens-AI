@@ -24,6 +24,7 @@ from loglens.detection.judge import sort_of
 from loglens.detection.parser import parse_line, sniff_format, sounds_bad
 from loglens.detection.promql import Engine, PromQLError
 from loglens.detection.templates import template_key
+from loglens.domain.incident import effective_level
 from loglens.domain.models import Anomaly
 from loglens.domain.redact import redact
 from loglens.domain.severity import get_severity
@@ -46,14 +47,23 @@ class Board:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or _vault.home() / "problems.board"
         self._rows: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self._lock, self._saved, self._changed = threading.Lock(), time.monotonic(), False
+        self._lock, self._saved, self._changed = threading.RLock(), time.monotonic(), False
+        self._last_batch = ""
+        self.load_error: Exception | None = None
         try:
-            for row in json.loads(_vault.load(str(self.path), "problems")):
+            data = json.loads(_vault.load(str(self.path), "problems"))
+            if isinstance(data, dict):
+                self._last_batch = data["last_batch"]
+                data = data["rows"]
+            for row in data:
                 if isinstance(row, dict) and row.get("id"):
                     self._rows[row["id"]] = row
+                elif isinstance(row, dict) and row.get("_last_detection_batch"):
+                    self._last_batch = row["_last_detection_batch"]
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, _vault.VaultError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, _vault.VaultError) as exc:
+            self.load_error = exc
             logger.warning("the problems from before can't be read: %s", exc)
 
     def add(self, app: str, a: Anomaly, now: float | None = None) -> dict[str, Any]:
@@ -80,7 +90,9 @@ class Board:
                     self._rows.popitem(last=False)
             row["last"], row["over"] = now, over
             if not over:
-                row["level"], row["severity"] = a.level, severity_word(a.level)
+                rank = effective_level(a.level, a.message)
+                row["level"], row["severity"] = a.level, severity_word(rank)
+                row["incident_level"] = rank
                 row["sort"] = "rule" if rule else why
                 row["why"] = [_WHO["rule"]] if rule else plain(a.reasons, 3)
                 row["details"] = [redact(d)[:300] for d in a.details] if rule else []
@@ -110,15 +122,46 @@ class Board:
         found = [r for r in found if r["open"]] if open_only else found
         return sorted(found, key=lambda r: (not r["open"], order.get(r["severity"], 9), -r["last"]))
 
-    def save(self, force: bool = False) -> None:
+    def commit_batch(self, ident: str, app: str, anomalies: list[Anomaly]) -> None:
+        """Durably publish one detector result. Its ID and incidents have a
+        single atomic commit, so a crash cannot increment the same batch twice."""
+        with self._lock:
+            if self._last_batch != ident:
+                if not anomalies:
+                    return
+                import copy
+
+                before = copy.deepcopy(self._rows)
+                try:
+                    for a in anomalies:
+                        self.add(app, a)
+                except BaseException:
+                    self._rows = before
+                    raise
+                self._last_batch = ident
+                self._changed = True
+            self.save(force=True, strict=True)
+
+    def save(self, force: bool = False, strict: bool = False) -> None:
+        # Keep serialization and the atomic write under the same lock. An old
+        # periodic snapshot must never overwrite a more recent durable result.
         with self._lock:
             if not self._changed or (not force and time.monotonic() - self._saved < SAVE_EVERY):
                 return
-            rows, self._changed, self._saved = list(self._rows.values()), False, time.monotonic()
-        try:
-            _vault.save(str(self.path), json.dumps(rows).encode(), "problems")
-        except (OSError, _vault.VaultError) as exc:
-            logger.warning("the problems can't be saved: %s", exc)
+            rows = list(self._rows.values())
+            # Older servers skip entries without an incident ID, so rollback
+            # still sees the incident rows. The marker shares their commit.
+            data = (
+                [*rows, {"_last_detection_batch": self._last_batch}] if self._last_batch else rows
+            )
+            try:
+                _vault.save(str(self.path), json.dumps(data).encode(), "problems")
+            except (OSError, _vault.VaultError) as exc:
+                if strict:
+                    raise
+                logger.warning("the problems can't be saved: %s", exc)
+                return
+            self._changed, self._saved = False, time.monotonic()
 
 
 def of_events(entries: Iterable[dict[str, Any]], app: str) -> list[dict[str, Any]]:

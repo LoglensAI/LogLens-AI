@@ -14,6 +14,10 @@ you alone. The key comes from `LOGLENS_KEY`, `LOGLENS_KEY_FILE` or `LOGLENS_KEY_
 Models are plain numbers and hold no code. Models of versions before 1.0 (Python's pickle format) could run code when they are opened, so they
 are refused.
 
+Durable detector tickets, staged outcomes, aggregate silence checkpoints, incident commits and outbound alert
+payloads are encrypted with the state vault. Pending notification payloads are redacted before being persisted.
+Pending items are included in offline key rotation; automatic age retention must not remove acknowledged work.
+
 Not encrypted: `metrics.db`, the memory of `run`, `undo` and `rewind`, and the audit log. Names of programs are visible as names of folders.
 
 ## Secrets in logs
@@ -21,7 +25,9 @@ Not encrypted: `metrics.db`, the memory of `run`, `undo` and `rewind`, and the a
 Passwords, tokens and keys of common services, private keys, passwords in addresses, fields such as `client_secret` or `pwd` in JSON, cookies and session ids, card numbers, IBANs, US social
 security numbers and more are masked before
 anything goes to a language model, an alert, a LogLens server or the error list. This works by pattern: a secret in an unusual
-form can get through. Your own log file is never changed.
+form can get through. Explicit Authorization, Proxy-Authorization and Cookie header values are masked as a whole,
+including comma-separated parameters and folded continuations. Assignment value boundaries use a forward scanner
+instead of backtracking over arbitrary whitespace. Your own log file is never changed.
 
 ## Network
 

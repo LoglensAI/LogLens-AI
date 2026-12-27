@@ -16,6 +16,8 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any
 
@@ -24,12 +26,15 @@ from loglens.application import teaching, usual
 from loglens.application.models import STRANGE, Follower
 from loglens.application.stream import ALL_SAMPLES, LEAST, SAMPLE, StreamWatch, Turns
 from loglens.detection.judge import sort_of
+from loglens.detection.normal import Normal
 from loglens.domain.errors import LogLensError
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.infrastructure.log_block import levels_of
 from loglens.infrastructure.log_store import seal_file
 
 logger = logging.getLogger("loglens.helper")
+HELPER_TIMEOUT = 30.0  # max time for either pipe write or response
+SILENCE_EVERY = 60.0
 SAVE_EVERY = 600.0  # seconds; what is usual is also saved at the end
 
 
@@ -56,18 +61,32 @@ class Looker:
 
     def __init__(
         self, models: Sequence[str] = (), by_name: bool = False, remember: bool = False,
+        durable: bool = False,
     ):  # fmt: skip
         self.models = Follower(models, by_name=by_name) if models or by_name else None
         self.remember = remember
+        self.durable = durable
+        self._silence_saved = time.monotonic()
+        self._quiet: dict[str, StreamWatch] = {}
         self._turns = Turns()
         self.streams: dict[str, StreamWatch] = {}
         self._saved = time.monotonic()
         self._told: dict[str, float] = {}  # app -> when it was said that its model is too old
         self.notes: list[str] = []
+        if remember and durable:
+            try:
+                data = json.loads(_vault.load(_vault.home() / "silence.state", "silence"))
+            except FileNotFoundError:
+                data = {}
+            for name, row in data.items():
+                normal = Normal.from_dict(row, name)
+                if normal.all and time.time() - normal.all["seen"] < 30 * 86400:
+                    self._quiet[name] = StreamWatch(normal=normal, app=name, deeper=False)
 
     def _stream(self, name: str) -> StreamWatch:
         watch = self.streams.get(name)
         if watch is None:
+            self._quiet.pop(name, None)
             normal = usual.recall(name) if self.remember else None
             watch = self.streams[name] = StreamWatch(normal=normal, app=name, turns=self._turns)
             self._share()
@@ -85,9 +104,18 @@ class Looker:
             for watch in self.streams.values():
                 watch.keep(each)
 
-    def look(self, name: str, blob: bytes) -> tuple[dict[int, int], list[Anomaly]]:
+    def look(
+        self, name: str, blob: bytes, durable: bool = False
+    ) -> tuple[dict[int, int], list[Anomaly]]:
         """How many lines there are of each level, and what is unusual."""
-        return dict(Counter(levels_of(blob))), self._noted(name, self._stream(name).feed(blob))
+        watch = self._stream(name)
+        found = watch.feed(blob)
+        if durable:
+            # Do not acknowledge a ticket with an unpersisted pending error.
+            # Folding still happens within a batch; cross-batch symptoms may
+            # be reported earlier rather than disappear after a crash.
+            watch.judge.settle(watch.judge.clock(), found, force=True)
+        return dict(Counter(levels_of(blob))), self._noted(name, found)
 
     def _noted(self, name: str, found: list[Anomaly]) -> list[Anomaly]:
         """What is told now can be asked about later: was it right?"""
@@ -102,6 +130,13 @@ class Looker:
     def idle(self) -> dict[str, list[Anomaly]]:
         """Every few seconds: what can only be seen when nothing comes, and other models."""
         found = {n: self._noted(n, self._stream(n).idle()) for n in list(self.streams)}
+        found.update((n, w.idle()) for n, w in self._quiet.items())
+        if (
+            self.durable
+            and self.remember
+            and time.monotonic() - self._silence_saved > SILENCE_EVERY
+        ):
+            self._save_silence()
         for name, share in self.strange().items():
             if share > STRANGE and time.monotonic() - self._told.get(name, -math.inf) > 86_400:
                 self._told[name] = time.monotonic()
@@ -121,10 +156,20 @@ class Looker:
             self.models.notes = []
         return notes
 
+    def _save_silence(self) -> None:
+        data = {
+            name: Normal.silence_of(watch.judge, name).to_dict()
+            for name, watch in (self._quiet | self.streams).items()
+        }
+        _vault.save(_vault.home() / "silence.state", json.dumps(data).encode(), "silence")
+        self._silence_saved = time.monotonic()
+
     def save(self) -> None:
         self._saved = time.monotonic()
         if not self.remember:
             return
+        if self.durable:
+            self._save_silence()
         for name, watch in self.streams.items():
             try:
                 usual.remember(watch.normal(name), name)
@@ -166,7 +211,7 @@ def _do(job: dict[str, Any], blob: bytes, looker: Looker) -> dict[str, Any]:
             "found": {name: _rows(some) for name, some in found.items()},
             "strange": looker.strange(), "notes": looker.take_notes(),
         }  # fmt: skip
-    levels, some = looker.look(job["name"], blob)
+    levels, some = looker.look(job["name"], blob, durable=job.get("durable", False))
     return {"levels": list(levels.items()), "found": _rows(some), "notes": looker.take_notes()}
 
 
@@ -209,6 +254,7 @@ class Helper:
         self._p: subprocess.Popen[bytes] | None = None
         self.how = how
         self.notes: list[str] = []
+        self._io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loglens-helper-io")
 
     def _start(self) -> subprocess.Popen[bytes]:
         if self._p is None or self._p.poll() is not None:
@@ -222,7 +268,7 @@ class Helper:
         return self._p
 
     @staticmethod
-    def _send(p: subprocess.Popen[bytes], blob: bytes, job: dict[str, Any]) -> bytes:
+    def _exchange(p: subprocess.Popen[bytes], blob: bytes, job: dict[str, Any]) -> bytes:
         assert p.stdin is not None and p.stdout is not None
         try:
             p.stdin.write(json.dumps({**job, "size": len(blob)}).encode() + b"\n" + blob)
@@ -230,6 +276,22 @@ class Helper:
             return p.stdout.readline()
         except OSError:
             return b""
+
+    def _send(self, p: subprocess.Popen[bytes], blob: bytes, job: dict[str, Any]) -> bytes:
+        future = self._io.submit(self._exchange, p, blob, job)
+        try:
+            return future.result(timeout=HELPER_TIMEOUT)
+        except FutureTimeout:
+            # Killing the child unblocks both a pipe write and a pipe read,
+            # including SIGSTOP and a full pipe. Never reuse that process.
+            p.kill()
+            p.wait(timeout=5)
+            future.result(timeout=5)
+            self._p = None
+            for pipe in (p.stdin, p.stdout):
+                if pipe is not None:
+                    pipe.close()
+            raise TimeoutError("detection helper did not respond before its deadline") from None
 
     def _ask(self, blob: bytes = b"", **job: Any) -> dict[str, Any]:
         for again in (True, False):
@@ -247,8 +309,10 @@ class Helper:
                 raise RuntimeError("the helper process ends again and again")
         return {}
 
-    def look(self, name: str, blob: bytes) -> tuple[dict[int, int], list[Anomaly]]:
-        answer = self._ask(blob, do="look", name=name)
+    def look(
+        self, name: str, blob: bytes, durable: bool = False
+    ) -> tuple[dict[int, int], list[Anomaly]]:
+        answer = self._ask(blob, do="look", name=name, durable=durable)
         return {int(k): n for k, n in answer["levels"]}, _back(answer["found"])
 
     def idle(self) -> tuple[dict[str, list[Anomaly]], dict[str, float]]:
@@ -263,6 +327,16 @@ class Helper:
     def seal(self, path: Path) -> None:
         self._ask(do="seal", path=str(path))
 
+    def abort(self) -> None:
+        p, self._p = self._p, None
+        if p is not None:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+            for pipe in (p.stdin, p.stdout):
+                if pipe is not None:
+                    pipe.close()
+
     def close(self) -> None:
         if self._p is not None and self._p.stdin is not None:
             try:
@@ -270,3 +344,8 @@ class Helper:
                 self._p.wait(20)
             except (OSError, subprocess.TimeoutExpired):
                 self._p.kill()
+                self._p.wait()
+            finally:
+                if self._p.stdout is not None:
+                    self._p.stdout.close()
+        self._io.shutdown(wait=True)

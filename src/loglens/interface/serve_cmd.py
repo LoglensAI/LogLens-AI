@@ -118,6 +118,7 @@ def serve(
 
     Example: [cyan]loglens serve --docker --alert[/cyan]
     """
+    from loglens import _vault
     from loglens.application.collector import OTEL_PORTS, Collector, also_on, make_server
     from loglens.application.followers import (
         DockerFollower,
@@ -167,6 +168,17 @@ def serve(
         on_note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False),
     )  # fmt: skip
     collector.require_worker = True
+    if told[2] is not None:
+        collector.alert_health = told[2].health
+    try:
+        collector.enable_durable_detection()
+    except (OSError, ValueError, _vault.VaultError) as exc:
+        ui.stop(f"Cannot open durable detection state: {exc}", 2)
+    if no_logs:
+        ui.err.print(
+            "[LogLens] --no-logs disables durable log detection; not for critical production monitoring.",
+            markup=False,
+        )
     from loglens.application.rules import RulesError
     from loglens.application.watching import Watching
 
@@ -222,6 +234,14 @@ def serve(
                 for url in scrape:
                     collector.scrape(url)
                 collector.flush()
+                if told[2] is not None:
+                    stats = told[2].stats()
+                    collector.metrics.gauge("loglens_alert_delivery_pending", stats["pending"])
+                    collector.metrics.gauge(
+                        "loglens_alert_delivery_oldest_seconds", stats["oldest_seconds"]
+                    )
+                    collector.metrics.gauge("loglens_alert_delivery_errors", stats["errors"])
+                    collector.metrics.gauge("loglens_alert_delivery_sent", stats["sent"])
                 if pair is not None:
                     now = pair.status()
                     collector.metrics.gauge("loglens_copy_behind_seconds", now["behind_seconds"])
@@ -243,6 +263,15 @@ def serve(
 
     worker = threading.Thread(target=collector.work, args=(stop,), daemon=True, name="loglens-look")
     worker.start()
+    delivery = (
+        threading.Thread(
+            target=told[2].run, args=(stop,), daemon=True, name="loglens-alert-delivery"
+        )
+        if told[2] is not None
+        else None
+    )
+    if delivery is not None:
+        delivery.start()
     threading.Thread(target=regular, daemon=True, name="loglens-regular").start()
     copying = threading.Thread(target=pair.run, args=(stop,), daemon=True) if pair else None
     if copying:
@@ -260,7 +289,11 @@ def serve(
         for one in servers:
             one.shutdown()
             one.server_close()
-        worker.join(20)
+        worker.join(40)
+        if not worker.is_alive():
+            collector.close_detection()
+        if delivery is not None:
+            delivery.join(2)
         if copying:
             copying.join(5)
         places.save()
@@ -348,6 +381,7 @@ def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
     """What is found is also a line of the server's own output, so that it can be seen without any
     channel: in the terminal, or with `docker logs` and `kubectl logs`."""
     from loglens.detection.judge import TOLD_ANYWAY, sort_of
+    from loglens.domain.incident import effective_level
     from loglens.domain.models import Anomaly
     from loglens.domain.redact import redact
     from loglens.domain.severity import get_severity
@@ -365,7 +399,11 @@ def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
 
     def unusual(app: str, a: Anomaly) -> None:
         if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
-            say(app, a.level, a.message, "; ".join(plain(a.reasons)))
+            rank = effective_level(a.level, a.message)
+            reason = "; ".join(plain(a.reasons))
+            if rank != a.level:
+                reason = f"source level {a.level}; {reason}".rstrip("; ")
+            say(app, rank, a.message, reason)
             for d in a.details[:4]:
                 ui.out.print(f"    {clean(redact(d))[:200]}", markup=False, highlight=False, soft_wrap=True)  # fmt: skip
         if on_anomaly is not None:
@@ -375,10 +413,12 @@ def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
 
 
 def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
+    from loglens import _vault
     from loglens.detection.judge import TOLD_ANYWAY, sort_of
     from loglens.domain.models import Anomaly
     from loglens.domain.severity import get_severity
-    from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env, channel
+    from loglens.infrastructure.alert_outbox import AlertOutbox
+    from loglens.infrastructure.alerts import alerters_from_env, channel
 
     try:
         channels = [*(alerters_from_env() if from_settings else []), *map(channel, named)]
@@ -389,7 +429,10 @@ def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
             "No channel is set up. Add --alert-to ADDRESS, or set LOGLENS_SLACK_WEBHOOK or another.",
             2,
         )
-    dispatcher = AlertDispatcher(channels, app="LogLens")
+    try:
+        dispatcher = AlertOutbox(_vault.home() / "alert-pending", channels)
+    except (OSError, ValueError, _vault.VaultError) as exc:
+        ui.stop(f"Cannot open durable alert delivery state: {exc}", 2)
 
     def tell(app: str, entry: dict[str, Any]) -> None:
         place = entry.get("cause") or entry.get("broke")
@@ -398,13 +441,11 @@ def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
         a = Anomaly(
             level="ERROR", score=0.95, message=f"{news}{entry['error']}{where}", service=app
         )
-        threading.Thread(
-            target=dispatcher.dispatch, args=(a, entry.get("why") or None, app), daemon=True
-        ).start()
+        dispatcher.dispatch(a, entry.get("why") or None, app)
 
     def unusual(app: str, a: Anomaly) -> None:
         if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
-            threading.Thread(target=dispatcher.dispatch, args=(a, None, app), daemon=True).start()
+            dispatcher.dispatch(a, None, app)
 
     return tell, unusual, dispatcher
 

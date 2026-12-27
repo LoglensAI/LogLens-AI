@@ -43,9 +43,7 @@ _SECRET_NAME = (
 # Explicit fields are parsed as assignments, not as single whitespace-delimited words.
 # The match is bounded; the value scanner consumes the complete value, even if a log
 # truncates a quote, or the secret is longer than the ordinary display limit.
-_FIELD = re.compile(
-    r"(?i)(?<![\w.-])(?P<quote>\\?[\"']|)(?P<key>[\w.-]{1,80})(?P=quote)[ \t]*[:=][ \t]*"
-)
+_FIELD = re.compile(r"(?i)(?<![\w.-])(?P<quote>\\?[\"']|)(?P<key>[\w.-]{1,80})(?P=quote)(?![\w.-])")
 _SECRET_FIELD = re.compile(
     r"(?i)(?:^|[_.-])(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|"
     r"access[_-]?key|private[_-]?key|auth|authorization|credential|cookie|"
@@ -55,7 +53,49 @@ _STATUS = re.compile(
     r"(?i)(?:fail(?:ed|ure)?|succeeded|success|passed|denied|refused|rejected|required|"
     r"invalid|missing|expired|error|none|null|true|false|unknown|disabled|enabled)$"
 )
-_END_VALUE = re.compile(r"[\r\n;,|}\]]|(?<![ \t])[ \t]+(?=[\w.-]{1,80}[ \t]*[:=])")
+_KEY = re.compile(r"[\w.-]{1,80}(?![\w.-])")
+_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie"}
+
+
+def _spaces(text: str, i: int) -> int:
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    return i
+
+
+def _unquoted_end(text: str, at: int) -> int:
+    """Scan each whitespace run once. Failed lookaheads must not backtrack into it."""
+    i = at
+    while i < len(text):
+        c = text[i]
+        if c in "\r\n;,|}]":
+            return i
+        if c in " \t":
+            start = i
+            i = _spaces(text, i)
+            key = _KEY.match(text, i)
+            if key:
+                after = _spaces(text, key.end())
+                if after < len(text) and text[after] in ":=":
+                    return start
+        else:
+            i += 1
+    return i
+
+
+def _header_end(text: str, at: int) -> int:
+    """An unquoted HTTP header can contain many comma/semicolon-separated
+    credentials and obsolete folded continuations. Mask the entire value."""
+    i = at
+    while i < len(text):
+        if text[i] in "\r\n":
+            following = i + (2 if text.startswith("\r\n", i) else 1)
+            if following >= len(text) or text[following] not in " \t":
+                return i
+            i = following
+        else:
+            i += 1
+    return i
 
 
 def is_secret_field(key: str) -> bool:
@@ -103,13 +143,20 @@ def _assignments(text: str) -> str:
     out: list[str] = []
     at = 0
     while m := _FIELD.search(text, at):
-        out.append(text[at : m.end()])
-        at = m.end()
-        if (
-            not is_secret_field(m["key"])
-            or m["key"].lower() in ("cookie", "set-cookie")
-            or at == len(text)
-        ):
+        separator = _spaces(text, m.end())
+        if separator == len(text) or text[separator] not in ":=":
+            out.append(text[at : m.end()])
+            at = m.end()
+            continue
+        end_key = _spaces(text, separator + 1)
+        out.append(text[at:end_key])
+        at = end_key
+        header = m["key"].lower() in _HEADERS
+        if (not is_secret_field(m["key"]) and not header) or at == len(text):
+            continue
+        if header and not m["quote"]:
+            at = _header_end(text, at)
+            out.append("<redacted>")
             continue
         quote = text[at : at + 2] if text[at : at + 2] in (r"\"", r"\'") else text[at : at + 1]
         if quote in ('"', "'", r"\"", r"\'"):
@@ -121,8 +168,7 @@ def _assignments(text: str) -> str:
             at = _container_end(text, at)
             out.append('"<redacted>"')
             continue
-        match = _END_VALUE.search(text, at)
-        end = match.start() if match else len(text)
+        end = _unquoted_end(text, at)
         value = text[at:end].rstrip()
         # Structured null/bool and an unquoted diagnostic status aren't credentials.
         # Explicit passwords are never exempt for English words.
@@ -164,11 +210,6 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
         ),
         r"\1\2\1:\1<redacted>\1",
     ),
-    # Cookie: a=b; c=d
-    (
-        re.compile(r"(?i)\b((?:set-)?cookie)\s{0,3}[:=]\s{0,3}(?!<redacted>)[^\r\n|]+"),
-        r"\1: <redacted>",
-    ),
     (
         re.compile(
             r"(?i)\b(sess(?:ion)?(?:[_-]?id)?|sid|jsessionid|phpsessid|connect\.sid|[cx]srf[\w-]{0,20})=(?=[^\s;,&]{0,100}\d)[\w%.+/:-]{16,400}"
@@ -185,8 +226,8 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
     # key/secret/password/token assignments: foo_token = "abc123", api-key: xyz
     (
         re.compile(
-            r"(?i)(?<![a-z0-9_.-])(?=[a-z0-9_.-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|"
-            r"access[_-]?key|auth(?!or)|credential))([a-z0-9_.-]+)\s*[:=]\s*"
+            r"(?i)(?<![a-z0-9_.-])(?=[a-z0-9_.-]{0,80}?(?:password|passwd|pwd|secret|token|api[_-]?key|"
+            r"access[_-]?key|auth(?!or)|credential))([a-z0-9_.-]{1,80})[ \t]{0,8}[:=][ \t]{0,8}"
             r"(?!['\"]?(?:fail(?:ed|ure)?|succe\w{2,5}|passed|denied|refused|rejected|required|invalid|missing|expired|error|none|null|true|false|unknown|disabled|enabled)\b)"
             r"(['\"]?)([^\s'\";,]{4,})\2"
         ),

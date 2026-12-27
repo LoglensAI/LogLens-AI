@@ -351,6 +351,29 @@ class LogStore:
         self._open: OrderedDict[Path, Block] = OrderedDict()  # recently searched
         self._waiting: dict[Path, _Journal] = {}  # full journals that are being made blocks
 
+    def validate_keys(self) -> None:
+        """Check existing encrypted headers before accepting writes.
+
+        Reads one complete frame per journal and each block header, not every
+        historical line. A crash-truncated first frame was never acknowledged.
+        This is a key/access check, not a full disk scrub.
+        """
+        for path in self.folder.glob("*/*.block"):
+            _Stored(path)
+        for path in self.folder.glob("*/*.journal"):
+            with path.open("rb") as fh:
+                header = fh.read(_FRAME.size)
+                if len(header) != _FRAME.size:
+                    continue
+                size, crc = _FRAME.unpack(header)
+                if crc != zlib.crc32(header[:4]):
+                    raise _vault.DamagedError(f"{path} has an invalid journal header")
+                if size > path.stat().st_size - _FRAME.size:
+                    continue
+                if size > MAX_BEHIND:
+                    raise _vault.DamagedError(f"{path} has an oversized journal frame")
+                _vault.decrypt(fh.read(size), f"log {int(path.stem.split('-')[1])}")
+
     # -- taking in ------------------------------------------------------------- #
 
     def append(self, app: str, lines: Sequence[bytes], times: Sequence[float] | float) -> None:

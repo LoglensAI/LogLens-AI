@@ -29,6 +29,7 @@ from loglens.detection.grouping import program
 from loglens.detection.shown import is_shown as _keep_info_anomaly
 from loglens.domain.errors import LogLensError
 from loglens.domain.incident import assess_incident as _assess_incident
+from loglens.domain.incident import item_level as _incident_level
 from loglens.domain.models import LogEntry
 from loglens.domain.severity import (
     get_severity,
@@ -497,7 +498,7 @@ def _build_incidents(source: str, items: list[dict[str, Any]]) -> list[dict[str,
     fams = [
         Family(
             template_id=it.get("template_id", ""),
-            level=it.get("level", ""),
+            level=_incident_level(it),
             service=it.get("service", ""),
             count=int(it.get("count", 1)),
             first_dt=parse_ts(it.get("first_seen") or ""),
@@ -563,6 +564,8 @@ def _emit_json(
     coverage: dict[str, Any] | None = None,
 ) -> None:
     """Print a machine-readable analysis result to stdout (for CI/CD)."""
+    for item in items:
+        item["incident_level"] = _incident_level(item)
     is_incident, incident_score, incident_reasons = _assess_incident(items, lines_parsed)
 
     # Incident grouping (D13): cluster the severe families into distinct incidents by
@@ -731,7 +734,7 @@ def _apply_fail_on(fail_on: str, items: list[dict[str, Any]]) -> None:
         tripped = len(items) > 0
         worst = f"{len(items)} problem{'' if len(items) == 1 else 's'}"
     else:
-        breaching = [it for it in items if get_severity(str(it.get("level", ""))) <= threshold]
+        breaching = [it for it in items if get_severity(_incident_level(it)) <= threshold]
         tripped = len(breaching) > 0
         kinds = "1 problem is" if len(breaching) == 1 else f"{len(breaching)} problems are"
         worst = f"{kinds} {key.upper()} or worse"
@@ -1549,7 +1552,8 @@ def analyze(
             )
             anomalies = res.anomalies()
             _assess_items = [
-                {"level": a.level, "count": a.count, "score": a.score} for a in anomalies
+                {"level": a.level, "count": a.count, "score": a.score, "message": a.sample}
+                for a in anomalies
             ]
             is_incident, inc_score, inc_reasons = _assess_incident(_assess_items, res.parsed_lines)
             limitations = ["embeddings", "general numeric parameter detection", "trained model"]
@@ -1633,10 +1637,16 @@ def analyze(
                         "complete": True,
                         "approximate": True,
                         "temporal_checked": res.temporal_checked,
+                        "critical_gate_complete": False,
                         "not_evaluated": limitations,
                     },
                 )
             _gate(fail_on, turbo_items, always)
+            if fail_on.strip().lower() not in ("", "none") and not res.temporal_checked:
+                console.print(
+                    "[yellow]Incomplete temporal coverage: use fast/parallel for the gate. Exit code 3.[/yellow]"
+                )
+                raise typer.Exit(code=3)
             return  # turbo done — skip the classic pipeline
 
         _detail(f"\nSource: [yellow]{source}[/yellow]")
@@ -1765,7 +1775,10 @@ def analyze(
         # --- Phase 1: template grouping (families, ×N) ---
         groups = group_anomalies(filtered_anomalies)
         incident, inc_score, inc_reasons = _assess_incident(
-            [{"level": g.level, "count": g.count, "score": g.max_score} for g in groups],
+            [
+                {"level": g.level, "count": g.count, "score": g.max_score, "message": g.sample}
+                for g in groups
+            ],
             len(entries),
         )
         _detail(

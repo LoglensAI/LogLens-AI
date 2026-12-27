@@ -41,6 +41,15 @@ class Normal:
         self.ends: dict[str, Any] | None = None  # how requests ended, and with which messages
 
     @classmethod
+    def silence_of(cls, judge: Judge, name: str = "") -> Normal:
+        """Only the aggregate cadence; enough to watch a previously known
+        service while no new lines arrive after a server restart."""
+        out = cls(name)
+        out.lines, out.minutes = judge.all.count, judge.all.seen_minutes
+        out.all = _pack(judge.all, judge.clock(), time.time())
+        return out
+
+    @classmethod
     def of(cls, judge: Judge, name: str = "") -> Normal:
         """What this judge has seen up to now, with what it knew before."""
         out, now, wall = cls(name), judge.clock(), time.time()

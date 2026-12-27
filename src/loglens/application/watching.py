@@ -20,6 +20,7 @@ from loglens import _net
 from loglens.application.room import reason
 from loglens.application.rules import Check, Rule, Rules, RulesError, Watcher, load
 from loglens.domain.models import Anomaly
+from loglens.infrastructure.alert_outbox import AlertOutbox
 from loglens.infrastructure.alerts import AlertDispatcher, channel
 from loglens.infrastructure.host_metrics import Host
 from loglens.infrastructure.log_store import LogStore
@@ -116,7 +117,10 @@ class Watching:
         self._say(a.service, a)
         senders = [self._senders[c] for c in rule.channels or self._senders if c in self._senders]
         for s in senders or self._default:
-            threading.Thread(target=s.dispatch, args=(a, None, a.service), daemon=True).start()
+            if isinstance(s, AlertOutbox):
+                s.dispatch(a, None, a.service)
+            else:
+                threading.Thread(target=s.dispatch, args=(a, None, a.service), daemon=True).start()
 
     def reload(self) -> None:
         stamp = self._mtime()

@@ -82,13 +82,38 @@ policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy
   hardware, queries, model settings and retention limits; do not size production using repeated-line ingestion alone.
 * **Durability:** log journals and replication outboxes are flushed and synced before acknowledgement; SQLite uses FULL
   synchronous mode. Durable acknowledgement assumes the underlying storage honors sync and does not fail. Process-kill
-  recovery is covered by tests, not arbitrary host, power or disk failure. Acknowledgement does not mean detection has
-  finished: the in-memory detection backlog can be lost on an abrupt restart. Stored logs can be analyzed again.
-* **Backup:** copy the state folder while the server is stopped, or use a snapshot of the volume.
-* **A full disk:** LogLens tells it on your channels, first when 5% (at most 2 GB) is left. When nothing can be written any more, it answers 503 and senders keep their lines and send them again;
-  problems in these lines are still told. It goes on by itself when there is room. On a volume of its own that is smaller than `--max-gb`, the oldest logs are deleted earlier.
-* **Health:** `GET /healthz` says that it runs; `GET /-/ready` answers 503 while storage or the managed detector is unavailable.
-  A running but overloaded detector uses backpressure; readiness alone does not prove that analysis is caught up.
+  recovery is covered by tests, not arbitrary host, power or disk failure. By default, managed `serve` commits encrypted
+  detection tickets after storing logs and **before acknowledging them**; the 64 MiB queue limit includes in-flight data.
+  A ticket is retired only after its result and affected incidents have been durably committed. The incident commit includes
+  a stable batch identity so a restart between the commit and retirement does not count the same batch twice.
+  Acknowledgement means queued durably, not already examined. If an unacknowledged request is retried, duplicate searchable
+  records are possible; do not claim exactly-once ingestion. The encrypted `detection-pending` directory belongs to one
+  server only (the server refuses a second queue owner). `--no-logs` opts out of durable log detection; do not use it for
+  critical production monitoring. Historical replica snapshot pieces are not re-examined as new traffic.
+* **Backup:** copy the complete state folder, including `detection-pending`, `alert-pending`, `silence.state` and the
+  incident board, while stopped, or use a consistent storage snapshot. Preserve all needed encryption keys. Stop the
+  server before key rotation or manual data purge. Automatic age retention does not delete pending work; an explicit
+  purge-everything deletes it and must not be used as a queue recovery mechanism.
+* **A full disk:** LogLens warns before storage is exhausted. When a durable write fails it rejects the request, keeps
+  previously acknowledged work and retries detection commits. Senders must retain their lines and retry. On a dedicated
+  volume smaller than `--max-gb`, old stored logs may be removed earlier. Give the pending queues free disk space too.
+* **Health:** `GET /healthz` is liveness; `GET /-/ready` is readiness. Incorrect state keys or unreadable encrypted
+  queue/board records prevent startup; a stalled worker (15 s without an operation finishing), failed operation or
+  durable backlog older than 120 s makes the server unready. Helper IPC has a 30 s deadline covering both writes and
+  reads; a timed-out helper is killed and restarted, and unfinished work is retried. This is not a full data-integrity
+  scrub or a hard deadline for every alert. Monitor age and completion separately.
+* **Notifications:** default `--alert` / `--alert-to` channels use an encrypted per-destination outbox. An acknowledged
+  remote response retires that channel's delivery; failures remain pending with bounded retry delays. No per-hour
+  dispatcher throttle silently discards these detector alerts. The queue is bounded at 10,000 deliveries. A changed
+  destination or credential does not reroute old work: restore the matching configuration and drain first. Delivery lag
+  over 120 s or an unmatched route makes readiness fail. Network response loss can cause duplicate notifications;
+  use downstream incident deduplication. Custom rule-specific channels still use their existing best-effort delivery
+  contract. In a pair, severe detector notifications are allowed on both nodes rather than relying on a volatile wait
+  list; duplicate pages are possible. The durable incident board is the source of truth.
+* **Silence after restart:** with remembering enabled, the server stores a lightweight aggregate cadence checkpoint
+  every minute and resumes silence monitoring for previously observed services, even before their next log. It is not a
+  serialized model of every temporal/session state; the newest interval and cross-batch context may need relearning.
+  Use explicit heartbeat/SLO rules for services that must always report.
 * Pin a version or a digest of the image instead of `latest`.
 
 ## Two servers
@@ -136,8 +161,11 @@ Monitor these Prometheus metrics (counter suffixes are `_total`):
 | `loglens_log_records_stored_total` | Records durably appended to local storage |
 | `loglens_detection_enqueued_total` / `loglens_detection_processed_total` | Physical lines queued / examined by the detector |
 | `loglens_detection_skipped_total` / `loglens_detection_failed_total` | Lines discarded from detection / lines whose detection failed |
-| `loglens_detection_queue_bytes`, `loglens_detection_queue_lines`, `loglens_detection_oldest_seconds` | Current backlog size and age |
+| `loglens_detection_queue_bytes`, `loglens_detection_queue_lines`, `loglens_detection_oldest_seconds` | Durable pending work, including in-flight, and oldest ticket age |
 | `loglens_detection_inflight_lines`, `loglens_detection_running` | Lines being examined and whether the worker is active |
+| `loglens_detection_recovered_total`, `loglens_detection_retries_total` | Physical lines loaded from durable tickets at startup / retry attempts |
+| `loglens_detection_ready`, `loglens_detection_durable` | Detector health and durable-mode availability |
+| `loglens_alert_delivery_pending`, `loglens_alert_delivery_oldest_seconds`, `loglens_alert_delivery_errors`, `loglens_alert_delivery_sent` | Default notification delivery backlog, age, failed attempts and successful channel deliveries |
 | `loglens_ingest_backpressure_total` | Ingest attempts rejected due to detector availability or capacity |
 
 Counters reset when the server restarts; monitor rates and differences over a common interval, including the
@@ -145,6 +173,10 @@ backlog and in-flight work. Stored records and physical lines are not interchang
 replica data. Alert on skipped/failed lines, prolonged queue age, repeated backpressure, or a missing detector.
 No alerts is not proof of health. Turbo reports which signal families were not evaluated and is not a substitute
 for full analysis; use fast/parallel for richer incident analysis and live monitoring for absence after the end of a log.
+A Turbo severity gate exits 3 rather than passing if the bounded temporal scan was not run and no already-detected
+incident tripped the gate. JSON retains the original log `level` and carries an `incident_level` for explicit evidence of
+operational capability loss (for example, discarded writes or stalled replication); a source INFO level does not make
+such a finding harmless. An INFO-derived capability loss is ranked ERROR, not automatically FATAL.
 
 Before expanding beyond a pilot, run at least 72 hours of representative load with controlled incidents, measure
 critical recall, actionable precision and alert delay, reconcile acknowledged records and detector completion, and
@@ -176,3 +208,12 @@ Be aware of this before you decide:
 
 Details and limits of each protection: [SECURITY_MODEL.md](SECURITY_MODEL.md).
 Reporting a hole: [SECURITY.md](../SECURITY.md).
+
+### Critical detection deployment gate
+
+Use durable log storage, explicit send retries, stable per-node state volumes and authenticated TLS. The board and
+delivery outbox protect against tested process interruptions, not against loss of the only durable copy or every
+possible downstream provider failure. Keep an external health watchdog for the detector itself; a failed detector
+cannot reliably page about its own failure. Do not treat the product as the sole source of critical incident evidence
+until independently measured recall, alert delivery lag, crash/replay, capacity and a 72-hour representative soak
+meet your organization's acceptance criteria. A synthetic replay or a passing unit suite is not such a certification.

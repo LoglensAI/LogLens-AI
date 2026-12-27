@@ -4,11 +4,25 @@ from __future__ import annotations
 
 from typing import Any
 
+from loglens.domain.scoring import operation_degraded
 from loglens.domain.severity import get_severity
 
 # Severities that, on their own, indicate a real incident.
 _INCIDENT_SEVERE_RATIO = 0.30  # fraction of parsed lines that are severe → burst
 _INCIDENT_BURST_FAMILIES = 5  # this many critical families → clear burst
+
+
+def effective_level(level: str, message: str) -> str:
+    """Keep the original log level, but rank a proven capability loss as an error."""
+    if get_severity(level) > 3 and operation_degraded(message):
+        return "ERROR"
+    return level
+
+
+def item_level(item: dict[str, Any]) -> str:
+    return effective_level(
+        str(item.get("level", "")), str(item.get("message") or item.get("sample") or "")
+    )
 
 
 def assess_incident(
@@ -23,6 +37,15 @@ def assess_incident(
     incident = False
     score = 0.0
     reasons: list[str] = []
+    degraded = [
+        it
+        for it in items
+        if get_severity(str(it.get("level", ""))) > 3 and get_severity(item_level(it)) <= 3
+    ]
+    if degraded:
+        incident = True
+        reasons.append(f"{len(degraded)} explicit loss of service capability finding(s)")
+        score = max(score, 0.7)
     if crit:
         incident = True
         reasons.append(f"{len(crit)} fatal problem{'' if len(crit) == 1 else 's'}")
