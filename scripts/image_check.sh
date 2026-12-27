@@ -38,9 +38,9 @@ docker run -d --name "$NAME" -e LOGLENS_TOKEN=only-for-this-check-0123456789 -v 
   -v /var/run/docker.sock:/var/run/docker.sock --group-add "$(stat -c %g /var/run/docker.sock)" \
   "$IMAGE" serve --host 0.0.0.0 --docker > /dev/null
 for _ in $(seq 60); do
-  docker logs "$NAME" 2>&1 | grep -q "LogLens listens" && break || sleep 1
+  docker logs "$NAME" 2>&1 | grep "LogLens listens" > /dev/null && break || sleep 1
 done
-docker logs "$NAME" 2>&1 | grep -q "LogLens listens" || failed "the server starts"
+docker logs "$NAME" 2>&1 | grep "LogLens listens" > /dev/null || failed "the server starts"
 ok "the server starts"
 docker tag "$IMAGE" "$NAME-shop"  # LogLens never reads its own containers, so this needs another name
 docker run -d --name "$NAME-shop" --memory 64m --entrypoint python "$NAME-shop" -u -c '
@@ -50,7 +50,8 @@ for i in range(700):
     if 500 < i < 560: print(f"ERROR shop order {i} failed: connection to the bank refused")
     time.sleep(0.02)
 raise SystemExit(3)' > /dev/null
-told() { docker logs "$NAME" 2>&1 | grep -qE "$1"; }
+# Not "grep -q": it stops at the first line, and then pipefail takes the end of "docker logs" for a failure.
+told() { docker logs "$NAME" 2>&1 | grep -E "$1" > /dev/null; }
 for _ in $(seq 90); do told "ended, exit code 3" && break || sleep 1; done
 told "ERROR .*connection to the bank refused" || failed "it tells what goes wrong in another container"
 ok "it tells what goes wrong in another container"

@@ -25,13 +25,14 @@ MARK = b"\x01"  # stands for a run of digits
 _CONTROL = re.compile(rb"[\x00\x01\x1d\n]")
 DIGITS = re.compile(rb"[0-9]+")
 _FILTERS = [{"id": lzma.FILTER_LZMA2, "preset": 4, "dict_size": 1 << 23}]
+_TRY = 1 << 15
 _POW = 10 ** np.arange(19, dtype=np.int64)
 _OWN_PART = 2_000  # a template with this many lines gets a part of its own
 _MISC = 32  # templates with fewer lines are kept as text
 
 _LEVEL = re.compile(
-    rb"(?i)(?<![a-z])(?:(fatal|critical|crit|emerg(?:ency)?|panic|alert)|(error|err|severe|failure)|"
-    rb"(warn(?:ing)?)|(info|notice)|(debug|trace|fine))(?![a-z])"
+    rb"(?i)(?<![a-z])(?:(fatal|critical|crit|emerg(?:ency)?|panic|alert)|(error|err|severe|failure|fail(?=:\s))|"
+    rb"(warn(?:ing)?)|(info|notice)|(debug|trace|fine|dbug|trce))(?![a-z])"
 )
 _KLOG = re.compile(rb"^([IWEF])\x01 \x01:\x01:\x01")  # the parts of Kubernetes itself
 _KLOG_LEVELS = {b"F": 1, b"E": 2, b"W": 3, b"I": 4}
@@ -64,13 +65,25 @@ def pack(data: bytes) -> bytes:
         return b"0" + data
     # The compressor takes ten times this size as memory, and more than the data helps nothing.
     window = {**_FILTERS[0], "dict_size": min(max(len(data), 1 << 16), 1 << 23)}
+    if len(data) > 4 * _TRY and _is_random(data):
+        return b"z" + zlib.compress(data, 6)
     small = lzma.compress(data, format=lzma.FORMAT_RAW, filters=[window])
     return b"x" + small if len(small) < len(data) else b"0" + data
+
+
+def _is_random(data: bytes) -> bool:
+    """Keys, tokens and the like: no effort makes them much smaller, and trying takes ten times as
+    long, in which nobody looks at new lines."""
+    middle = len(data) // 2
+    parts = data[:_TRY] + data[middle : middle + _TRY]
+    return len(zlib.compress(parts, 1)) > (0.35 if len(data) > 2 << 20 else 0.6) * len(parts)
 
 
 def unpack(data: bytes) -> bytes:
     if data[:1] == b"0":
         return data[1:]
+    if data[:1] == b"z":
+        return zlib.decompress(data[1:])
     return lzma.decompress(data[1:], format=lzma.FORMAT_RAW, filters=_FILTERS)
 
 

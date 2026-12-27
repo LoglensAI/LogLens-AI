@@ -66,6 +66,7 @@ content) and a link to the beta feedback form with those details pre-filled. Use
 ```bash
 loglens analyze app.log                         # also .gz, .bz2, .xz, UTF-16 from Windows, a URL, or - for stdin
 loglens analyze build.log --fail-on error       # in a pipeline: exit 2 if there is an error
+docker compose logs | loglens analyze -         # several programs in one text, also kubectl logs --prefix
 ```
 
 ```
@@ -83,16 +84,32 @@ Each problem is there once: the same message, messages that differ only in a nam
 machines") are one. The second line says how often, when, and what is unusual about it, and nothing if the message says it all. From the second
 time on, `NEW` marks what was not there in the runs before. Errors that come all the time are named at the end, the most frequent first.
 
+It also tells what no single line shows, when the lines have times:
+
+| | |
+|---|---|
+| Requests or steps that took much longer for a while | from when to when, how long, and what is usual |
+| Many refused logins from one address | 20 or more within a minute |
+| A job that did not run any more | known after 30 runs, or after 4 if it comes every night |
+| A warning that nobody saw before, and then again and again | such as a queue over its limit |
+| Hours without any line, when other days had lines at that time | in logs of three days or more |
+| Far fewer lines than at the same time of the day before | under 40% for half an hour |
+| A program that starts again and again | five times in ten minutes, when it seldom starts otherwise |
+| An address of a web server that always worked, and then answers 404 | after 20 in a row |
+| A program that ended with a crash | also when it wrote only the stack trace, without the word ERROR |
+
+Times are taken as they are written. If two programs log in different time zones, their lines don't line up.
+
 | Option | |
 |---|---|
 | `--limit 20` | At most this many problems |
 | `--sort-by severity` | Or `recent`, `time`, `service` |
 | `-v`, `--verbose` | How the log was read, what was measured, and the errors that always come |
-| `--turbo` | A quick look by words, level and rarity, on all processor cores. It sees sessions, but no bursts and no unusual numbers. |
+| `--turbo` | A quick look by words, level and rarity, on all processor cores. It sees sessions, but no bursts, no unusual numbers and nothing of the table above except crashes. |
 | `--deep` | Compares meanings with a neural model (`pip install "loglensai[deep]"`, 2 GB; not in the installers). Most logs don't need it. |
 | `--model shop` | A model of [`loglens train`](TRAINING.md); `auto` takes the newest. `--no-model` ignores the one in `.loglens.toml`. |
-| `--fail-on error` | Exit 2 for a problem of this level or worse: `fatal`, `critical`, `error`, `warning`, `any` |
-| `--format json` | For programs. An error with a stack trace has `stack` (language, error, file, line, function, frames) and `failure` (kind, what it means, what to look at) |
+| `--fail-on error` | Exit 2 for a problem of this level or worse: `fatal`, `critical`, `error`, `warning`, `any`. Errors that are usual in this log count too. |
+| `--json` | The same as `--format json`: for programs. An error with a stack trace has `stack` (language, error, file, line, function, frames) and `failure` (kind, what it means, what to look at) |
 | `--html report.html` | One file with all of it, works offline |
 | `--no-learn` | Don't remember what is normal in this log. By default the next run knows it. |
 | `--profile web` | The name under which it is remembered. By default the path of the file. |
@@ -126,7 +143,7 @@ loglens teach app.log                      # one key per answer; shows at once w
 loglens teach                              # the same for what was reported lately
 loglens teach app.log --web                # in the browser
 loglens teach "disk quota" --fine          # do not report this kind of message
-loglens teach "refund" --problem --app pay # always report it, for one program
+loglens teach "refund" --problem --app pay # always report it, for one program. A part of the message is enough
 loglens teach --list                       # and --forget 3
 ```
 
@@ -196,15 +213,23 @@ What it tells, each problem once:
 | An error of a new kind, or a failure that is only said in a harmless line | at once |
 | A known error that comes far more often, measured against the traffic | after 20 lines in a minute, or 10 in ten minutes |
 | An error that is back after a long silence | at once |
-| A step that takes longer than usual, from times in the lines such as `120 ms` | after 40 lines |
+| Steps or requests that take longer than usual, from times in the lines such as `120 ms`, in a field or at the end of an access log | after 40 lines and half a minute |
+| Many refused logins from one address | after 20 in a minute. A single wrong password is not told |
 | A line that always came and stopped, or no lines at all | after five minutes |
+| A nightly job that did not run | two to three hours after its time, once it ran four times |
+| A program that starts again and again, without any error | at the fifth start in ten minutes |
+| An address of a web server that always worked, and now answers 404 | after 10 in a row |
+| Far fewer lines than in the hours before and at the same time of the day before | after half an hour |
+| A warning that was not there for hours, and now repeats | after 10 in ten minutes |
+| A call that failed and is tried again | after 3 in five minutes. If the next try works, not at all |
+| The program ends with an error | at once, with its exit code and where it broke |
 | A request, job or block (lines with an id) that took other steps than the rest | when it is clear, after 200 of them |
 | What your trained model calls a problem (`--model`) | at once or after a few seconds |
 
 If it goes on, it is told again after 5 minutes, half an hour, three hours, and then once a day, with the number of lines since. An error that came in five different hours is routine for this program: then once a week, or when there is much more of it. Lines that a crash prints
 about its state belong to the crash. How right it is: [BENCHMARK.md](BENCHMARK.md#live-detection).
 
-Ctrl-C (or `kill`) ends it, stops the command, and prints a summary.
+Ctrl-C (or `kill`) ends it, stops the command, and prints a summary. When the command ends by itself with an error, `watch` ends with exit code 1.
 
 | Option | |
 |---|---|
@@ -328,5 +353,5 @@ Only the problems are sent (a line of each, how often, its score), with known se
 | Code | |
 |---|---|
 | 0 | It worked. Problems in the log are not a failure, unless you say so with `--fail-on`. |
-| 1 | It did not work, or a limit was not reached (`--min-f1`, `check`, `ship check`) |
+| 1 | It did not work, the program that `watch` looked at ended with an error, or a limit was not reached (`--min-f1`, `check`, `ship check`) |
 | 2 | `--fail-on` found something, or the command was typed wrong |

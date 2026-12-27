@@ -40,11 +40,14 @@ spec:
             limits: {memory: 256Mi}
           volumeMounts:
             - {name: logs, mountPath: /var/log, readOnly: true}
+            - {name: docker, mountPath: /var/lib/docker/containers, readOnly: true}
             - {name: place, mountPath: /var/lib/loglens}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: logs
           hostPath: {path: /var/log}
+        - name: docker                        # only for nodes whose containers run in Docker
+          hostPath: {path: /var/lib/docker/containers}
         - name: place                         # how far each file was read, kept over restarts
           hostPath: {path: /var/lib/loglens, type: DirectoryOrCreate}
         - name: tmp

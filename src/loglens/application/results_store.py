@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from loglens import _vault
+from loglens.detection.templates import parse_timestamp
 
 SCHEMA = "loglens.results.v1"
 
@@ -41,9 +42,6 @@ TIME_WINDOWS: list[tuple[str, int]] = [
 ]
 
 _BGL_TS = re.compile(r"(\d{4})-(\d{2})-(\d{2})-(\d{2})\.(\d{2})\.(\d{2})(?:\.(\d+))?")
-_ISO_TS = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
-)
 
 
 def to_epoch(ts: str | None) -> float | None:
@@ -53,17 +51,15 @@ def to_epoch(ts: str | None) -> float | None:
     if m:
         y, mo, d, h, mi, s = (int(m.group(i)) for i in range(1, 7))
         try:
-            return datetime(y, mo, d, h, mi, s, tzinfo=timezone.utc).timestamp()
+            return datetime(y, mo, d, h, mi, s, tzinfo=timezone.utc).timestamp() + float(
+                f"0.{m[7] or 0}"
+            )
         except ValueError:
             return None
-    m = _ISO_TS.search(ts)
-    if m:
-        y, mo, d, h, mi, s = (int(m.group(i)) for i in range(1, 7))
-        try:
-            return datetime(y, mo, d, h, mi, s, tzinfo=timezone.utc).timestamp()
-        except ValueError:
-            return None
-    return None
+    try:
+        return parse_timestamp(ts)  # "24/Dec/2026:10:00:00 +0000" and the others
+    except (TypeError, ValueError):
+        return None
 
 
 def hour_bucket(epoch: float) -> int:

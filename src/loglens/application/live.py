@@ -13,6 +13,7 @@ from loglens.application.explained import explain_alert
 from loglens.application.models import Follower
 from loglens.application.reporting import ask_about_anomalies, html_for_anomalies, rca_for_anomalies
 from loglens.detection.detector import get_severity
+from loglens.detection.joined import JOINED
 from loglens.detection.judge import REMIND, Judge, Kind, base_score
 from loglens.detection.normal import Normal
 from loglens.detection.parser import StreamParser, parse_line
@@ -119,7 +120,7 @@ class LiveDetector:
     def feed(self, line: str) -> list[Anomaly]:
         before = self._parser.layout
         e = self._parser.feed(line)
-        if self._parser.layout is not before:
+        if self._parser.layout is not before and self._parser.sticky != JOINED:
             self.judge.read_again(lambda raw: parse_line(raw, "GENERIC", self._parser.layout))
         return self.feed_entry(e) if e is not None else []
 
@@ -156,8 +157,7 @@ class LiveDetector:
         rescore that is due by time.
         """
         self._follow()
-        tail = self._parser.flush()
-        out = self.feed_entry(tail) if tail is not None else []
+        out = self._held()
         now, more = self.clock(), []  # type: float, list[Anomaly]
         if self._since and self._due(now):
             self._rescore(now, more)
@@ -165,9 +165,14 @@ class LiveDetector:
         self.judge.tick(now, more)
         return out + self._told(more)
 
+    def _held(self) -> list[Anomaly]:
+        out: list[Anomaly] = []
+        while (entry := self._parser.flush()) is not None:
+            out += self.feed_entry(entry)
+        return out
+
     def flush(self) -> list[Anomaly]:
-        tail = self._parser.flush()
-        out = self.feed_entry(tail) if tail is not None else []
+        out = self._held()
         now, more = self.clock(), []  # type: float, list[Anomaly]
         self.judge.settle(now, more, force=True)
         if self._since:

@@ -28,10 +28,19 @@ PANELS = {
     "Teach it your logs": ("teach", "train", "models"),
     "For a team": ("check", "same", "flow", "autopilot", "fleet"),
     "Safety": ("seal", "audit", "vault"),
-    "Your computer": ("verdict", "wrapped"),
     "LogLens itself": ("doctor", "version", "config", "daemon", "feedback"),
 }  # fmt: skip
-_HIDDEN = {"help", "bench", "benchmark", "bench-suite", "bench-fetch", "bench-routineness"}
+# Hidden ones work, and are in docs/MACHINE.md or for those who develop LogLens.
+_HIDDEN = {
+    "verdict",
+    "wrapped",
+    "help",
+    "bench",
+    "benchmark",
+    "bench-suite",
+    "bench-fetch",
+    "bench-routineness",
+}
 
 
 def arrange(app: typer.Typer) -> None:

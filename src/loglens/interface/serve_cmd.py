@@ -27,7 +27,6 @@ from loglens.interface.alerts_cmd import EXAMPLE
 
 DEFAULT_PORT = 9464
 # Early signs come in harmless lines too: these reasons are told whatever the level is.
-TOLD = ("new", "back", "more", "slower", "stopped", "session", "model", "sign")
 
 
 def serve(
@@ -119,6 +118,7 @@ def serve(
 
     Example: [cyan]loglens serve --docker --alert[/cyan]
     """
+    from loglens import _vault
     from loglens.application.collector import OTEL_PORTS, Collector, also_on, make_server
     from loglens.application.followers import (
         DockerFollower,
@@ -167,6 +167,18 @@ def serve(
         store, on_error, logs, on_anomaly, model, by_name=not no_model, remember=not forget,
         on_note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False),
     )  # fmt: skip
+    collector.require_worker = True
+    if told[2] is not None:
+        collector.alert_health = told[2].health
+    try:
+        collector.enable_durable_detection()
+    except (OSError, ValueError, _vault.VaultError) as exc:
+        ui.stop(f"Cannot open durable detection state: {exc}", 2)
+    if no_logs:
+        ui.err.print(
+            "[LogLens] --no-logs disables durable log detection; not for critical production monitoring.",
+            markup=False,
+        )
     from loglens.application.rules import RulesError
     from loglens.application.watching import Watching
 
@@ -184,6 +196,7 @@ def serve(
     except RulesError as exc:
         ui.stop(str(exc), 2)
     collector.rules = watching.watcher.as_prometheus
+    collector.room.alarm = lambda text: on_anomaly("loglens", _serious(text))
     pair = None
     if peer:
         from loglens.application.pair import Pair
@@ -201,7 +214,7 @@ def serve(
     try:
         server = make_server(
             collector, host, port, os.environ.get("LOGLENS_TOKEN", ""), tuple(allow_origin), cert,
-            key, os.environ.get("LOGLENS_SEND_TOKEN", ""),
+            key, os.environ.get("LOGLENS_SEND_TOKEN", ""), os.environ.get("LOGLENS_READ_TOKEN", ""),
         )  # fmt: skip
     except (ValueError, OSError) as exc:
         ui.stop(str(exc), 2)
@@ -215,12 +228,20 @@ def serve(
     small()
 
     def regular() -> None:
-        next_purge = 0.0
+        next_purge, said = 0.0, ("", 0.0)
         while not stop.wait(every):
             try:
                 for url in scrape:
                     collector.scrape(url)
                 collector.flush()
+                if told[2] is not None:
+                    stats = told[2].stats()
+                    collector.metrics.gauge("loglens_alert_delivery_pending", stats["pending"])
+                    collector.metrics.gauge(
+                        "loglens_alert_delivery_oldest_seconds", stats["oldest_seconds"]
+                    )
+                    collector.metrics.gauge("loglens_alert_delivery_errors", stats["errors"])
+                    collector.metrics.gauge("loglens_alert_delivery_sent", stats["sent"])
                 if pair is not None:
                     now = pair.status()
                     collector.metrics.gauge("loglens_copy_behind_seconds", now["behind_seconds"])
@@ -228,16 +249,29 @@ def serve(
                 small(again=True)
                 if forward:
                     _forward(forward, store, every)
-                if time.monotonic() > next_purge:
+                most = int(max_gb * 1e9)
+                fits = collector.room.most(most) if logs is not None else most
+                if time.monotonic() > next_purge or fits < most:
+                    if logs is not None:  # first: it can make the room that the others need
+                        logs.purge(keep_days, fits)
                     store.purge(keep_days)
-                    if logs is not None:
-                        logs.purge(keep_days, int(max_gb * 1e9))
                     next_purge = time.monotonic() + 300
             except Exception as exc:  # noqa: BLE001 — keep going; the next round may work
-                ui.err.print(f"[LogLens] {exc}", markup=False)
+                if not collector.room.lost(exc) and (said[0] != str(exc) or time.monotonic() > said[1]):  # fmt: skip
+                    said = (str(exc), time.monotonic() + 300)
+                    ui.err.print(f"[LogLens] {exc}", markup=False)
 
     worker = threading.Thread(target=collector.work, args=(stop,), daemon=True, name="loglens-look")
     worker.start()
+    delivery = (
+        threading.Thread(
+            target=told[2].run, args=(stop,), daemon=True, name="loglens-alert-delivery"
+        )
+        if told[2] is not None
+        else None
+    )
+    if delivery is not None:
+        delivery.start()
     threading.Thread(target=regular, daemon=True, name="loglens-regular").start()
     copying = threading.Thread(target=pair.run, args=(stop,), daemon=True) if pair else None
     if copying:
@@ -255,7 +289,11 @@ def serve(
         for one in servers:
             one.shutdown()
             one.server_close()
-        worker.join(20)
+        worker.join(40)
+        if not worker.is_alive():
+            collector.close_detection()
+        if delivery is not None:
+            delivery.join(2)
         if copying:
             copying.join(5)
         places.save()
@@ -342,7 +380,8 @@ def _portions(lines: list[bytes], many: int = 5_000, large: int = 4_000_000) -> 
 def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
     """What is found is also a line of the server's own output, so that it can be seen without any
     channel: in the terminal, or with `docker logs` and `kubectl logs`."""
-    from loglens.detection.judge import sort_of
+    from loglens.detection.judge import TOLD_ANYWAY, sort_of
+    from loglens.domain.incident import effective_level
     from loglens.domain.models import Anomaly
     from loglens.domain.redact import redact
     from loglens.domain.severity import get_severity
@@ -359,8 +398,12 @@ def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
             on_error(app, entry)
 
     def unusual(app: str, a: Anomaly) -> None:
-        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD:
-            say(app, a.level, a.message, "; ".join(plain(a.reasons)))
+        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
+            rank = effective_level(a.level, a.message)
+            reason = "; ".join(plain(a.reasons))
+            if rank != a.level:
+                reason = f"source level {a.level}; {reason}".rstrip("; ")
+            say(app, rank, a.message, reason)
             for d in a.details[:4]:
                 ui.out.print(f"    {clean(redact(d))[:200]}", markup=False, highlight=False, soft_wrap=True)  # fmt: skip
         if on_anomaly is not None:
@@ -370,10 +413,12 @@ def _aloud(on_error: Any, on_anomaly: Any) -> tuple[Any, Any]:
 
 
 def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
-    from loglens.detection.judge import sort_of
+    from loglens import _vault
+    from loglens.detection.judge import TOLD_ANYWAY, sort_of
     from loglens.domain.models import Anomaly
     from loglens.domain.severity import get_severity
-    from loglens.infrastructure.alerts import AlertDispatcher, alerters_from_env, channel
+    from loglens.infrastructure.alert_outbox import AlertOutbox
+    from loglens.infrastructure.alerts import alerters_from_env, channel
 
     try:
         channels = [*(alerters_from_env() if from_settings else []), *map(channel, named)]
@@ -384,7 +429,10 @@ def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
             "No channel is set up. Add --alert-to ADDRESS, or set LOGLENS_SLACK_WEBHOOK or another.",
             2,
         )
-    dispatcher = AlertDispatcher(channels, app="LogLens")
+    try:
+        dispatcher = AlertOutbox(_vault.home() / "alert-pending", channels)
+    except (OSError, ValueError, _vault.VaultError) as exc:
+        ui.stop(f"Cannot open durable alert delivery state: {exc}", 2)
 
     def tell(app: str, entry: dict[str, Any]) -> None:
         place = entry.get("cause") or entry.get("broke")
@@ -393,13 +441,11 @@ def _alerting(from_settings: bool, named: list[str]) -> tuple[Any, Any, Any]:
         a = Anomaly(
             level="ERROR", score=0.95, message=f"{news}{entry['error']}{where}", service=app
         )
-        threading.Thread(
-            target=dispatcher.dispatch, args=(a, entry.get("why") or None, app), daemon=True
-        ).start()
+        dispatcher.dispatch(a, entry.get("why") or None, app)
 
     def unusual(app: str, a: Anomaly) -> None:
-        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD:
-            threading.Thread(target=dispatcher.dispatch, args=(a, None, app), daemon=True).start()
+        if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
+            dispatcher.dispatch(a, None, app)
 
     return tell, unusual, dispatcher
 

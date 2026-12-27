@@ -20,7 +20,7 @@ from loglens.application.explained import explain_alert, fold
 from loglens.detection.forms import with_levels_as_letters
 from loglens.detection.judge import Judge, Kind, base_score
 from loglens.detection.normal import Normal
-from loglens.detection.parser import parse_line, sniff_format
+from loglens.detection.parser import LAYOUT_LINES, parse_line, sniff_format
 from loglens.detection.run import RunConfig
 from loglens.detection.taught import Taught
 from loglens.detection.templates import template_key
@@ -36,8 +36,12 @@ ALIKE = 12  # of one form in the sample, per batch
 
 ENOUGH = SAMPLE // 4  # lines that are worth a look even if all of them are of known kinds
 ALL_SAMPLES, LEAST = 60_000, 200  # lines of all programs together, and of each
+MOST_REFUSED = 2_000  # refused logins of one batch that are looked at one by one
 AGAIN = 300.0  # seconds, for the few lines of a quiet program
 
+_NO_MESSAGE = re.compile(
+    rb"^(?:\d{4}-\S{5} \S{8,24} )?(?:trce|dbug|info|warn|fail|crit): [\w.+`]{1,200}\[\d{1,9}\]\s*$"
+)
 _OUR_ALERT = b'"reasons": ['
 
 
@@ -72,9 +76,11 @@ class StreamWatch:
         self._turns, self._news = turns, False
         self._clock, self._deeper = clock, deeper
         self.judge = Judge(clock, model=model, normal=normal, taught=taught, app=app)
+        self.judge.each_refused = False
         self._forms: OrderedDict[bytes, Kind] = OrderedDict()
         self._fmt: str | None = None
         self._layout: dict = {}
+        self._first: list[str] | None = []  # the first lines, until the format is clear
         self._known = normal.layout if normal is not None else None
         self._remembers = normal is not None and bool(normal.kinds)
         self._sample: deque[tuple[LogEntry, Kind]] = deque(maxlen=SAMPLE)
@@ -89,6 +95,10 @@ class StreamWatch:
             # make more of them for ever.
             blob = b"\n".join(b"" if _OUR_ALERT in x and b'"score": ' in x else x for x in blob.split(b"\n"))  # fmt: skip
         lines = blob.split(b"\n")
+        if self._first is not None:
+            self._sniff(lines)
+        if self._fmt == "DOTNET":  # the message is below the line with the level
+            blob, lines = _with_messages(lines)
         traces: dict[int, str] = {}
         for one, (begin, end) in fold(blob, lines).items():  # one error, not sixty lines
             traces[one] = b"\n".join(lines[begin:end]).decode("utf-8", "replace")
@@ -97,8 +107,6 @@ class StreamWatch:
         if traces:
             blob = b"\n".join(lines)
         forms = _IDS.sub(b"0", with_levels_as_letters(blob)).split(b"\n")
-        if self._fmt is None:
-            self._sniff(lines)
         now, judge = self._clock(), self.judge
         out: list[Anomaly] = []
         places: dict[bytes, list[int]] = {}
@@ -129,6 +137,7 @@ class StreamWatch:
             self._forms.move_to_end(form)
             judge.count(kind, n, read[places[form][0]][0], now, out)
         self.total += len(lines)
+        self._refused(lines, forms, read, now, out)
         for i in sorted(read):
             judge.measure(read[i][1], read[i][0], now, out)
         self._sessions(lines, forms, read, now)
@@ -144,6 +153,22 @@ class StreamWatch:
             i = place.get(id(a.entry), -1)
             explain_alert(a, traces[i] if i in traces else "")
         return out
+
+    def _refused(
+        self, lines: list[bytes], forms: list[bytes], read: dict[int, tuple[LogEntry, Kind]],
+        now: float, out: list[Anomaly],
+    ) -> None:  # fmt: skip
+        """Refused logins are counted by address, so a sample of them is not enough."""
+        which = {f for f in set(forms) if (kind := self._forms.get(f)) is not None and kind.refused}
+        if not which:
+            return
+        left = MOST_REFUSED
+        for i, form in enumerate(forms):
+            if form in which and left:
+                left -= 1
+                e = read[i][0] if i in read else self._entry(lines[i])
+                if e is not None:
+                    self.judge.refuse(e, now, out)
 
     def keep(self, lines: int) -> None:
         """For the closer look, so many of the newest lines."""
@@ -183,14 +208,24 @@ class StreamWatch:
                 watch.add(e, template_key(e.message), now, weight)
 
     def _sniff(self, lines: list[bytes]) -> None:
-        texts = [x.decode("utf-8", "replace") for x in lines[:200] if x.strip()]
-        self._fmt, sure, self._layout = sniff_format(texts) if texts else ("PLAINTEXT", 0.0, {})
+        """A program that says little shows its format only after a while."""
+        assert self._first is not None
+        before = self._fmt, self._layout
+        self._first += [x.decode("utf-8", "replace") for x in lines[:200] if x.strip()]
+        texts = self._first
+        if not texts:
+            return
+        self._fmt, sure, self._layout = sniff_format(texts)
         if self._fmt == "GENERIC" and self._known is not None:
             self._layout = self._known  # as before the restart, or old kinds would look new
         elif self._remembers and self._layout.get("line"):
             self._fmt, sure, self._layout = sniff_format(texts, learn=False)
-        if len(texts) < 20 and sure < 0.8:
-            self._forms.clear()  # too little to be sure; decided again with the next lines
+        if len(texts) >= LAYOUT_LINES:
+            self._first = None
+        if before[0] is not None and before != (self._fmt, self._layout):
+            self._forms.clear()
+            fmt, layout = self._fmt, self._layout
+            self.judge.read_again(lambda raw: parse_line(raw, fmt, layout))
 
     def _entry(self, line: bytes) -> LogEntry | None:
         text = line[:20_000].decode("utf-8", "replace")
@@ -222,3 +257,12 @@ class StreamWatch:
         self._next_look = now + max(2.0, 4 * took)
         if self._turns is not None:
             self._turns.done(id(self), took)
+
+
+def _with_messages(lines: list[bytes]) -> tuple[bytes, list[bytes]]:
+    """ "info: Shop.Orders[0]" and below it "      Order 7 saved" are one line."""
+    out = list(lines)
+    for i in range(len(out) - 1):
+        if _NO_MESSAGE.match(out[i]) and out[i + 1][:4] == b"    ":
+            out[i], out[i + 1] = out[i].rstrip() + b" " + out[i + 1].strip(), b""
+    return b"\n".join(out), out

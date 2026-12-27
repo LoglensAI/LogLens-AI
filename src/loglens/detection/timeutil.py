@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 
 from loglens.domain.models import Anomaly, LogEntry
@@ -136,52 +136,72 @@ def as_iso(text: str) -> str:
 
 
 def parse_ts(value: str) -> datetime | None:
-
+    """Offline timestamps are naive UTC. A missing offset is treated as UTC, as
+    in the detector's epoch representation; explicit offsets are never discarded."""
     if not value:
         return None
     s = value.strip().strip("[]")
+    offset = _ISO_TZ.search(s)
+    delta = timedelta()
+    if offset and offset[0] != "Z":
+        zone_text = offset[0].replace(":", "")
+        hours, minutes = int(zone_text[1:3]), int(zone_text[3:5])
+        if hours > 23 or minutes > 59:
+            return None
+        delta = timedelta(hours=hours, minutes=minutes) * (1 if zone_text[0] == "+" else -1)
+    if offset:
+        s = s[: offset.start()].rstrip()
+
+    def normalized(dt: datetime) -> datetime | None:
+        try:
+            return (dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt) - delta
+        except (ValueError, OverflowError):
+            return None
+
     if s[-1:].isupper() and (zone := _ZONE_NAME.search(s)):
         s = s[: zone.start()]
     if s[4:5] != "-" and not s.isdigit():
         if _EPOCH.fullmatch(s):
-            return datetime.fromtimestamp(float(s))
+            return datetime.fromtimestamp(float(s), timezone.utc).replace(tzinfo=None)
         s = as_iso(s)
     if not s:
         return None
     if s.isdigit():
         n = int(s)
         try:
-            return datetime.fromtimestamp(n / 1000 if n > 10_000_000_000 else n)
+            return datetime.fromtimestamp(
+                n / 1000 if n > 10_000_000_000 else n, timezone.utc
+            ).replace(tzinfo=None)
         except (OverflowError, OSError, ValueError):
             return None
     if s[4:5] == "-" and s[10:11] in ("T", " "):  # by far the most common, so without searching
-        core = s[:-1] if s[-1] == "Z" else s[:-6] if s[-6:-5] in ("+", "-") else s
+        core = s
         if core[19:20] in (".", ",") and core[20:].isdigit():  # Docker and Go write nine digits
             core = f"{core[:19]}.{core[20:26]:0<6}"
         if len(core) in (19, 26):
             try:
-                return datetime.fromisoformat(core)
-            except ValueError:
+                return datetime.fromisoformat(core) - delta
+            except (ValueError, OverflowError):
                 pass
-    core = _ISO_TZ.sub("", s).strip()
+    core = s.strip()
     # The lines of a log all have the same form, so that is worked out only once.
     form = _SHAPE.sub("a", core.translate(_ZEROS))[:60]
     known = _forms.get(form)
     if known and (dt := _by(core, known)) is not None:
-        return dt
+        return normalized(dt)
     if _never.get(form, 0) > 20:
         return None
     for fmt in _TS_PATTERNS:
         if (dt := _by(core, fmt)) is not None:
             if len(_forms) < 1_000:
                 _forms[form] = fmt
-            return dt
+            return normalized(dt)
     if len(_never) < 1_000:
         _never[form] = _never.get(form, 0) + 1
     try:
         from dateutil import parser as _p
 
-        return _p.parse(s, fuzzy=True).replace(tzinfo=None)
+        return normalized(_p.parse(s, fuzzy=True))
     except (ValueError, OverflowError, TypeError, ImportError):
         return None
 

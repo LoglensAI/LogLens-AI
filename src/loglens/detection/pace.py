@@ -14,6 +14,8 @@ ENOUGH = 60  # silences, before the next one can be judged
 LEAST = 300.0  # seconds; a shorter silence is never told
 TIMES = 9.0  # at least so many usual silences in one
 REGULAR, STEPS = 0.08, 6  # share of the interval that it may be off, and how many must fit
+LONG = 3 * 3_600.0  # an interval of hours, such as that of a nightly job, is known sooner ...
+EXACT, DAYS = 0.03, 2  # ... because it is kept exactly
 
 
 class Pace:
@@ -36,9 +38,15 @@ class Pace:
             return
         if self.n > 20:
             self.worst = max(1.0 + 0.999 * (self.worst - 1.0), gap / max(self.mean, 1e-9))
-        if self.n > 1 and abs(gap - self.mean) <= REGULAR * self.mean:
+        if (
+            self.n > 1
+            and abs(gap - self.mean) <= (EXACT if self.mean >= LONG else REGULAR) * self.mean
+        ):
             self.steps += 1
         else:
+            if self.regular and self.mean >= LONG:  # not on Sundays, for example
+                self.worst = max(self.worst, gap / self.mean)
+                return
             self.steps = 0
         share = max(1 / self.n, 0.03)
         if self.n > 1:
@@ -48,10 +56,12 @@ class Pace:
 
     @property
     def regular(self) -> bool:
-        return self.steps >= STEPS and self.off < 0.5 and self.mean >= 60
+        return self.steps >= (DAYS if self.mean >= LONG else STEPS) and self.off < 0.5 and self.mean >= 60  # fmt: skip
 
     def limit(self) -> float | None:
         """After so many seconds of silence it has stopped. None: not known yet."""
+        if self.regular and self.mean >= LONG:
+            return self.mean * max(1.1, 1.1 * self.worst)
         if self.regular:
             return max(LEAST, 1.5 * self.mean) if self.mean < 1_200 else 1.25 * self.mean
         if self.n < ENOUGH:

@@ -43,6 +43,7 @@ class Anomaly:
     index: int | None = None
     entry: LogEntry | None = field(default=None, repr=False)
     details: list[str] = field(default_factory=list)  # where it broke, what to look at
+    delivery_id: str = field(default="", repr=False)  # stable within a durable detection ticket
 
     def __str__(self) -> str:
         why = ("  [" + "; ".join(self.reasons) + "]") if self.reasons else ""

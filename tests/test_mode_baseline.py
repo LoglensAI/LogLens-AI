@@ -99,7 +99,7 @@ def test_real_fixture_mode_baseline(fixture, expected_lines, fast_anomalies, tur
     assert turbo["anomaly_count"] == turbo_anomalies
 
     assert fast["lines_read"] == expected_lines
-    assert turbo["lines_read"] is None
+    assert turbo["lines_read"] == expected_lines
 
 
 def _run_fixture_json(path, *, turbo):

@@ -14,23 +14,32 @@ you alone. The key comes from `LOGLENS_KEY`, `LOGLENS_KEY_FILE` or `LOGLENS_KEY_
 Models are plain numbers and hold no code. Models of versions before 1.0 (Python's pickle format) could run code when they are opened, so they
 are refused.
 
+Durable detector tickets, staged outcomes, aggregate silence checkpoints, incident commits and outbound alert
+payloads are encrypted with the state vault. Pending notification payloads are redacted before being persisted.
+Pending items are included in offline key rotation; automatic age retention must not remove acknowledged work.
+
 Not encrypted: `metrics.db`, the memory of `run`, `undo` and `rewind`, and the audit log. Names of programs are visible as names of folders.
 
 ## Secrets in logs
 
-Passwords, tokens and keys of common services, private keys, passwords in addresses, card numbers and more are masked before
+Passwords, tokens and keys of common services, private keys, passwords in addresses, fields such as `client_secret` or `pwd` in JSON, cookies and session ids, card numbers, IBANs, US social
+security numbers and more are masked before
 anything goes to a language model, an alert, a LogLens server or the error list. This works by pattern: a secret in an unusual
-form can get through. Your own log file is never changed.
+form can get through. Explicit Authorization, Proxy-Authorization and Cookie header values are masked as a whole,
+including comma-separated parameters and folded continuations. Assignment value boundaries use a forward scanner
+instead of backtracking over arbitrary whitespace. Your own log file is never changed.
 
 ## Network
 
-LogLens contacts only what you set up: a language model, a channel for alerts, a LogLens server or Grafana. Only http and https are allowed, and
-a token is not passed on when a server redirects to another one. A rule file can limit the addresses. A project's `.env` can't change the key, the rules, the search path or how
+LogLens contacts only what you set up: a language model, a channel for alerts, a LogLens server or Grafana. Only http and https are allowed, never the addresses at which cloud
+machines get their keys (`169.254.169.254` and its like), and
+cross-origin redirects (including scheme or port changes) are refused before credentials are forwarded. Direct DNS results
+are checked before connecting; when using a proxy, destination resolution and egress enforcement must also be secured at the proxy. A rule file can limit the addresses. A project's `.env` can't change the key, the rules, the search path or how
 Python starts.
 
 ## `loglens serve`
 
-A token on every address except this computer, compared in constant time; a second one that may only send; limits for the size
+A token on every address except this computer, compared in constant time; optional distinct send-only and read-only tokens; limits for the size
 of requests, also after unpacking; an own engine for regular expressions whose time grows only
 with the length of the text, so that nobody can keep it busy with one (like RE2, it has no look-ahead, look-behind and `\1`); no answer to web pages that you did
 not allow, and without a token only to programs of this computer. It never loads code from what it receives. One token for all programs means that a program can send errors in the name of another.

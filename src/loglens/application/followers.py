@@ -248,8 +248,9 @@ class FileFollower:
         now = time.time()
         times = [now] * len(lines)
         cut = f.partial
-        if f.path.startswith("/var/log/pods/") or (lines and _CRI.match(lines[0])):
-            lines, times = self._cri(f, lines, now)
+        docker = bool(lines) and lines[0].startswith(b'{"log":') and bool(_POD.search(f.path))
+        if docker or f.path.startswith("/var/log/pods/") or (lines and _CRI.match(lines[0])):
+            lines, times = (self._docker if docker else self._cri)(f, lines, now)
         else:
             lines = [line.rstrip(b"\r") for line in lines]
         if lines:
@@ -276,6 +277,23 @@ class FileFollower:
             if m[2] == b"F" or len(f.partial) > CHUNK:
                 out.append(f.partial)
                 times.append(epoch(m[1].decode()) or now)
+                f.partial = b""
+        return out, times
+
+    @staticmethod
+    def _docker(f: _File, lines: list[bytes], now: float) -> tuple[list[bytes], list[float]]:
+        """Nodes whose containers run in Docker keep each line as JSON."""
+        out, times = [], []
+        for line in lines:
+            try:
+                told = json.loads(line)
+                text, when = told["log"].encode("utf-8", "replace"), told.get("time")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                text, when = line + b"\n", None
+            f.partial += text
+            if text.endswith(b"\n") or len(f.partial) > CHUNK:
+                out.append(f.partial.rstrip(b"\r\n"))
+                times.append((epoch(when) if isinstance(when, str) else None) or now)
                 f.partial = b""
         return out, times
 

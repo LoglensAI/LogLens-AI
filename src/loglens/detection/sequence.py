@@ -339,6 +339,9 @@ def odd_sessions(
     with_one = sum(
         times for shape, times in sizes.items() if healthy and any(t in healthy for t, _c in shape)
     )
+    varied_length = (
+        sum(n for shape, n in sizes.items() if sum(c for _t, c in shape) > 1) >= 0.05 * ns
+    )
     varied = with_one > max(3, at.varied_share * ns)
 
     found: list[OddSession] = []
@@ -365,6 +368,8 @@ def odd_sessions(
             and not any(has_failure(t) for t, _c in shape)
         ):
             why = ""
+        if why.startswith("only ") and sum(c for _t, c in shape) == 1 and not varied_length:
+            why = ""  # every session is one line, which says it by itself
         if incomplete:
             first, last = events[0][0], events[-1][0]
             if last + wait_after.get(events[-1][1], 0) >= end or begin <= first <= (

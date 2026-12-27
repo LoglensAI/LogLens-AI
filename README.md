@@ -74,6 +74,7 @@ It reads plain and compressed files (`.gz`, `.bz2`, `.xz`), UTF-16 logs from Win
 
 ```bash
 docker logs api 2>&1 | loglens analyze -                       # a container
+docker compose logs | loglens analyze -                        # all of them, each read by itself
 kubectl logs deploy/api --all-containers | loglens analyze -   # Kubernetes
 loglens analyze /var/log/nginx/access.log                      # nginx, Apache
 journalctl -u api --since today | loglens analyze -            # systemd
@@ -234,7 +235,7 @@ Measured on public logs with known answers from [Loghub](https://github.com/logp
 | BGL supercomputer, 50,000 lines | 0.732 | 1.000 | **0.845** |
 | Thunderbird cluster, 131,000 lines | 0.750 | 0.997 | **0.856** |
 | Thunderbird, 131,000 other lines, the noisiest of our tests | 0.433 | 0.999 | **0.604** |
-| 49 formats: servers, phones, computers, clusters *(kinds of problems)* | 0.952 | 0.944 | **0.948** |
+| 49 formats: servers, phones, computers, clusters *(kinds of problems)* | 0.958 | 0.944 | **0.951** |
 | **After training** | | | |
 | BGL, tested on 30,000 later lines | 1.000 | 1.000 | **1.000** |
 | Thunderbird, the noisiest, tested on the later 30% | 0.980 | 1.000 | **0.989** |

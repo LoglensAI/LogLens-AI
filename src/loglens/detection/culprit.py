@@ -390,9 +390,19 @@ def _all(node: ast.AST | None, *kinds: type) -> list[Any]:
     return [n for n in ast.walk(node) if isinstance(n, kinds)]
 
 
+def _same_word(name: Any, names: Any) -> str | None:
+    """A key that is the same but for blanks around it or capital letters."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    plain = name.strip().casefold()
+    return next((n for n in names if isinstance(n, str) and n != name and n.strip().casefold() == plain), None)  # fmt: skip
+
+
 def _near(name: Any, names: Any) -> str:
     if not isinstance(name, str):
         return ""
+    if (same := _same_word(name, names)) is not None:
+        return f" {same!r} is there: only blanks or capital letters are different."
     close = difflib.get_close_matches(name, [n for n in names if isinstance(n, str)], 1, 0.7)
     return f" Did you mean {close[0]!r}?" if close else ""
 
@@ -446,6 +456,8 @@ def _suspects(exc: BaseException, spot: _Spot, raised_here: bool) -> tuple[list[
                 has = f"it has {keys}{'…' if len(box) > 6 else ''}" if box else "it is empty"
                 about = f"`{_text(n.value)}` has no {show(key, 40)}; {has}.{_near(key, box)}"
                 constant = isinstance(n.slice, ast.Constant)
+                if not constant and _same_word(key, box) is not None:
+                    return [n.slice], about  # the key is wrong, and not what it was looked up in
                 return ([n.value] if constant else [n.slice, n.value]), about
         return [], ""
     if isinstance(exc, IndexError):

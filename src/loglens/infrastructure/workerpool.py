@@ -20,7 +20,7 @@ def mp_context():
             return mp.get_context(method)
         except ValueError:
             continue
-    return mp.get_context()
+    raise RuntimeError("no safe multiprocessing start method is available")
 
 
 _ctx = mp_context
@@ -79,6 +79,7 @@ def run_pool(
     done = [False] * n
     attempts = [0] * n
     isolate = False
+    context = _ctx()
 
     while not all(done):
         pending = [i for i in range(n) if not done[i]]
@@ -86,6 +87,7 @@ def run_pool(
             if attempts[i] >= max_attempts:
                 results[i] = TaskError(i, "worker_crash", "task repeatedly crashed a worker")
                 done[i] = True
+                progress.tick()
                 if on_event:
                     on_event("quarantine", f"task {i}")
         pending = [i for i in range(n) if not done[i]]
@@ -94,16 +96,30 @@ def run_pool(
 
         try:
             broke = _run_batch(
-                func, args, pending, attempts, results, done, workers, isolate, progress
+                func, args, pending, attempts, results, done, workers, isolate, progress, context
             )
         except (BrokenProcessPool, OSError) as exc:
-            logger.warning("process pool unavailable (%s); running serially", exc)
+            # A failed pool is not permission to execute a potentially crashing task in
+            # the parent. Restricted containers often support spawn but not forkserver.
+            if context.get_start_method() != "spawn":
+                logger.warning("process pool unavailable (%s); retrying with spawn", exc)
+                context = mp.get_context("spawn")
+                for i in pending:
+                    if not done[i]:
+                        attempts[i] = 0
+                if on_event:
+                    on_event("spawn_fallback", str(exc))
+                continue
+            logger.warning("process isolation unavailable (%s); recording failed tasks", exc)
             if on_event:
-                on_event("serial_fallback", str(exc))
+                on_event("pool_unavailable", str(exc))
             for i in pending:
-                results[i] = _safe_serial(func, args[i], i)
-                done[i] = True
-                progress.tick()
+                if not done[i]:
+                    results[i] = TaskError(
+                        i, "worker_crash", f"process isolation unavailable: {exc}"
+                    )
+                    done[i] = True
+                    progress.tick()
             break
 
         if broke:
@@ -124,6 +140,7 @@ def _run_batch(
     workers: int,
     isolate: bool,
     progress: _ProgressCounter | None = None,
+    context: Any = None,
 ) -> bool:
     from concurrent.futures import as_completed
 
@@ -132,7 +149,7 @@ def _run_batch(
         for i in pending:
             attempts[i] += 1
             try:
-                with ProcessPoolExecutor(max_workers=1, mp_context=_ctx()) as ex:
+                with ProcessPoolExecutor(max_workers=1, mp_context=context or _ctx()) as ex:
                     fut = ex.submit(func, args[i])
                     try:
                         results[i] = fut.result()
@@ -150,7 +167,7 @@ def _run_batch(
                 broke_any = True
         return broke_any
 
-    with ProcessPoolExecutor(max_workers=workers, mp_context=_ctx()) as ex:
+    with ProcessPoolExecutor(max_workers=workers, mp_context=context or _ctx()) as ex:
         fut_to_i = {}
         for i in pending:
             attempts[i] += 1

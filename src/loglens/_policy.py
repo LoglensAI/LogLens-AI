@@ -47,6 +47,7 @@ class Policy:
     path: str = ""
     network_allow: tuple[str, ...] | None = None  # None: no rule
     ai_enabled: bool = True
+    require_tls: bool = False
     require_encryption: bool = False
     require_own_key: bool = False
     keep_days: int = 0
@@ -57,6 +58,7 @@ class Policy:
 
 _RULES: dict[tuple[str, str], tuple[str, type]] = {
     ("network", "allow"): ("network_allow", list),
+    ("server", "require-tls"): ("require_tls", bool),
     ("ai", "enabled"): ("ai_enabled", bool),
     ("data", "require-encryption"): ("require_encryption", bool),
     ("data", "require-own-key"): ("require_own_key", bool),

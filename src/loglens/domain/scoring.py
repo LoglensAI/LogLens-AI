@@ -111,6 +111,73 @@ def needs_a_hand(message: str) -> bool:
     return any(w in text for w in _MAYBE_A_HAND) and bool(_NEEDS_A_HAND_RE.search(text)) and not is_settled(text) and not tells_of_none(text)  # fmt: skip
 
 
+# Explicit loss of a service capability is actionable even on an INFO line.
+# Keep the verbs and objects constrained; a planned job ending or stale cache refresh
+# is not in itself an outage.
+# A capability loss can be described without "error". Match a concrete
+# operational claim, or two independent pieces of evidence, not a single
+# word like "paused", "read-only", "stale" or "fallback".
+_DEGRADED = re.compile(
+    r"\b(?:stopped|ceased|no longer) (?:accept(?:ing|s)?|process(?:ing|es)?|serv(?:ing|es)?|handl(?:ing|es)?) "
+    r"(?:new )?(?:writes?|requests?|transactions?|traffic|connections?)\b"
+    r"|\b(?:writes?|transactions?|requests?|commits?) (?:are |were |remain )?(?:blocked|suspended|halted|disabled) "
+    r"(?:indefinitely|until manually|by (?:storage|the database|the primary))\b",
+    re.IGNORECASE,
+)
+_EVIDENCE = tuple(
+    tuple(re.compile(term, re.IGNORECASE) for term in group)
+    for group in (
+        (
+            r"\b(?:consumer|worker|processor|subscriber|reader|processing|consumption)\b",
+            r"\b(?:paused|suspended|halted|stalled|not advancing|stopped consuming)\b",
+            r"\b(?:queue|backlog|pending|unprocessed|buffered)\b",
+            r"\b(?:ris(?:es|ing)|growing|increas(?:es|ing)|accumulat(?:es|ing)|mounting|piling up)\b",
+        ),
+        (
+            r"\b(?:read[- ]only|write[- ]protected|writes? disabled|writes? disallowed)\b",
+            r"\b(?:updates?|writes?|changes?|mutations?|commits?|transactions?)\b",
+            r"\b(?:discard(?:ed|ing|s)|drop(?:ped|ping|s)|reject(?:ed|ing|s)|not (?:applied|persisted|committed)|lost)\b",
+        ),
+        (
+            r"\b(?:replicat\w*|replicas?|followers?|mirror\w*|sync(?:hronization)?)\b",
+            r"\b(?:frozen|stalled|stopped|halted|not advancing|no longer progressing|not catching up)\b",
+            r"\b(?:stale|outdated|yesterday|old (?:data|values|versions)|behind the primary|not current)\b",
+        ),
+        (
+            r"\b(?:fallback|secondary path|degraded routing|failover path)\b",
+            r"\b(?:all|every|entire|100%)",
+            r"\b(?:calls?|requests?|operations?|transactions?|traffic)\b",
+            r"\b(?:indefinitely|permanently|without end|until manual intervention|no return to primary)\b",
+        ),
+    )
+)
+_EXPECTED = re.compile(
+    r"\b(?:planned|scheduled|graceful) (?:shutdown|maintenance|drain)|"
+    r"\b(?:never|not) (?:stopped|ceased|paused|stalled|frozen|discarded|blocked)|"
+    r"\b(?:no|zero) (?:backlog|queue growth|discarded updates|dropped writes)\b",
+    re.IGNORECASE,
+)
+_RECOVERED = re.compile(r"\b(?:resumed|restored|recovered|back to normal)\b", re.IGNORECASE)
+_CONTRAST = re.compile(r"\b(?:but|however|yet)\b", re.IGNORECASE)
+
+
+def operation_degraded(message: str) -> bool:
+    text = message[:2000]
+    # "recovered, but writes are still suspended" is not a recovery.
+    # Contrast clauses may also negate an earlier claim ("... but recovered").
+    clauses = _CONTRAST.split(text)
+    for clause in reversed(clauses):
+        if _EXPECTED.search(clause) or tells_of_none(clause):
+            return False
+        if _RECOVERED.search(clause) and is_settled(clause):
+            return False
+        if _DEGRADED.search(clause) or any(
+            all(term.search(clause) for term in group) for group in _EVIDENCE
+        ):
+            return True
+    return False
+
+
 def has_catastrophe(message: str) -> bool:
     return bool(_CATASTROPHE_RE.search(message.lower()))
 
@@ -145,6 +212,8 @@ def tells_of_none(message: str) -> bool:
 
 _SETTLED_RE = re.compile(
     r"\b(?:corrected|recovered|resolved|restored|repaired|reconnected|succeeded)\b"
+    # "cache expired, refreshing": that is what a cache is for.
+    r"|\b(?:cache|token|certificate|session|lease|entry|entries|snapshot)\b.{0,40}\b(?:expired|stale|outdated)\W{1,3}(?:refreshing|reloading|renewing|rebuilding|fetching)\b"
 )
 _NOT_SETTLED_RE = re.compile(r"\b(?:not|never|cannot|un\w*able|partially)\b|n't\b")
 
@@ -153,6 +222,19 @@ def is_settled(message: str) -> bool:
     """Says itself that it is over: "3 errors detected and corrected", "connection restored"."""
     text = message.lower()
     return bool(_SETTLED_RE.search(text)) and not _NOT_SETTLED_RE.search(text)
+
+
+_AGAIN_RE = re.compile(r"\bre-?try(?:ing)?\b|\btry(?:ing)? again\b|\bwill (?:be )?retr\w+")
+_GAVE_UP_RE = re.compile(
+    r"\bg[ia]v(?:e|ing) up\b|\baborting\b|\b(?:retry|retries|attempts?|limit)\b.{0,20}\b(?:exhausted|exceeded)\b|\bmax(?:imum)?\b.{0,20}\b(?:retries|attempts)\b"
+    r"|\b(?:out of|no more|after \d+) (?:retries|attempts)\b|\bretry (?:limit|failed)\b|\bdo(?:es)? not retry\b"
+)
+
+
+def tries_again(message: str) -> bool:
+    """ "call failed, trying again": often the next try works, and nobody needs to know."""
+    text = message.lower()
+    return bool(_AGAIN_RE.search(text)) and not _GAVE_UP_RE.search(text)
 
 
 _COUNTS_RE = re.compile(

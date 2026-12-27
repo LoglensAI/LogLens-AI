@@ -12,9 +12,10 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 from loglens.detection.grouping import AnomalyGroup, program
+from loglens.detection.overall import FACT, covered, lasted
 from loglens.detection.parser import says_a_failure
 from loglens.detection.sequence import session_of
 from loglens.detection.shown import MARKED_AS_INFO
@@ -52,6 +53,7 @@ class Problem:
     family: str = ""  # the part of the program that says this and ``relatives``
     relatives: list[Problem] = field(default_factory=list)
     stack: Stack | None = None  # of one of its lines: which file and line is responsible
+    times: list[float] = field(default_factory=list, repr=False)  # of its lines, for a picture
 
     @property
     def explanation(self) -> Explanation | None:
@@ -74,6 +76,7 @@ class Problem:
 
 def _join(into: Problem, p: Problem) -> None:
     into.stack = into.stack or p.stack
+    into.times += p.times
     if p.score > into.score:
         into.score, into.reasons = p.score, p.reasons or into.reasons
     elif not into.reasons:
@@ -144,6 +147,25 @@ def by_family(problems: Sequence[Problem]) -> list[Problem]:
 def _times(entries: Iterable[LogEntry]) -> tuple[datetime | None, datetime | None]:
     found = [t for t in (time_of(e) for e in entries) if t is not None]
     return (min(found), max(found)) if found else (None, None)
+
+
+def clock_of(t: datetime) -> float:
+    """Seconds since 1970 as the clock of the log shows them, wherever this computer is."""
+    return t.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _seconds(entries: Sequence[LogEntry], most: int = 2_000) -> list[float]:
+    step = max(1, len(entries) // most)
+    return [clock_of(t) for e in entries[::step] if (t := time_of(e)) is not None]
+
+
+def _between(a: LogEntry, n: int) -> list[float]:
+    """Something that lasted from the time of this line to another."""
+    first, last = lasted(a)
+    if first is None or last is None:
+        return []
+    begin, end = clock_of(first), clock_of(last)
+    return [begin + (end - begin) * i / max(1, n - 1) for i in range(n)]
 
 
 def _by_session(anomalies: Sequence[LogEntry]) -> tuple[list[Problem], set[int]]:
@@ -218,6 +240,19 @@ def problems_of(
 ) -> list[Problem]:  # fmt: skip
     """``groups`` hold the places of their lines in ``anomalies``; ``entries`` are all lines."""
     out, used = _by_session(anomalies)
+    slower = {
+        (program(a.service), fact["template"].removeprefix("slower "))
+        for a in anomalies if (fact := (a.metadata or {}).get(FACT)) is not None and fact["template"].startswith("slower ")
+    }  # fmt: skip
+    refused = covered(anomalies)  # lines that are told as an attack, and not each by itself
+    for i, a in enumerate(anomalies):
+        if (fact := (a.metadata or {}).get(FACT)) is not None:
+            used.add(i)
+            out.append(Problem(
+                a.level, a.message, fact["count"], program(a.service), *lasted(a),
+                list(a.anomaly_reasons), a.anomaly_score, fact["template"],
+                times=_between(a, 400 if fact["count"] > 2 else 1),
+            ))  # fmt: skip
     whole = whole_kinds(
         entries,
         {
@@ -233,12 +268,16 @@ def problems_of(
         lines = whole.get((g.level, g.service, g.template)) or []
         if len(lines) <= len(places):
             lines = [anomalies[i] for i in places]
+        if (program(g.service), g.template) in slower and get_severity(g.level) > 4 and all(r.startswith("parameter") for r in g.reasons or ("",)):  # fmt: skip
+            continue  # "took 29 times as long" says it for all of them
+        if refused and sum(id(e) in refused for e in lines) > 0.8 * len(lines):
+            continue
         first, last = _times(lines)
         reasons = [r for r in g.reasons or () if not _SESSION.match(r)]
         out.append(Problem(
             g.level, _typical(anomalies[places[0]].message, lines), len(lines), program(g.service), first, last,
             reasons, g.max_score, g.template,
-            stack=stack_of(anomalies[i] for i in places[:20]),
+            stack=stack_of(anomalies[i] for i in places[:20]), times=_seconds(lines),
             hosts=frozenset(h for i in places if (h := (anomalies[i].metadata or {}).get("host"))),
         ))  # fmt: skip
     return merge(out)

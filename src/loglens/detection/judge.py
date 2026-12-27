@@ -19,13 +19,14 @@ from __future__ import annotations
 import math
 import re
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from loglens.detection import attacks, shifts
 from loglens.detection.dumps import looks_like_state, tells_a_failure
 from loglens.detection.grouping import program
 from loglens.detection.live_sessions import SessionWatch
@@ -35,7 +36,7 @@ from loglens.detection.pace import Pace
 from loglens.detection.parser import TIMEOUT_NAME, says_a_failure, sounds_bad
 from loglens.detection.run import RunConfig, run
 from loglens.detection.sequence import session_of
-from loglens.detection.spans import Spans, duration_of, in_words
+from loglens.detection.spans import RECENT, Spans, duration_of, in_words, says_unit, seconds_of
 from loglens.detection.taught import PROBLEM, Taught
 from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
@@ -46,6 +47,7 @@ from loglens.domain.scoring import (
     needs_a_hand,
     only_counts,
     tells_of_none,
+    tries_again,
 )
 from loglens.domain.severity import get_severity
 
@@ -71,8 +73,13 @@ MISSING = 15  # ... so many lines that should have come and did not
 SOON = 120.0  # seconds of silence that can be enough
 BACK, MORE = "back after", "times more often than usual"
 ON = "it goes on"
+GONE = "gone: this address always worked before"
+LASTS = 30.0  # seconds that requests must be slow to be told
 ROUTINE_HOURS = 5  # an error that was there in so many different hours belongs to this program
 WEEK = 7 * 86_400.0
+TRIES, TRIES_IN = 3, 300.0  # a call that is tried again so often within these seconds fails
+NEW_WARNINGS, NEW_IN = 10, 600.0  # a warning that nobody saw before comes so often ...
+KNOWN_FOR = 3 * 3_600.0  # ... after so many seconds without it
 WARM = 200  # lines before an INFO line with a failure in it is news
 # Not a failure by itself, but many of these are.
 _TROUBLE = re.compile(
@@ -130,6 +137,10 @@ class Kind:
     stopped: bool = False
     spans: Spans | None = None
     symptom: bool = False  # only says that a request failed, and not why
+    refused: bool = False  # somebody was not let in
+    tries: bool = False  # a warning that it is tried again, which is a problem only if it repeats
+    starts: bool = False  # the program says that it begins
+    came: deque[float] = field(default_factory=lambda: deque(maxlen=NEW_WARNINGS), repr=False)
     verdict: tuple[int, bool | None] | None = None  # what the trained model says, and which one
     said: tuple[Taught, bool | None] | None = None  # what a person said, and in which answers
     entry: LogEntry | None = field(default=None, repr=False)  # the newest line
@@ -184,6 +195,11 @@ class Judge:
         self._lately: list[tuple[Kind, bool, float]] = []  # errors told in the last minute
         self._symptoms: list[tuple[Kind, LogEntry, float, str, float]] = []
         self.sessions = SessionWatch() if sessions else None
+        self._refused = attacks.Refused()
+        self._there = shifts.Answers()
+        self._volume = shifts.Traffic()
+        self._requests = Spans()  # of all requests of a web server together
+        self._slow_since: dict[str, float] = {}
         self.proved: dict[str, tuple[bool, str]] = {}  # what the endings of requests say
         self.all = Kind("", "INFO", 6, "")  # every line
         self.folded = self.repeats = 0
@@ -249,6 +265,9 @@ class Judge:
             kind.strange = self.model is not None and not self.model.knows(text)
             kind.counts = only_counts(entry.message)
             kind.symptom = severity <= 3 and bool(_status(entry.message))
+            kind.refused = attacks.is_refusal(entry)
+            kind.tries = severity == 4 and tries_again(entry.message)
+            kind.starts = severity > 4 and shifts.is_start(entry.message)
             self._remember(kind)
         self.kinds[key] = kind
         if len(self.kinds) > MAX_KINDS:
@@ -330,6 +349,8 @@ class Judge:
             kind.born = now
         kind.count += n
         kind.now += n
+        if kind.starts and entry.metadata.get("host") != (kind.entry.metadata.get("host") if kind.entry is not None else None):  # fmt: skip
+            kind.came.clear()  # another machine starts
         kind.last, kind.entry, kind.stopped = now, entry, False
         kind.pace.come(now)
         if (hour := int(now // 3_600)) != kind.hour:
@@ -345,6 +366,9 @@ class Judge:
                 self.checked, self.unknown = self.checked / 2, self.unknown / 2
             self.checked += n
             self.unknown += n * kind.strange
+        self._volume.add(n, now)
+        if (kind.starts or (kind.severity == 4 and kind.told is None)) and not kind.about:
+            kind.came.extend([now] * min(n, NEW_WARNINGS))
         why = self._why(kind, first, quiet, now)
         if not first:
             kind.longest = max(kind.longest, quiet)
@@ -410,6 +434,20 @@ class Judge:
         back = back and not self._harmless(kind)
         if kind.counts:
             return None
+        if kind.starts and (again := self._starts_again(kind, now)) is not None:
+            return again
+        if kind.severity == 4 and kind.refused:  # one wrong password is no failure
+            known = self.kinds.get("attack")  # many are, see refuse()
+            told = None if known is None else known.told
+            return None if told is not None and now - told < LONG_AGO else self._surge(kind)
+        if kind.severity == 4 and kind.told is None:
+            if kind.tries:
+                last = list(kind.came)[-TRIES:]
+                if len(last) == TRIES and now - last[0] <= TRIES_IN:
+                    return base_score(4), f"new kind of failure: {TRIES} times in {in_words(max(now - last[0], 1.0))}", False  # fmt: skip
+                return self._surge(kind)
+            if (repeats := self._new_warning(kind, now)) is not None:
+                return repeats
         if kind.severity <= 3 or (kind.failing and kind.severity == 4):
             score = base_score(kind.severity)
             if first:
@@ -427,6 +465,27 @@ class Judge:
         elif kind.failing and back and kind.told is not None:
             return 0.7, f"{BACK} {quiet / 3600:.0f} h without it", False
         return self._surge(kind)
+
+    def _new_warning(self, kind: Kind, now: float) -> tuple[float, str, bool] | None:
+        """A warning that was not there for hours, and now comes again and again: a queue that
+        fills up, a disk that does."""
+        if kind.failing or kind.before or len(kind.came) < NEW_WARNINGS or now - kind.came[0] > NEW_IN:  # fmt: skip
+            return None
+        known = self.all.count >= 2_000 and kind.born - self._since >= KNOWN_FOR
+        if not known and not self.all.before:
+            return None
+        return 0.7, f"new: this warning did not come before, and now {NEW_WARNINGS} times in {in_words(max(now - kind.came[0], 1.0))}", False  # fmt: skip
+
+    def _starts_again(self, kind: Kind, now: float) -> tuple[float, str, bool] | None:
+        """A program that dies right after its start may never write an error."""
+        last = list(kind.came)[-shifts.STARTS :]
+        if len(last) < shifts.STARTS or now - last[0] > shifts.STARTS_IN:
+            return None
+        hours = (last[0] - self._since) / 3_600
+        before = kind.count - len(kind.came)
+        if hours < 1 or self.all.count < 200 or (kind.told is None and before > shifts.SELDOM * hours):  # fmt: skip
+            return None
+        return 0.85, f"starts again and again: {len(last)} times in {in_words(max(now - last[0], 1.0))}", True  # fmt: skip
 
     def _harmless(self, kind: Kind) -> bool:
         """Its requests end well as often as others. More of it is told, but not that it goes on."""
@@ -552,7 +611,7 @@ class Judge:
     def _is_back(self, kind: Kind, n: int, quiet: float, now: float) -> bool:
         """The database is gone again, five minutes after it came back: that is another accident,
         and not a reminder of the first one. But what comes and goes all day is no news."""
-        if quiet >= CALM:
+        if quiet >= (max(CALM, min(600.0, 8 * kind.pace.mean)) if kind.pace.n > 5 else CALM):
             kind.again, kind.away = 0, quiet
             kind.gaps += 1
         kind.again += n
@@ -687,8 +746,18 @@ class Judge:
                 continue  # these are told when they come, or held for a reason
             if not number and not (kind.failing and score >= 0.8):
                 continue  # rare words alone are not a problem
-            if number and kind.spans is not None and not kind.spans.extreme(duration_of(e.message)):
-                continue  # how long it takes is looked at in ``measure``
+            if number and kind.spans is not None:
+                duration = duration_of(e.message)
+                slow = self.kinds.get("slow " + kind.key)
+                if (
+                    duration is not None
+                    and slow is not None
+                    and slow.told is not None
+                    and now - slow.told < 600
+                ):
+                    continue  # the same duration problem was already told
+                if not kind.spans.extreme(duration):
+                    continue  # how long it takes is looked at in ``measure``
             if reasons:
                 self.tell(kind, e, score, reasons, now, out)
 
@@ -725,11 +794,21 @@ class Judge:
 
     def measure(self, kind: Kind, entry: LogEntry, now: float, out: list[Anomaly]) -> None:
         """Does this line say how long something took, and is that more than usual?"""
-        if kind.spans is None:
+        if kind.refused and self.each_refused:
+            self.refuse(entry, now, out)
+        request = "status" in entry.metadata and "ip" in entry.metadata
+        if request and (answer := shifts.answer_of(entry)) is not None and self._there.add(*answer):  # fmt: skip
+            e = replace(entry, level="WARN")
+            self.tell(self.about(f"gone {answer[0]}", service=entry.service), e, 0.8, [GONE], now, out)  # fmt: skip
+        if kind.spans is None and not request:
             if kind.count > 20 and not kind.count % 50 == 0:
                 return  # its first lines had no duration
         seconds = duration_of(entry.message)
         if seconds is None:
+            seconds = seconds_of(entry)
+            if seconds is None:
+                return
+            self._measure_field(kind, entry, seconds, request, now, out)
             return
         if kind.spans is None:
             kind.spans = Spans()
@@ -739,6 +818,45 @@ class Judge:
             about = self.about("slow " + kind.key, service=entry.service)
             why = f"slower: {in_words(now_)}, usually {in_words(usual)}"
             self.tell(about, entry, 0.8, [why], now, out)
+
+    def _measure_field(
+        self, kind: Kind, entry: LogEntry, seconds: float, request: bool, now: float, out: list[Anomaly]
+    ) -> None:  # fmt: skip
+        """Durations that are a field, or at the end of an access log. Fast programs write many of
+        them in a second, so it has to last to be told. The requests of a web server count together,
+        because each of its addresses may be asked for seldom."""
+        if request:
+            spans, name = self._requests, "slow requests"
+        else:
+            kind.spans = spans = kind.spans or Spans()
+            name = "slow " + kind.key
+        looked = spans.fresh + 1 >= RECENT // 2
+        slow = spans.add(seconds)
+        if slow is None:
+            if looked:
+                self._slow_since.pop(name, None)
+            return
+        since = self._slow_since.setdefault(name, now)
+        if now - since < LASTS:
+            return
+        now_, usual = slow
+        said = in_words if says_unit(entry) else "{:,.4g}".format
+        what = "requests take" if request else f"“{_short(entry.message)}” takes"
+        e = replace(entry, level="WARN", message=f"{what} much longer than usual")
+        self.tell(self.about(name, service=entry.service), e, 0.8, [f"slower: {said(now_)}, usually {said(usual)}"], now, out)  # fmt: skip
+
+    each_refused = True  # False: who reads the lines calls refuse() for each, and not for a sample
+
+    def refuse(self, entry: LogEntry, now: float, out: list[Anomaly]) -> None:
+        """Somebody was not let in. Many of these from one address are an attack."""
+        address = attacks.client_of(entry)
+        if not address or not (n := self._refused.add(address, now)):
+            return
+        kind = self.about("attack", service=entry.service)
+        if self._said(self.kind(entry)) is False:
+            return
+        e = replace(entry, level="WARN", message=attacks.in_words(n, address))
+        self.tell(kind, e, 0.8, ["attack: " + attacks.ADVICE], now, out)
 
     def tick(self, now: float, out: list[Anomaly]) -> None:
         """Call this also when nothing comes."""
@@ -754,6 +872,9 @@ class Judge:
             self.proved = ends.verdicts(ends.often_well())
             self._tell_signs(now, out)
         self._stopped_lines(now, out)
+        if (few := self._volume.look(now)) is not None:
+            e = LogEntry(timestamp="", level="WARN", service="", message="Far fewer lines than usual at this time")  # fmt: skip
+            self.tell(self.about("fewer"), e, 0.8, [f"fewer: {few[0]:,.0f} in ten minutes, usually {few[1]:,.0f}"], now, out)  # fmt: skip
 
     def _tell_signs(self, now: float, out: list[Anomaly]) -> None:
         """Messages that are there only when requests fail, whatever their level says."""
@@ -766,9 +887,13 @@ class Judge:
     def _stopped_lines(self, now: float, out: list[Anomaly]) -> None:
         if self._stopped(self.all, now, 300):
             self.all.stopped = True
-            e = LogEntry(timestamp="", level="WARN", service="", message="No more lines come")
-            minutes = (now - max(self.all.last, self._since)) / 60
-            why = f"usually {self._how_often(self.all)}, none for {minutes:.0f} minutes"
+            e = LogEntry(
+                timestamp="",
+                level="WARN",
+                service="",
+                message="No lines received during the current gap",
+            )
+            why = f"usually {self._how_often(self.all)}, none for {_for(now - max(self.all.last, self._since))}"
             self.tell(self.about("silence"), e, 0.8, [why], now, out)
         if now - self.all.last > max(60.0, 3 * self.all.pace.mean):
             return  # everything is silent, not this one kind
@@ -782,10 +907,26 @@ class Judge:
             entry = k.entry or LogEntry(
                 timestamp="", level=k.level, service=k.service, message=k.text
             )
-            minutes = (now - max(k.last, self._since)) / 60
-            why = f"stopped: usually {self._how_often(k)}, none for {minutes:.0f} minutes"
-            more = [f"with {len(gone) - 1} other kinds of lines"] if len(gone) > 1 else []
+            for other in kinds:  # "backup started" and "backup finished" stop together
+                if self._goes_with(other, k):
+                    other.stopped = True
+                    gone.append(other)
+            why = f"stopped: usually {self._how_often(k)}, none for {_for(now - max(k.last, self._since))}"
+            more = (
+                [f"with {len(gone) - 1} other kind{'s' if len(gone) > 2 else ''} of lines"]
+                if len(gone) > 1
+                else []
+            )
             self.tell(self.about("stopped " + k.key), entry, 0.75, [why, *more], now, out)
+
+    @staticmethod
+    def _goes_with(other: Kind, gone: Kind) -> bool:
+        """Two lines of the same job: they come at the same interval, one soon after the other."""
+        a, b = other.pace, gone.pace
+        return (
+            not other.stopped and other.service == gone.service and a.regular and b.regular
+            and abs(a.mean - b.mean) < 0.05 * b.mean and abs(other.last - gone.last) < 0.1 * b.mean
+        )  # fmt: skip
 
     def _other_words(self, gone: Kind, now: float) -> bool:
         """Is there a line that says the same in other words, and began when this one ended?"""
@@ -886,17 +1027,27 @@ def _begin_alike(a: list[str], b: list[str]) -> bool:
     return n >= 4 and 3 * n >= min(len(a), len(b))
 
 
+# Why something is told although its line is harmless by its level. Used by all that tell.
+TOLD_ANYWAY = (
+    "new", "back", "more", "slower", "stopped", "session", "model", "sign", "taught", "attack",
+)  # fmt: skip
+
+
 def sort_of(reasons: Sequence[str]) -> str:
     """One word for why something was told, for metrics and for scripts."""
     first = reasons[0] if reasons else ""
     for begin, word in (
         ("new", "new"), ("level", "new"), (BACK, "back"), ("it goes on", "on"), ("slower", "slower"),
         ("stopped", "stopped"), ("usually", "stopped"), ("trained model", "model"),
-        ("parameter", "value"), ("you said", "taught"), ("sign of failure", "sign"),
+        ("parameter", "value"), ("you said", "taught"), ("attack", "attack"), ("starts again", "more"), ("gone", "stopped"), ("fewer", "stopped"), ("sign of failure", "sign"),
     ):  # fmt: skip
         if first.startswith(begin):
             return word
     return "more" if MORE in first else "session" if "went another way" in first else "other"
+
+
+def _for(seconds: float) -> str:
+    return f"{seconds / 60:.0f} minutes" if seconds < 7_200 else f"{seconds / 3600:.0f} hours"
 
 
 def _short(message: str) -> str:

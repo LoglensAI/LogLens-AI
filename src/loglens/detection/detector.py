@@ -28,6 +28,7 @@ from loglens.domain.scoring import (
     has_failure,
     needs_a_hand,
     only_counts,
+    operation_degraded,
     soft_cap,  # noqa: F401  (re-exported for callers/tests)
     volume_confidence,
 )
@@ -149,6 +150,8 @@ class DetectionResult:
     incident_mode: bool
     incident_note: str
     meta: dict[str, object] = field(default_factory=dict)
+    # What no single line shows, each as an entry of its own: see detection/overall.py.
+    facts: list[LogEntry] = field(default_factory=list)
 
     @property
     def anomalies(self) -> list[LogEntry]:
@@ -750,7 +753,9 @@ def detect(
 
     for gi in np.flatnonzero((group_sev == 5) | (group_sev == 6)).tolist():
         g = registry.groups[gi]
-        if g.count > max(3, SELDOM * n) or not says_a_failure(g.template, g.representative.message):
+        if not operation_degraded(g.representative.message) and (
+            g.count > max(3, SELDOM * n) or not says_a_failure(g.template, g.representative.message)
+        ):
             continue
         first = g.indices[0]  # one line tells it; how often it came is counted for the kind
         scores[first] = max(scores[first], cfg.flag_threshold)

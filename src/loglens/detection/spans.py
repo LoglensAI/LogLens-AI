@@ -6,6 +6,8 @@ import math
 import re
 from collections import deque
 
+from loglens.domain.models import LogEntry
+
 _SPAN = re.compile(
     r"(?<![\w.-])(\d{1,9}(?:\.\d{1,9})?)\s?(ms|msec|milliseconds?|us|µs|ns|s|sec|secs|seconds?|min|minutes?)\b"
 )
@@ -34,6 +36,63 @@ def duration_of(message: str) -> float | None:
     if unit.startswith("m"):
         return value / 1_000
     return value * _UNIT.get(unit[0], 1.0)
+
+
+# Fields of structured lines, and what one of them is in seconds.
+_FIELD = re.compile(
+    r"^(?:(?:http|request|response|db|query|total|upstream|req|res|resp)[_.]?)?(?:took|duration|elapsed|latency|time|response_?time|request_?time|elapsed_?time|exec(?:ution)?_?time|process(?:ing)?_?time|run_?time|rt|cost)"
+    r"(?:[_.]?(ns|us|µs|ms|msec|millis|milliseconds?|s|sec|secs|seconds?))?$"
+)
+_NO_DURATION = frozenset(("time", "request_time", "requesttime"))  # may also say when
+_UNITS = {"n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "s": 1.0}
+# At the end of a line of nginx, or named: "... "curl/8" 0.532" and "rt=0.532".
+_AT_THE_END = re.compile(
+    r"(?:\" (?:\S{1,60} ){0,3}?|\b(?:rt|request_time|urt)=\"?)(\d{1,5}\.\d{3})\b"
+)
+
+
+def seconds_of(entry: LogEntry) -> float | None:
+    """How long the thing took that a line is about: from its text, its fields, or the end of an
+    access log. A field that does not say its unit counts as seconds; compared are only equals."""
+    found = _took(entry)
+    return found[0] if found is not None else None
+
+
+def says_unit(entry: LogEntry) -> bool:
+    """Is it certain that these are seconds, or only that it is a duration?"""
+    found = _took(entry)
+    return found is not None and found[1]
+
+
+def _took(entry: LogEntry) -> tuple[float, bool] | None:
+    fields = entry.metadata
+    if "status" in fields and "ip" in fields:  # of a web server: "GET /items/7 200"
+        m = _AT_THE_END.search(entry.raw, max(0, len(entry.raw) - 400))
+        return (float(m[1]), True) if m else None
+    found = duration_of(entry.message)
+    if found is not None:
+        return found, True
+    for name, value in fields.items():
+        if isinstance(value, bool) or not isinstance(value, int | float | str):
+            continue
+        m = _FIELD.match(str(name).lower()) if len(str(name)) <= 40 else None
+        if m is None:
+            continue
+        unit = m[1]
+        if isinstance(value, str):
+            if (spoken := duration_of(value)) is not None:
+                return spoken, True
+            if not _PLAIN_NUMBER.match(value):
+                continue
+            value = float(value)
+        if unit is None and (str(name).lower() in _NO_DURATION and value > 1e5):
+            continue
+        if 0 <= value < 1e15:
+            return float(value) * _UNITS.get((unit or "s")[0], 1.0), unit is not None
+    return None
+
+
+_PLAIN_NUMBER = re.compile(r"^\d{1,12}(?:\.\d{1,9})?$")
 
 
 def _bucket(seconds: float) -> int:

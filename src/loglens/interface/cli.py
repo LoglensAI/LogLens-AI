@@ -28,6 +28,8 @@ from loglens.detection.filetype import InvalidSourceError
 from loglens.detection.grouping import program
 from loglens.detection.shown import is_shown as _keep_info_anomaly
 from loglens.domain.errors import LogLensError
+from loglens.domain.incident import assess_incident as _assess_incident
+from loglens.domain.incident import item_level as _incident_level
 from loglens.domain.models import LogEntry
 from loglens.domain.severity import (
     get_severity,
@@ -126,8 +128,11 @@ if TYPE_CHECKING:
     from loglens.application.problems import (
         SESSION,
         Problem,
+        clock_of,
+        in_order,
         is_failure,
         left_out,
+        merge,
         problems_of,
         remember,
     )
@@ -150,8 +155,11 @@ def _load():
     from loglens.application.problems import (  # noqa: F401
         SESSION,
         Problem,
+        clock_of,
+        in_order,
         is_failure,
         left_out,
+        merge,
         problems_of,
         remember,
         same_text,
@@ -254,39 +262,6 @@ _FAIL_ON_RANK = {
 }
 
 
-# Severities that, on their own, indicate a real incident.
-_INCIDENT_CRIT_LEVELS = {"EMERGENCY", "ALERT", "FATAL", "CRITICAL"}
-_INCIDENT_SEVERE_RATIO = 0.30  # fraction of parsed lines that are severe → burst
-_INCIDENT_BURST_FAMILIES = 5  # this many critical families → clear burst
-
-
-def _assess_incident(
-    items: list[dict[str, Any]], lines_parsed: int
-) -> tuple[bool, float, list[str]]:
-    crit = [it for it in items if str(it.get("level", "")).upper() in _INCIDENT_CRIT_LEVELS]
-    errs = [it for it in items if str(it.get("level", "")).upper() in ("ERROR",)]
-    severe_lines = sum(int(it.get("count", 1) or 1) for it in (*crit, *errs))
-    ratio = (severe_lines / lines_parsed) if lines_parsed else 0.0
-    max_score = max((float(it.get("score", 0) or 0) for it in items), default=0.0)
-
-    incident = False
-    score = 0.0
-    reasons: list[str] = []
-    if crit:
-        incident = True
-        reasons.append(f"{len(crit)} fatal problem{'' if len(crit) == 1 else 's'}")
-        score = max(score, min(1.0, 0.6 + 0.04 * len(crit)))
-    if ratio >= _INCIDENT_SEVERE_RATIO:
-        incident = True
-        reasons.append(f"{ratio * 100:.0f}% of all lines are errors")
-        score = max(score, min(1.0, 0.3 + ratio))
-    if len(crit) >= _INCIDENT_BURST_FAMILIES:
-        score = max(score, 0.85)
-    if incident:
-        score = max(score, max_score)
-    return incident, round(min(1.0, score), 4), reasons
-
-
 def _template_id(template: str) -> str:
     """Stable short id for a template/family, so tooling can join across runs."""
     import hashlib
@@ -326,7 +301,7 @@ async def _collect_entries(
     ``(entries, line_count, fmt, confidence, layout)``.
     """
     from loglens.detection.fastparse import FastParser
-    from loglens.detection.parser import _MAX_CONTINUATION, attach_continuation, is_continuation
+    from loglens.detection.parser import Together
     from loglens.detection.run import no_gc
 
     line_count = 0
@@ -335,21 +310,21 @@ async def _collect_entries(
     fmt: str | None = None
     confidence = 0.0
     layout: dict[str, Any] = {}
-    run = 0  # continuation lines attached to the current entry
+    together = Together("PLAINTEXT")
     read = FastParser("PLAINTEXT").parse
 
     def _add(raw_line: str) -> None:
         # Stack frames and exception lines join the entry they belong to, so an
         # ERROR keeps its trace and frames don't become separate INFO entries.
-        nonlocal run, read
-        if entries and run < _MAX_CONTINUATION and is_continuation(raw_line):
-            attach_continuation(entries[-1], raw_line, into_message=False)
-            run += 1
+        # A crash that no line announces gets an entry of its own.
+        taken = together.take(raw_line)
+        if taken is True:
             return
-        e = read(raw_line)
+        e = taken or read(raw_line)
         if e is not None:
             entries.append(e)
-            run = 0
+            if e is not taken:
+                together.new(e)
 
     with no_gc():
         async for line in stream_lines(source):
@@ -358,7 +333,7 @@ async def _collect_entries(
                 sample_buf.append(line)
                 if len(sample_buf) >= sniff_n:
                     fmt, confidence, layout = sniff_format(sample_buf)
-                    read = FastParser(fmt, layout).parse
+                    read, together = FastParser(fmt, layout).parse, Together(fmt)
                     for buffered in sample_buf:
                         _add(buffered)
                     sample_buf = []
@@ -367,7 +342,7 @@ async def _collect_entries(
 
         if fmt is None:  # source smaller than the sniff window
             fmt, confidence, layout = sniff_format(sample_buf)
-            read = FastParser(fmt, layout).parse
+            read, together = FastParser(fmt, layout).parse, Together(fmt)
             for buffered in sample_buf:
                 _add(buffered)
 
@@ -380,6 +355,56 @@ def _facts_of(members: Sequence[Any], g: Any) -> dict[str, Any]:
     texts = [getattr(m, "raw", "") or "" for m in list(members)[:20]]
     text = next((t for t in texts if "\n" in t), "") or g.sample
     return facts(text, g.sample, g.level)
+
+
+async def _as_file(source: str) -> str:
+    """What comes through a pipe or from an address, in a file: turbo reads several places at once."""
+    import tempfile
+
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".log", delete=False) as f:
+        async for line in stream_lines(source):
+            f.write(line + "\n")
+    return f.name
+
+
+def _item_without_lines(a: Any) -> dict[str, Any]:
+    """A problem of a quick scan or of a scan in parts: these know no numbers of lines."""
+    from loglens.detection.diagnosis import diagnose
+
+    _d = diagnose(a.sample, [], level=a.level)
+    return {
+        "id": _template_id(getattr(a, "template", "") or a.sample),
+        "template_id": _template_id(getattr(a, "template", "") or a.sample),
+        "template": getattr(a, "template", ""),
+        "level": a.level,
+        "service": a.service,
+        "score": round(a.score, 4),
+        "count": a.count,
+        "first_seen": getattr(a, "first_seen", None),
+        "last_seen": getattr(a, "last_seen", None),
+        "line_numbers": [],
+        "sample_lines": [a.sample],
+        "message": a.sample,
+        "calibrated_p": None,
+        # turbo skips embeddings + component detectors, so sub-scores aren't
+        # computed here; keys stay present (zeros / null) for schema parity.
+        "scores": {"N": 0.0, "B": 0.0, "P": 0.0, "C": 0.0, "S": 0.0, "R": None},
+        "impact": _d.impact,
+        "trace_kind": _d.trace_kind,
+        "origin": _d.origin,
+        "origin_detail": _d.origin_detail,
+        **_facts_of([a], a),
+        "confidence": None,
+        "r_value": None,
+        "r_status": "unknown",
+        "r_features_used": [],
+        "r_applied": False,
+        "provisional": False,
+        "retracted": False,
+        "incident_id": None,
+        "reasons": list(a.reasons or []),
+        "detector_votes": {},
+    }
 
 
 def _family_item(
@@ -473,7 +498,7 @@ def _build_incidents(source: str, items: list[dict[str, Any]]) -> list[dict[str,
     fams = [
         Family(
             template_id=it.get("template_id", ""),
-            level=it.get("level", ""),
+            level=_incident_level(it),
             service=it.get("service", ""),
             count=int(it.get("count", 1)),
             first_dt=parse_ts(it.get("first_seen") or ""),
@@ -535,8 +560,12 @@ def _emit_json(
     incident: bool,  # kept for signature stability; recomputed from items below
     items: list[dict[str, Any]],
     alert_budget: float = 5.0,
+    *,
+    coverage: dict[str, Any] | None = None,
 ) -> None:
     """Print a machine-readable analysis result to stdout (for CI/CD)."""
+    for item in items:
+        item["incident_level"] = _incident_level(item)
     is_incident, incident_score, incident_reasons = _assess_incident(items, lines_parsed)
 
     # Incident grouping (D13): cluster the severe families into distinct incidents by
@@ -549,6 +578,7 @@ def _emit_json(
         "version": __version__,
         "source": source,
         "mode": mode,
+        "coverage": coverage or {"scope": "full_detector", "complete": True},
         "lines_read": lines_read,
         "lines_parsed": lines_parsed,
         "incident": is_incident,
@@ -674,6 +704,14 @@ def _report_error(msg: str, as_json: bool) -> None:
         console.print(f"[bold red][LogLens][/bold red] {msg}")
 
 
+def _gate(fail_on: str, items: list[dict[str, Any]], usual: Sequence[Any] = ()) -> None:
+    """``usual``: errors that are not told as problems because this log is full of them. For a
+    pipeline that must not let an error through they count: a build that failed 200 times is no
+    good build. What a person called fine is not among them."""
+    more = [] if fail_on.strip().lower() == "any" else [{"level": p.level} for p in usual]
+    _apply_fail_on(fail_on, [*items, *more])
+
+
 def _apply_fail_on(fail_on: str, items: list[dict[str, Any]]) -> None:
     """Exit non-zero if any anomaly meets/exceeds the --fail-on severity.
 
@@ -694,13 +732,14 @@ def _apply_fail_on(fail_on: str, items: list[dict[str, Any]]) -> None:
         return
     if key == "any":
         tripped = len(items) > 0
-        worst = "any anomaly"
+        worst = f"{len(items)} problem{'' if len(items) == 1 else 's'}"
     else:
-        breaching = [it for it in items if get_severity(str(it.get("level", ""))) <= threshold]
+        breaching = [it for it in items if get_severity(_incident_level(it)) <= threshold]
         tripped = len(breaching) > 0
-        worst = f"{len(breaching)} anomaly(ies) at or above {key.upper()}"
+        kinds = "1 problem is" if len(breaching) == 1 else f"{len(breaching)} problems are"
+        worst = f"{kinds} {key.upper()} or worse"
     if tripped:
-        console.print(f"[bold red][LogLens][/bold red] fail-on tripped: {worst} 🚨", style="red")
+        console.print(f"[bold red]Stopped by --fail-on {key}[/bold red]: {worst}. Exit code 2.")
         raise typer.Exit(code=2)
 
 
@@ -769,11 +808,12 @@ def _do_rca(rca_input, scores, reasons, source, provider, llm_model, api_key, rc
         return None
 
 
-def _write_html(html_out, source, total_lines, anomalies, rca_result=None, scores=None):
-    level_counts: dict = {}
-    for a in anomalies:
-        lvl = a.level.upper()
-        level_counts[lvl] = level_counts.get(lvl, 0) + 1
+def _write_html(
+    html_out, source, total_lines, problems, rca_result=None, *, usual=(), note="", span=None,
+    days=False,
+):  # fmt: skip
+    from loglens.application.words import clean, essence, rows_for_page
+
     rca_md = rca_result.report if rca_result else None
     rca_meta = (
         {
@@ -787,15 +827,26 @@ def _write_html(html_out, source, total_lines, anomalies, rca_result=None, score
     html_doc = render_html_report(
         source=source,
         total_lines=total_lines,
-        anomalies=anomalies,
-        level_counts=level_counts,
         rca_markdown=rca_md,
         rca_meta=rca_meta,
-        scores=scores,
+        problems=rows_for_page(problems, days),
+        usual=[
+            (
+                p.count,
+                " ".join(
+                    x
+                    for x in ("" if p.service == "unknown" else p.service, essence(clean(p.text)))
+                    if x
+                ),
+            )
+            for p in usual
+        ],
+        note=note,
+        span=span,
     )
     with open(html_out, "w", encoding="utf-8") as f:
         f.write(html_doc)
-    console.print(f"HTML report saved: [green]{html_out}[/green]")
+    Console(stderr=True).print(f"HTML report saved: [green]{_esc(html_out)}[/green]")
 
 
 def _build_info() -> dict[str, str]:
@@ -960,6 +1011,35 @@ def _from_epoch(seconds: float | None) -> datetime | None:
     return None if seconds is None else datetime.fromtimestamp(seconds, timezone.utc)
 
 
+def _problems_in(result: dict) -> list[Any]:
+    return [
+        Problem(
+            str(f.get("level", "")), str(f.get("sample", "")), int(f.get("count", 1)),
+            ", ".join(f.get("services", []))[:24], score=float(f.get("score", 0.0)),
+            reasons=list(f.get("reasons", [])),
+            first=_from_epoch(f.get("first_epoch")), last=_from_epoch(f.get("last_epoch")),
+        )
+        for f in result["families"]
+    ]  # fmt: skip
+
+
+def _usual_in(result: dict) -> list[Any]:
+    return [Problem(c["level"], c["sample"], c["count"], c["service"]) for c in result["constant"]]
+
+
+def _items_of(result: dict) -> list[dict[str, Any]]:
+    from types import SimpleNamespace
+
+    return [
+        _item_without_lines(SimpleNamespace(
+            template=f["template"], sample=f["sample"], level=f["level"], score=f["score"], count=f["count"],
+            service=", ".join(f["services"]), reasons=f["reasons"],
+            first_seen=f["first_ts"] or None, last_seen=f["last_ts"] or None,
+        ))
+        for f in result["families"]
+    ]  # fmt: skip
+
+
 def _run_parallel(
     source: str,
     *,
@@ -974,7 +1054,13 @@ def _run_parallel(
     learn: bool = True,
     profile: str = "",
     state_dir: str = "",
+    html_out: str = "",
+    fail_on: str = "",
+    own_format: bool = True,
+    alert_budget: float = 5.0,
 ) -> None:
+    """``own_format``: it was asked for with --parallel, so JSON has the form of that. When the size
+    of the file alone led here, the output is that of any other analysis."""
     import time as _time
 
     from rich.progress import (
@@ -1037,9 +1123,16 @@ def _run_parallel(
                 break
             nw = max(1, nw // 2)
         result["elapsed_seconds"] = round(_time.perf_counter() - started, 3)
-        typer.echo(json.dumps(result, indent=2, sort_keys=True))
-        if _total_failure(result):
+        if own_format or result["faulted_slices"]:
+            typer.echo(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            _emit_json(source, mode, result["lines_read"], result["lines_parsed"], False, _items_of(result), alert_budget, coverage={"scope": "per_slice_detector", "complete": True, "approximate": True})  # fmt: skip
+        if result["faulted_slices"]:
+            # The result can still be useful, but must not pass a CI gate.
             raise typer.Exit(code=1)
+        if html_out:
+            _write_html(html_out, source, result["lines_parsed"], in_order(merge(_problems_in(result)), sort_by), usual=_usual_in(result), note="Per-slice analysis; results are approximate.")  # fmt: skip
+        _gate(fail_on, _items_of(result), _usual_in(result))
         return
 
     nw = pw
@@ -1099,24 +1192,21 @@ def _run_parallel(
         )
     _warn_model_found_nothing(model, result["family_count"])
     incident, _score, why = _assess_incident(result["families"], result["lines_parsed"])
-    problems = [
-        Problem(
-            str(f.get("level", "")), str(f.get("sample", "")), int(f.get("count", 1)),
-            ", ".join(f.get("services", []))[:24], score=float(f.get("score", 0.0)),
-            reasons=list(f.get("reasons", [])),
-            first=_from_epoch(f.get("first_epoch")), last=_from_epoch(f.get("last_epoch")),
-        )
-        for f in result["families"]
-    ]  # fmt: skip
+    problems = _problems_in(result)
     if learn:
         _note_reported(problems)
-    show_report(
+    shown = show_report(
         console, problems,
         order=sort_by,
         lines=result["lines_parsed"], limit=result.get("display_limit", limit),
         note=f"Incident: {'; '.join(why)}" if incident else "",
-        always=[Problem(c["level"], c["sample"], c["count"], c["service"]) for c in result["constant"]],
+        always=_usual_in(result),
     )  # fmt: skip
+    if html_out:
+        _write_html(
+            html_out, source, result["lines_parsed"], shown, usual=_usual_in(result),
+            note=" ".join(x for x in (f"Incident: {'; '.join(why)}" if incident else "", "Per-slice analysis; results are approximate.", "Incomplete scan: problems may be missing." if result["faulted_slices"] else "") if x),
+        )  # fmt: skip
     _detail("Every part was judged on its own; --no-auto-scale judges the file as a whole.")
 
     try:
@@ -1134,6 +1224,9 @@ def _run_parallel(
         f"✓ completed in [bold]{_time.perf_counter() - started:.2f}s[/bold]",
         highlight=False,
     )
+    if result["faulted_slices"]:
+        raise typer.Exit(code=1)
+    _gate(fail_on, _items_of(result), _usual_in(result))
 
 
 @app.command()
@@ -1144,7 +1237,7 @@ def analyze(
     source: str = typer.Option(
         "",
         "--source",
-        help="Alternative log source path, URL, or '-' for stdin; takes precedence over PATH.",
+        help="Another way to name the log.",
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Only read it, and say what it is."),
     verbose: bool = typer.Option(
@@ -1154,10 +1247,15 @@ def analyze(
         0,
         "--workers",
         min=0,
-        help="Parallel workers for the scan (0 = auto: cgroup/affinity-aware, leaves CPU "
-        "headroom free). Explicit value overrides the auto budget.",
+        help="How many processes at the same time. 0: as many as leave the computer usable.",
+        rich_help_panel="For big or difficult logs",
     ),
-    deep: bool = typer.Option(False, "--deep", help="Use neural embeddings (accurate, slower)"),
+    deep: bool = typer.Option(
+        False,
+        "--deep",
+        help="Also compare what lines mean, with a neural network on this computer (slower; needs loglensai\\[deep]).",
+        rich_help_panel="For big or difficult logs",
+    ),
     limit: int = typer.Option(20, "--limit", min=1, help="Show at most this many problems."),
     sort_by: str = typer.Option(
         "severity",
@@ -1167,43 +1265,45 @@ def analyze(
     turbo: bool = typer.Option(
         False,
         "--turbo",
-        help="Fast multiprocess scan for huge files (byte-range + template dedup, skips embeddings)",
+        help="A quick look at a huge file: by words, level and how rare a line is. Slow requests, password attacks and jobs that stopped are not looked for.",
+        rich_help_panel="For big or difficult logs",
     ),
     parallel: bool = typer.Option(
         False,
         "--parallel",
-        help="Run the FULL detector on byte-range slices across cores, then merge "
-        "(progress bar + ETA). Fast on huge files; results are per-slice approximate "
-        "(like --turbo), not identical to a whole-file run. Honours --workers / --headroom.",
+        help="Look at the file in parts, on several cores. LogLens does this by itself above 500,000 lines.",
+        rich_help_panel="For big or difficult logs",
     ),
     auto_scale: bool = typer.Option(
         True,
         "--auto-scale/--no-auto-scale",
-        help="Auto-distribute load: a very large file is switched to the fast parallel "
-        "scan by itself, leaving CPU headroom free. --no-auto-scale forces the exact pipeline.",
+        help="A very big file is looked at in parts. --no-auto-scale: always as a whole.",
+        rich_help_panel="For big or difficult logs",
     ),
     headroom: int = typer.Option(
         -1,
         "--headroom",
-        help="CPU cores to leave free for your other work when auto-scaling "
-        "(default: about a quarter, at least 1).",
+        help="Processor cores to leave free (default: about a quarter, at least 1).",
+        rich_help_panel="For big or difficult logs",
     ),
     max_exact_lines: int = typer.Option(
         0,
         "--max-exact-lines",
-        help="Line estimate above which auto-scale switches a single file to the fast "
-        "parallel scan (0 = default 500k).",
+        help="From so many lines on a file is looked at in parts (0: 500,000).",
+        rich_help_panel="For big or difficult logs",
     ),
     explain: bool = typer.Option(
         False,
         "--explain",
-        help="Show scored entries with score and reasons for debugging near-misses.",
+        help="Show the lines with the highest scores and why, also those that were not told.",
+        rich_help_panel="For big or difficult logs",
     ),
     explain_top: int = typer.Option(
         10,
         "--explain-top",
         min=1,
-        help="Maximum scored entries to show with --explain (default: 10).",
+        help="How many lines --explain shows.",
+        rich_help_panel="For big or difficult logs",
     ),
     model: str = typer.Option(
         "",
@@ -1216,71 +1316,88 @@ def analyze(
     rca: bool = typer.Option(
         False,
         "--rca",
-        help="AI root-cause analysis of detected anomalies (requires LLM key: openai | azure | groq)",
+        help="Let a language model write what the root cause may be. It gets the problems, with secrets masked, and never the log.",
+        rich_help_panel="With a language model",
     ),
     provider: str = typer.Option(
-        "", "--provider", help="LLM provider: openai | azure | groq (or env LOGLENS_LLM_PROVIDER)"
+        "",
+        "--provider",
+        help="openai, azure or groq (or LOGLENS_LLM_PROVIDER).",
+        rich_help_panel="With a language model",
     ),
     llm_model: str = typer.Option(
-        "", "--llm-model", help="LLM model / Azure deployment name (or env LOGLENS_LLM_MODEL)"
+        "",
+        "--llm-model",
+        help="Name of the model, or of the deployment at Azure (or LOGLENS_LLM_MODEL).",
+        rich_help_panel="With a language model",
     ),
     api_key: str = typer.Option(
-        "", "--api-key", help="LLM API key (prefer env LOGLENS_LLM_API_KEY)"
+        "",
+        "--api-key",
+        help="Better: LOGLENS_LLM_API_KEY, so that the key is in no list of processes.",
+        rich_help_panel="With a language model",
     ),
     rca_out: str = typer.Option(
-        "", "--rca-out", help="Save the RCA report to a markdown file (e.g. rca_report.md)"
+        "",
+        "--rca-out",
+        help="Write what the model said to this Markdown file.",
+        rich_help_panel="With a language model",
     ),
     html_out: str = typer.Option(
-        "",
-        "--html",
-        help="Save a standalone HTML report (e.g. report.html). Includes RCA if --rca is set.",
+        "", "--html", help="Write a report to share, as one HTML file.", rich_help_panel="Output"
+    ),
+    as_json_: bool = typer.Option(
+        False, "--json", help="The same as --format json.", rich_help_panel="Output"
     ),
     output_format: str = typer.Option(
-        "terminal",
-        "--format",
-        help="Output format: terminal (default) | json. Use json for CI/CD (machine-readable).",
+        "terminal", "--format", help="terminal, or json for scripts.", rich_help_panel="Output"
     ),
     fail_on: str = typer.Option(
         "",
         "--fail-on",
-        help="Exit non-zero (code 2) if any anomaly is this severity or worse: "
-        "critical | error | warning | fatal | any. For gating CI/CD builds.",
+        help="Exit with code 2 if there is a problem of this level or worse: critical, error, warning or any. For pipelines.",
+        rich_help_panel="Output",
     ),
     seed: int = typer.Option(
         0,
         "--seed",
-        help="Random seed for reproducible runs — same input + same seed → identical output.",
+        help="Start of the random numbers. The same log gives the same result in any case.",
+        rich_help_panel="For big or difficult logs",
     ),
     learn: bool = typer.Option(
         True,
         "--learn/--no-learn",
-        help="Remember this source's normal baseline and improve on every run "
-        "(zero-touch self-learning). --no-learn scores cold and writes nothing.",
+        help="Remember what is normal in this log, to tell next time what is new. --no-learn: write nothing.",
     ),
     profile: str = typer.Option(
-        "", "--profile", help="Name the learned baseline (else it's keyed to the source path)."
+        "",
+        "--profile",
+        help="A name for what is remembered (default: the path of the log).",
+        rich_help_panel="For big or difficult logs",
     ),
     state_dir: str = typer.Option(
-        "", "--state-dir", help="Where baselines are stored (default: ~/.loglens/baselines)."
+        "",
+        "--state-dir",
+        help="Folder for what is remembered (default: ~/.loglens/baselines).",
+        rich_help_panel="For big or difficult logs",
     ),
     alert_budget: float = typer.Option(
         5.0,
         "--alert-budget",
-        help="Target alerts/day/service for the calibrated budget report (default 5). Report-only.",
+        help="For JSON: so many alerts a day and program would be fine. Is it more?",
+        rich_help_panel="For big or difficult logs",
     ),
     max_cluster_groups: str = typer.Option(
         "",
         "--max-cluster-groups",
-        help="Skip template clustering above this many distinct templates (default 40000; "
-        "'auto' scales with free RAM). Higher = fuller analysis of very high-cardinality "
-        "logs, more time/memory. Env: LOGLENS_MAX_CLUSTER_GROUPS.",
+        help="Above so many different kinds of lines they are not compared with each other (default 40,000; auto: by memory).",
+        rich_help_panel="For big or difficult logs",
     ),
     max_synonym_vocab: str = typer.Option(
         "",
         "--max-synonym-vocab",
-        help="Only search the N most frequent tokens for learned synonyms (default 2000). "
-        "Higher = more synonym merges on huge vocabularies, slower. "
-        "Env: LOGLENS_MAX_SYNONYM_VOCAB.",
+        help="How many words are looked at for other words with the same meaning (default 2,000).",
+        rich_help_panel="For big or difficult logs",
     ),
 ):
     """Find what is wrong in a log: every problem once, the worst first.
@@ -1288,6 +1405,8 @@ def analyze(
     Example: loglens analyze app.log
     In a pipeline: loglens analyze build.log --fail-on error
     """
+    if as_json_:
+        output_format = "json"
     _validate_analyze_options(sort_by, output_format, fail_on)
     if provider:
         from loglens.infrastructure.llm.config import SUPPORTED_PROVIDERS
@@ -1352,7 +1471,8 @@ def analyze(
     use_turbo = turbo
     use_parallel = parallel
     eff_workers = workers
-    if auto_scale and not turbo and not parallel and _is_local_file(source):
+    # A language model and --explain need the lines, which a scan in parts does not keep.
+    if auto_scale and not (turbo or parallel or rca or explain) and _is_local_file(source):
         from loglens.application.autoscale import plan_for_file
 
         plan = plan_for_file(
@@ -1389,6 +1509,10 @@ def analyze(
             learn=learn,
             profile=profile,
             state_dir=state_dir,
+            html_out=html_out,
+            fail_on=fail_on,
+            own_format=parallel,
+            alert_budget=alert_budget,
         )
         return
 
@@ -1398,21 +1522,25 @@ def analyze(
             _detail(f"\nSource: [yellow]{source}[/yellow]")
             _detail(
                 "Mode: [bold magenta]⚡ Turbo (parallel scan)[/bold magenta] "
-                "[dim]— unsupervised; signals: frequency + severity + keywords "
-                "(skips embeddings, timing & the model)[/dim]"
+                "[dim]— template scan, bounded temporal analysis; skips embeddings and trained models[/dim]"
             )
             loop = asyncio.get_running_loop()
             _known = _learned_without_lines(source, profile, state_dir) if learn else None
-            with console.status("[bold magenta]⚡ Turbo scanning…[/bold magenta]", spinner="dots"):
-                res = await loop.run_in_executor(
-                    None,
-                    functools.partial(
-                        turbo_scan,
-                        source,
-                        workers=(eff_workers if eff_workers else None),
-                        known=_known,
-                    ),
-                )
+            copied = "" if _is_local_file(source) else await _as_file(source)
+            try:
+                with console.status("[magenta]⚡ Turbo scanning…[/magenta]", spinner="dots"):
+                    res = await loop.run_in_executor(
+                        None,
+                        functools.partial(
+                            turbo_scan,
+                            copied or source,
+                            workers=(eff_workers if eff_workers else None),
+                            known=_known,
+                        ),
+                    )
+            finally:
+                if copied:
+                    os.unlink(copied)
             _detail(f"Workers: [bold]{res.workers}[/bold]")
             _detail(
                 f"Lines: [bold]{res.parsed_lines:,}[/bold] parsed "
@@ -1424,31 +1552,40 @@ def analyze(
             )
             anomalies = res.anomalies()
             _assess_items = [
-                {"level": a.level, "count": a.count, "score": a.score} for a in anomalies
+                {"level": a.level, "count": a.count, "score": a.score, "message": a.sample}
+                for a in anomalies
             ]
             is_incident, inc_score, inc_reasons = _assess_incident(_assess_items, res.parsed_lines)
-            _detail(
-                "A quick scan by words, level and rarity; without --turbo LogLens looks closer."
+            limitations = ["embeddings", "general numeric parameter detection", "trained model"]
+            if not res.temporal_checked:
+                limitations.append("whole-log temporal signals")
+            warning = (
+                "Turbo did not evaluate: "
+                + ", ".join(limitations)
+                + ". Use fast/parallel for comprehensive analysis."
             )
 
-            if not as_json:
-                show_report(
-                    console,
-                    [
-                        Problem(SESSION if a.sessions else a.level, a.sample, a.count, program(a.service), reasons=list(a.reasons or []), sessions=a.sessions)
-                        for a in anomalies
-                    ],
-                    lines=res.parsed_lines, limit=limit,
+            always = [
+                Problem(t.level, t.sample, t.count, program(t.service))
+                for t in res.templates
+                if not t.is_anomaly() and is_failure(t.level, t.sample, t.template)
+                and not any(r.startswith("state printed") for r in t.reasons)
+            ]  # fmt: skip
+            shown = [
+                Problem(SESSION if a.sessions else a.level, a.sample, a.count, program(a.service), reasons=list(a.reasons or []), sessions=a.sessions)
+                for a in anomalies
+            ]  # fmt: skip
+            if as_json:
+                shown = in_order(merge(shown))
+            else:
+                shown = show_report(
+                    console, shown, lines=res.parsed_lines, limit=limit,
                     note=f"Incident: {'; '.join(inc_reasons)}" if is_incident else "",
-                    always=[
-                        Problem(t.level, t.sample, t.count, program(t.service))
-                        for t in res.templates
-                        if not t.is_anomaly() and is_failure(t.level, t.sample, t.template)
-                        and not any(r.startswith("state printed") for r in t.reasons)
-                    ],
-                    verbose=verbose,
+                    always=always, verbose=verbose,
                 )  # fmt: skip
                 _say_taught(_known, False)
+                # Limits remain visible even for a negative result.
+                console.print(f"[yellow]{warning}[/yellow]")
 
             rca_result = None
             rca_entries = []
@@ -1471,59 +1608,45 @@ def analyze(
                 console.print("[dim]RCA skipped — no anomalies to analyze.[/dim]")
 
             if html_out:
-                turbo_scores = [float(a.score) for a in anomalies] if anomalies else None
                 _write_html(
-                    html_out, source, res.parsed_lines, rca_entries, rca_result, scores=turbo_scores
+                    html_out,
+                    source,
+                    res.parsed_lines,
+                    shown,
+                    rca_result,
+                    usual=always,
+                    note=warning,
                 )
 
             # --- machine-readable output + CI/CD gating ---
             # Turbo is a byte-range/template scan, so it has no per-line numbers;
             # line_numbers[] is intentionally empty here (use fast mode for those).
-            from loglens.detection.diagnosis import diagnose as _diagnose_turbo
-
-            def _turbo_item(a):
-                _d = _diagnose_turbo(a.sample, [], level=a.level)
-                return {
-                    "id": _template_id(getattr(a, "template", "") or a.sample),
-                    "template_id": _template_id(getattr(a, "template", "") or a.sample),
-                    "template": getattr(a, "template", ""),
-                    "level": a.level,
-                    "service": a.service,
-                    "score": round(a.score, 4),
-                    "count": a.count,
-                    "first_seen": None,
-                    "last_seen": None,
-                    "line_numbers": [],
-                    "sample_lines": [a.sample],
-                    "message": a.sample,
-                    "calibrated_p": None,
-                    # turbo skips embeddings + component detectors, so sub-scores aren't
-                    # computed here; keys stay present (zeros / null) for schema parity.
-                    "scores": {"N": 0.0, "B": 0.0, "P": 0.0, "C": 0.0, "S": 0.0, "R": None},
-                    "impact": _d.impact,
-                    "trace_kind": _d.trace_kind,
-                    "origin": _d.origin,
-                    "origin_detail": _d.origin_detail,
-                    **_facts_of([a], a),
-                    "confidence": None,
-                    "r_value": None,
-                    "r_status": "unknown",
-                    "r_features_used": [],
-                    "r_applied": False,
-                    "provisional": False,
-                    "retracted": False,
-                    "incident_id": None,
-                    "reasons": list(a.reasons or []),
-                    "detector_votes": {},
-                }
-
-            turbo_items = [_turbo_item(a) for a in anomalies]
+            turbo_items = [_item_without_lines(a) for a in anomalies]
             if as_json:
                 # incident/score/reasons are recomputed from items inside _emit_json.
                 _emit_json(
-                    source, "turbo", None, res.parsed_lines, False, turbo_items, alert_budget
+                    source,
+                    "turbo",
+                    res.total_lines,
+                    res.parsed_lines,
+                    False,
+                    turbo_items,
+                    alert_budget,
+                    coverage={
+                        "scope": "template_scan",
+                        "complete": True,
+                        "approximate": True,
+                        "temporal_checked": res.temporal_checked,
+                        "critical_gate_complete": False,
+                        "not_evaluated": limitations,
+                    },
                 )
-            _apply_fail_on(fail_on, turbo_items)
+            _gate(fail_on, turbo_items, always)
+            if fail_on.strip().lower() not in ("", "none") and not res.temporal_checked:
+                console.print(
+                    "[yellow]Incomplete temporal coverage: use fast/parallel for the gate. Exit code 3.[/yellow]"
+                )
+                raise typer.Exit(code=3)
             return  # turbo done — skip the classic pipeline
 
         _detail(f"\nSource: [yellow]{source}[/yellow]")
@@ -1640,6 +1763,7 @@ def analyze(
         # --- severity ranking (suppress INFO false positives) ---
         # A trained model has the last word, also about INFO lines.
         filtered_anomalies = [a for a in anomalies if model_path or _keep_info_anomaly(a)]
+        filtered_anomalies += _det.facts
 
         # Sort the *members* (affects which sample/reasons a family shows first).
         if sort_by == "severity":
@@ -1651,7 +1775,10 @@ def analyze(
         # --- Phase 1: template grouping (families, ×N) ---
         groups = group_anomalies(filtered_anomalies)
         incident, inc_score, inc_reasons = _assess_incident(
-            [{"level": g.level, "count": g.count, "score": g.max_score} for g in groups],
+            [
+                {"level": g.level, "count": g.count, "score": g.max_score, "message": g.sample}
+                for g in groups
+            ],
             len(entries),
         )
         _detail(
@@ -1680,12 +1807,24 @@ def analyze(
                 console.print(f"[yellow]What was learned could not be saved:[/yellow] {_esc(_exc)}")
         if learn and problems:
             _note_reported(problems, source)
+        note = f"Incident: {'; '.join(inc_reasons)}" if incident else ""
+        always = [] if model_path else left_out(entries, anomalies)
+        order = sort_by.strip().lower()
+        shown = in_order(merge(problems), order) if as_json else problems
+        ends = [clock_of(t) for e in (entries[0], entries[-1]) if (t := time_of(e)) is not None] if entries else []  # fmt: skip
+        days = len(ends) == 2 and ends[0] // 86_400 != ends[1] // 86_400
         if not as_json:
-            show_report(
-                console, problems, lines=max(line_count, len(entries)), limit=limit, order=sort_by.strip().lower(),
-                note=f"Incident: {'; '.join(inc_reasons)}" if incident else "",
-                always=[] if model_path else left_out(entries, anomalies), verbose=verbose,
-            )  # fmt: skip
+            shown = show_report(
+                console,
+                problems,
+                days=days,
+                lines=max(line_count, len(entries)),
+                limit=limit,
+                order=order,
+                note=note,
+                always=always,
+                verbose=verbose,
+            )
             _say_taught(_known, console.is_terminal and bool(problems))
         _gtimes = {id(g): [time_of(filtered_anomalies[i]) for i in g.indices] for g in groups}
         if groups:
@@ -1707,7 +1846,7 @@ def analyze(
                 budget_per_day=alert_budget,
                 window_seconds=_window,
             )
-            _over = [b for b in _budgets if not b.within_budget]
+            _over = [b for b in _budgets if b.within_budget is False]
             # A daily rate extrapolated from under an hour of log is noise, not a
             # signal; stay quiet (the JSON report still carries the numbers).
             if _window is not None and _window < 3600:
@@ -1746,10 +1885,11 @@ def analyze(
 
         # --- HTML report (Phase 3: with score distribution) ---
         if html_out:
-            entry_scores = [getattr(e, "anomaly_score", 0.0) for e in entries]
             _write_html(
-                html_out, source, len(entries), filtered_anomalies, rca_result, scores=entry_scores
-            )
+                html_out, source, max(line_count, len(entries)), shown, rca_result,
+                usual=always, note=note, span=(min(ends), max(ends)) if len(ends) == 2 else None,
+                days=days,
+            )  # fmt: skip
 
         # --- machine-readable output + CI/CD gating ---
         # Map each entry's identity to its 1-based line number so families can
@@ -1769,7 +1909,7 @@ def analyze(
                 classic_items,
                 alert_budget,
             )
-        _apply_fail_on(fail_on, classic_items)
+        _gate(fail_on, classic_items, always)
 
         if verbose and sample_entry:
             table = Table(title="Sample Parsed Entry")
@@ -1879,6 +2019,7 @@ def explain(
 
     from loglens.application.api import analyze_entries as _analyze_entries
     from loglens.detection.grouping import group_anomalies as _group
+    from loglens.detection.overall import FACT, covered, lasted
     from loglens.detection.routineness import compute_routineness, confidence_label
     from loglens.detection.run import RunConfig
     from loglens.detection.timeutil import (
@@ -1915,7 +2056,12 @@ def explain(
     entries, _line_count, _fmt, _fmt_conf, _layout = asyncio.run(_collect_entries(source))
     res = _analyze_entries(entries, RunConfig(mode="fast"), baseline=_baseline, fmt=_fmt)
     entries = res.entries
-    anoms = list(res.anomalies)
+    # What `analyze` would not show is not a problem here either.
+    told = covered(a.entry for a in res.anomalies)
+    anoms = [
+        a for a in res.anomalies
+        if a.entry is None or (_keep_info_anomaly(a.entry) and id(a.entry) not in told)
+    ]  # fmt: skip
     rmap = compute_routineness(entries, baseline=_baseline)
 
     # --- resolve the time window ------------------------------------------- #
@@ -1923,8 +2069,9 @@ def explain(
     parsed = [(a, d) for a, d in dated if d is not None]
     undated = [a for a, d in dated if d is None]
 
-    newest = max((d for _, d in parsed), default=None)
-    anchor = _dt.datetime.now() if now else newest
+    times = [d for e in entries[-200:] if (d := time_of(e)) is not None]
+    newest = max([d for _, d in parsed] + times, default=None)
+    anchor = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) if now else newest
     win_hi = until_dt or anchor
     win_lo = since_dt or (win_hi - dur if win_hi else None)
 
@@ -1970,12 +2117,18 @@ def explain(
                     return True
         return False
 
+    def _lines_of(a) -> int:
+        """What a whole time of slow requests is about: more than its one line."""
+        return int(((a.entry.metadata.get(FACT) or {}).get("count", 0)) if a.entry is not None else 0)  # fmt: skip
+
     # --- build structured records (used by both terminal + json) ----------- #
     records = []
     for g in groups:
         members = _members(g)
         first_dt, last_dt = _g_times(g)
         rep = max(members, key=lambda m: m.score)  # representative for the trace
+        if rep.entry is not None and FACT in rep.entry.metadata:
+            first_dt, last_dt = lasted(rep.entry)
         frames = (
             reconstruct_trace(entries, rep.index) if getattr(rep, "index", None) is not None else []
         )
@@ -2006,7 +2159,7 @@ def explain(
                 "template_id": _template_id(g.template or g.sample),
                 "message": g.sample,
                 "score": round(g.max_score, 4),
-                "count": g.count,
+                "count": _lines_of(rep) or g.count,
                 "first_seen": first_dt.isoformat() if first_dt else None,
                 "last_seen": last_dt.isoformat() if last_dt else None,
                 "frequency": g.count,
@@ -2798,6 +2951,7 @@ def watch(
 
     stopped_by: list[str] = []
     notices: list[str] = []  # `tail -F` rotation/truncation notes, not log lines
+    ended: list[int] = []  # the exit code, when the program ended by itself
 
     async def _watch():
         # SIGTERM (`kill`, docker stop, systemd, CI timeouts) stops the watch the
@@ -2845,6 +2999,7 @@ def watch(
                 try:
                     line = nxt.result()
                 except StopAsyncIteration:
+                    ended.append(reader.returncode or 0)
                     break
                 nxt = None
                 for a in det.feed(line):
@@ -2875,12 +3030,15 @@ def watch(
 
     for a in det.flush():
         show(a)
+    if ended and ended[0]:
+        show(_died(cmd, ended[0]))
     s = cast("dict[str, Any]", det.summary())
     levels = ", ".join(
         f"{n} {k.lower()}" for k, n in sorted(s["by_level"].items(), key=lambda kv: -kv[1])
     )
     text = f"\n{s['entries']:,} line{'' if s['entries'] == 1 else 's'}, "
-    text += f"{s['anomalies']} told ({levels})" if s["anomalies"] else "nothing unusual"
+    fine = "nothing unusual" if not (ended and ended[0]) else "nothing unusual before its end"
+    text += f"{s['anomalies']} told ({levels})" if s["anomalies"] else fine
     if s["repeats"]:
         text += f", {s['repeats']:,} more lines of the same"
     if notices:
@@ -2921,8 +3079,27 @@ def watch(
     if html_report:
         det.save_html(html_report, rca=rca_result, source_name=cmd)
         console.print(f"HTML report saved to [bold]{html_report}[/bold]")
-    if fail and cmp.worse(bad, told):
+    if (fail and cmp.worse(bad, told)) or (ended and ended[0]):
         raise typer.Exit(code=1)
+
+
+_SIGNALS = {
+    4: "an illegal instruction", 6: "an abort of its own", 7: "a bus error", 8: "a wrong calculation",
+    9: "kill -9; mostly because the memory was full", 11: "a wrong access to memory (segmentation fault)",
+    15: "somebody who stopped it",
+}  # fmt: skip
+
+
+def _died(cmd: str, code: int) -> Any:
+    """The program that was watched ended, and not well. That is worth more than any of its lines."""
+    from loglens.domain.models import Anomaly
+
+    number = -code if code < 0 else code - 128 if 128 < code < 160 else 0
+    why = [f"ended by signal {number}" + (f": {_SIGNALS[number]}" if number in _SIGNALS else "")] if number else []  # fmt: skip
+    return Anomaly(
+        level="CRITICAL" if number != 15 else "WARN", score=0.95, service=cmd.split()[0],
+        message=f"the program ended with exit code {code}", reasons=why,
+    )  # fmt: skip
 
 
 @app.command("analyze-multi")
@@ -3543,6 +3720,8 @@ def main() -> None:
     in-process, so behaviour never regresses.
     """
     argv = sys.argv[1:]
+    if argv in (["--version"], ["-V"]):  # what everybody tries first
+        argv = sys.argv[1:] = ["version"]
     if argv[:1] == ["__seal__"]:  # the standalone build has no Python to run the helper with
         from loglens.infrastructure.seal import main as seal_main
 

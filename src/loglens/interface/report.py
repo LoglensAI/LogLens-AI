@@ -5,32 +5,19 @@ from __future__ import annotations
 import re
 import shutil
 from collections.abc import Sequence
-from datetime import datetime, timedelta
 from typing import Any
 
 from rich.console import Console
 from rich.text import Text
 
 from loglens.application.problems import SESSION, Problem, by_family, in_order, merge
+from loglens.application.words import clean, end_of, essence, when_of
 from loglens.detection.grouping import program
 from loglens.detection.stack import lines_around
 from loglens.detection.timeutil import time_of
 from loglens.domain.models import Anomaly
 from loglens.domain.severity import get_severity
 from loglens.domain.wording import plain
-
-# Time, level and place are on the screen already. The rest of the line is what tells something.
-_STAMP = re.compile(
-    r"^\W{0,2}(?:\d{9,13}\s+\d{4}\.\d\d\.\d\d\s+(\S+)\s+\d{4}-\d\d-\d\d-[\d.]+\s+\1\s+(?:RAS\s+)?"
-    r"|\d{4}[-/]\d\d[-/]\d\d[T ][\d:]{5,8}(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?[^\w\[(<{\"'*/]{1,3}"
-    r"|[A-Z][a-z]{2}\s+\d{1,2}\s+\d\d:\d\d:\d\d\s+)"
-)
-_LEVEL = re.compile(
-    r"^(?:\w+\s+)??\[?(?:FATAL|CRITICAL|ERROR|ERR|SEVERE|WARN|WARNING|INFO|DEBUG|FAILURE)\b\]?[^\w\[(\"'/<{]*"
-)
-# Further lines of an entry, such as its stack trace. `explain` shows them.
-_MORE_LINES = re.compile(r" \| (?=Traceback |File \"|\s*at |Caused by|\.\.\. )")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def style_of(level: str) -> str:
@@ -40,58 +27,15 @@ def style_of(level: str) -> str:
     return "bold red" if severity <= 2 else "red" if severity == 3 else "yellow" if severity == 4 else "cyan"  # fmt: skip
 
 
-def span(seconds: float) -> str:
-    for size, name in ((86_400, "day"), (3_600, "hour"), (60, "minute")):
-        if seconds >= size:
-            n = round(seconds / size)
-            return f"{n} {name}{'s' if n > 1 else ''}"
-    n = max(1, round(seconds))
-    return f"{n} second{'s' if n > 1 else ''}"
-
-
-# "TraceID: 8b51... SpanID: 69f0... Request failed": what happened comes first.
-_IDS_FIRST = re.compile(
-    r"^\[?(?:(?:trace|span|request|req|correlation)[ _-]?id\s{0,3}[:=]\s{0,3}(?:<\w{1,9}>|[\w-]{8,64})[\],;]{0,2}\s{1,3}){1,4}",
-    re.IGNORECASE,
-)
-
-
 def spoken(family: str) -> str:
     """ "thh(<num>):" as a person would write it."""
     return re.sub(r"<\w+>", "…", family).rstrip(":")
 
 
-def clean(text: str) -> str:
-    """No control codes: a log line must not colour, move or clear the screen."""
-    return _CONTROL.sub("", text.replace("\t", " ").replace("\n", " ⏎ "))
-
-
-def essence(text: str) -> str:
-    """The line without its time, level and the ids of the request, if that leaves enough to read."""
-    text = _MORE_LINES.split(text[:4_000], maxsplit=1)[
-        0
-    ]  # a line of a megabyte has its message at the beginning
-    short = _STAMP.sub("", text, count=1)
-    if short != text or text[:1].isupper():
-        short = _LEVEL.sub("", short, count=1)
-    told = _IDS_FIRST.sub("", short, count=1)
-    return told if len(told) >= 8 else short if len(short) >= 8 else text
-
-
-def _when(p: Problem, end: datetime | None) -> str:
-    if p.sessions:
-        often = "1 session" if p.sessions == 1 else f"{p.sessions:,} sessions"
-    else:
-        often = "once" if p.count == 1 else f"{p.count:,} times"
-    if p.last is None:
-        return often
-    if p.first is not None and p.count > 1 and p.last - p.first >= timedelta(seconds=1):
-        often += f" in {span((p.last - p.first).total_seconds())}"
-    day = "" if end is not None and p.last.date() == end.date() else f"{p.last:%d %b} "
-    return f"{often}, {'at' if p.count == 1 else 'last'} {day}{p.last:%H:%M:%S}"
-
-
-def headline(problems: int, new: int, lines: int) -> Text:
+def headline(problems: int, new: int, lines: int, usual: bool = False) -> Text:
+    """``usual``: there are errors, only none that is not always there. No green mark for that."""
+    if not problems and usual:
+        return Text.assemble(("Nothing new", "bold yellow"), f" in {lines:,} lines, but errors that are usual in this log.")  # fmt: skip
     if not problems:
         return Text.assemble(
             ("✓ Nothing unusual", "green"), f" in {lines:,} line{'' if lines == 1 else 's'}."
@@ -106,8 +50,10 @@ def headline(problems: int, new: int, lines: int) -> Text:
 def show(
     out: Console, problems: list[Problem], *, lines: int, limit: int = 20, total: int | None = None,
     note: str = "", order: str = "severity", always: Sequence[Problem] = (), verbose: bool = False,
-) -> None:  # fmt: skip
-    """``problems`` in the order they are to be read; ``total`` if there are more than given."""
+    days: bool = False,
+) -> list[Problem]:  # fmt: skip
+    """``problems`` in the order they are to be read; ``total`` if there are more than given.
+    ``days``: the log covers more than one. Returns them as they were shown: joined, and in order."""
     left_out = 0 if total is None else total - len(problems)
     if left_out <= 0:
         problems = in_order(merge(problems), order)
@@ -115,7 +61,14 @@ def show(
             problems = by_family(problems)
     total = len(problems) + max(0, left_out)
     out.print()
-    out.print(headline(total, sum(p.new for p in problems), lines))
+    out.print(
+        headline(
+            total,
+            sum(p.new for p in problems),
+            lines,
+            any(get_severity(p.level) <= 3 for p in always),
+        )
+    )
     if note:  # counted again: some of them are one problem in this list
         fatal = sum(p.level != SESSION and get_severity(p.level) <= 2 for p in problems)
         note = re.sub(r"\d+ fatal problems?", f"{fatal} fatal problem{'' if fatal == 1 else 's'}", note)  # fmt: skip
@@ -123,9 +76,8 @@ def show(
     if not problems:
         _always(out, always, verbose)
         out.print()
-        return
-    ends = [p.last for p in problems if p.last is not None]
-    end = max(ends) if ends else None
+        return problems
+    end = end_of(problems, days)
     shown = problems[:limit]
     services = [p.service for p in shown if p.service and p.service != "unknown"]
     wide = min(max(map(len, services), default=0), 24)
@@ -143,7 +95,7 @@ def show(
         text = essence(clean(p.text))
         head.append(text if len(text) <= room else text[: room - 1] + "…", style="bold")
         out.print(head, soft_wrap=not out.is_terminal)
-        said = [_when(p, end)]
+        said = [when_of(p, end)]
         if p.variants > 1:
             said.append(f"{p.variants} variants")
         if len(p.hosts) > 1:
@@ -163,6 +115,7 @@ def show(
         out.print()
         _always(out, always, verbose)
     out.print()
+    return problems
 
 
 def _stack(out: Console, p: Problem, indent: int) -> None:
@@ -208,7 +161,7 @@ def _always(out: Console, always: Sequence[Problem], verbose: bool) -> None:
     of = "" if what else " of failures"  # some of them are marked as warnings or information
     out.print(Text(
         f"Not in this list: {n:,} {what}line{'' if n == 1 else 's'} of {kinds:,} "
-        f"kind{'' if kinds == 1 else 's'}{of} that come{'s' if n == 1 else ''} all the time:",
+        f"kind{'' if kinds == 1 else 's'}{of}, as usual in this log:",
         style="dim",
     ))  # fmt: skip
     most = 10 if verbose else 5
@@ -268,7 +221,7 @@ def explain(
         head.append(essence(clean(p.text)), style="bold")
         out.print(head)
         diag, site = r["_diag"], r["_site"]
-        when = Text(_when(p, end))
+        when = Text(when_of(p, end))
         if len(set(r["sparkline"])) > 2:
             when.append(f"  {r['sparkline']}", style="cyan")
         rows = [("When", when)]

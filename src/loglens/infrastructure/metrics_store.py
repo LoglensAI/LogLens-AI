@@ -65,7 +65,7 @@ class MetricsStore:
             )
             self._all.add(db)
             db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA synchronous=FULL")
             self._local.db = db
         return db
 
@@ -100,7 +100,8 @@ class MetricsStore:
                 db.executemany("INSERT OR REPLACE INTO samples VALUES (?, ?, ?)", rows)
                 db.execute("COMMIT")
             except BaseException:
-                db.execute("ROLLBACK")
+                if db.in_transaction:  # when the disk is full, SQLite has done it already
+                    db.execute("ROLLBACK")
                 self._ids.clear()
                 raise
         return len(rows)

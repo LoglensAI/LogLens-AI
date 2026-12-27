@@ -17,7 +17,7 @@ computer. You can repeat it with the commands below.
 | BGL, lines 50,001 to 100,000 of the sample | 0.732 | 1.000 | **0.845** | 0.882 | 0.057 |
 | BGL, lines 1 to 50,000 of the sample | 0.858 | 0.999 | **0.923** | 0.923 | 0.670 |
 | BGL, public 2,000 lines | 0.481 | 1.000 | **0.650** | 0.721 | 0.426 |
-| Thunderbird, 131,704 lines | 0.750 | 0.997 | **0.856** | 0.902 | |
+| Thunderbird, 131,704 lines | 0.750 | 0.997 | **0.856** | 0.896 | |
 | Thunderbird, 131,704 other lines | 0.433 | 0.999 | **0.604** | 0.796 | |
 
 HDFS and Thunderbird are cut from [Loghub](https://github.com/logpai/loghub)'s full logs. HDFS is counted by block, the others by line.
@@ -49,7 +49,7 @@ Real logs of 49 programs: 14 of Loghub (Apache, Hadoop, HPC, Linux, macOS, Windo
 
 | Kinds of problems | Found | Right | F1 | F1 before this round |
 |---|---:|---:|---:|---:|
-| `loglens analyze` | 94.4% | 95.2% | **0.948** | 0.807 |
+| `loglens analyze` | 94.4% | 95.8% | **0.951** | 0.807 |
 | with `--turbo` | 92.9% | 96.9% | **0.949** | 0.820 |
 
 * **Who said what is a problem:** an AI assistant. It read each kind of line, that is the text without numbers, before LogLens was asked. The labels are in [`benchmarks/formats`](../benchmarks/formats):

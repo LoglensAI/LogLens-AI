@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 import zlib
@@ -34,26 +35,29 @@ from importlib.resources import files
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from loglens import _net
+from loglens import _net, _policy, _vault
 from loglens._version import __version__
 from loglens.application import log_api, otel_grpc, pair, rules
 from loglens.application.board import Board, of_events, overview, read_patterns
 from loglens.application.events import EventStore, apps
-from loglens.application.helper import Helper, Looker
+from loglens.application.helper import Helper, Looker, _back, _rows
 from loglens.application.live import LiveDetector
 from loglens.application.models import Follower
+from loglens.application.room import Room
 from loglens.application.telemetry import Metrics, Sample, read_text
 from loglens.detection import otlp
-from loglens.detection.judge import sort_of
+from loglens.detection.judge import TOLD_ANYWAY, sort_of
 from loglens.detection.promql import Engine, PromQLError, Selector, _Parser, parse
 from loglens.detection.snappy import unpack
 from loglens.detection.templates import template_key
 from loglens.detection.trace import extract_frames
+from loglens.domain.incident import effective_level
 from loglens.domain.incoming import read_json
 from loglens.domain.models import Anomaly, LogEntry
 from loglens.domain.pattern import TooMuchWork
-from loglens.domain.redact import redact
+from loglens.domain.redact import is_secret_field, redact
 from loglens.domain.severity import canonical_level, get_severity
+from loglens.infrastructure.detection_spool import DetectionSpool, Ticket
 from loglens.infrastructure.log_block import LEVELS, levels_of
 from loglens.infrastructure.log_store import MAX_BEHIND, LogStore, Query
 from loglens.infrastructure.metrics_store import MetricsStore
@@ -75,6 +79,8 @@ SENDING = (
 COPIED = (*SENDING, "/v1/problems/done", "/v1/fixed")  # what the other server gets too
 _BULK = re.compile(r"(?:/([\w.*-]{1,100}))?/_bulk")
 _JSON = re.compile(r"/api/[\w.-]{1,100}/([\w.-]{1,100})/_(json|multi|bulk)")  # OpenObserve's form
+DETECTION_LAG = 120.0  # reject new ingestion when durable work is this far behind
+WORKER_STALL = 15.0  # readiness fails before the helper IPC deadline
 IDLE_EVERY = 5.0  # seconds
 WAITING = 64 << 20  # bytes of lines that may wait for the detector
 SLOWER = 0.5  # share of that from which senders wait too, each for at most so many seconds:
@@ -83,12 +89,12 @@ SEVERE = {LEVELS.index(x) for x in ("fatal", "error", "warn") if x in LEVELS}
 AT_ONCE = 4 << 20  # and of one program that it gets in one go
 
 
-# In harmless lines too these are worth a look, so they are told whatever the level is.
-SHOWN = ("new", "back", "more", "slower", "stopped", "session", "model", "sign")
-
-
 class Busy(ConnectionError):
     """More comes in than can be stored right now. Whoever sends should wait and send again."""
+
+
+class NotKept(Busy):
+    """The disk is full or broken. Whoever sends should send again later."""
 
 
 class BadRequest(Exception):
@@ -161,8 +167,8 @@ def clean_event(raw: dict[str, Any], now: float) -> dict[str, Any]:
         "cause": _place(raw.get("cause")), "why": _text(raw.get("why")), "stack": stack,
         "steps": [{"place": p, "what": _text(s.get("what"), 300)} for s in _items(raw.get("steps"))[:15]
                   if isinstance(s, dict) and (p := _place(s.get("place")))],
-        "values": {_text(k, 100): _text(v, 300) for k, v in list((values or {}).items())[:20]},
-        "context": {_text(k, 100): _text(v, 300) for k, v in list((context or {}).items())[:20]},
+        "values": {_text(k, 100): "<redacted>" if is_secret_field(str(k)) else _text(v, 300) for k, v in list((values or {}).items())[:20]},
+        "context": {_text(k, 100): "<redacted>" if is_secret_field(str(k)) else _text(v, 300) for k, v in list((context or {}).items())[:20]},
         "breadcrumbs": [_text(b, 300) for b in _items(raw.get("breadcrumbs"))[-20:]],
         "raised_in": _text(raw.get("raised_in"), 200), "how": _text(raw.get("how"), 200),
         "release": _text(raw.get("release"), 100), "environment": _text(raw.get("environment"), 60),
@@ -180,8 +186,8 @@ class Pile:
     in one go, which is much quicker, and no program has to wait for all lines of another one."""
 
     def __init__(self) -> None:
-        self._of: OrderedDict[str, list[bytes]] = OrderedDict()
-        self._bytes = 0
+        self._of: OrderedDict[str, list[tuple[bytes, float, int]]] = OrderedDict()
+        self._bytes = self._lines = 0
         lock = threading.RLock()
         self._news, self._room = threading.Condition(lock), threading.Condition(lock)
 
@@ -189,8 +195,10 @@ class Pile:
         with self._news:
             if self._bytes + len(blob) > (most or WAITING) and self._bytes:
                 return False
-            self._of.setdefault(name, []).append(blob)
+            count = blob.count(b"\n") + 1
+            self._of.setdefault(name, []).append((blob, time.monotonic(), count))
             self._bytes += len(blob)
+            self._lines += count
             self._news.notify()
             return True
 
@@ -205,17 +213,28 @@ class Pile:
                 return None
             name, blobs = self._of.popitem(last=False)
             size = n = 0
-            while n < len(blobs) and (not n or size + len(blobs[n]) <= AT_ONCE):
-                size += len(blobs[n])
+            while n < len(blobs) and (not n or size + len(blobs[n][0]) <= AT_ONCE):
+                size += len(blobs[n][0])
                 n += 1
             if n < len(blobs):
                 self._of[name] = blobs[n:]  # behind the others
             self._bytes -= size
+            self._lines -= sum(x[2] for x in blobs[:n])
             self._room.notify_all()
-            return name, b"\n".join(blobs[:n])
+            return name, b"\n".join(x[0] for x in blobs[:n])
+
+    def wait_for_capacity(self, size: int) -> bool:
+        with self._room:
+            return self._room.wait_for(lambda: self._bytes + size <= max(WAITING, size), PAUSE)
+
+    def snapshot(self) -> tuple[int, int, float]:
+        with self._news:
+            oldest = min((items[0][1] for items in self._of.values()), default=time.monotonic())
+            return self._bytes, self._lines, max(0.0, time.monotonic() - oldest)
 
     def empty(self) -> bool:
-        return not self._of
+        with self._news:
+            return not self._of
 
 
 class Collector:
@@ -232,12 +251,25 @@ class Collector:
         self.store, self.logs = store, logs
         self.on_error, self.on_anomaly = on_error, on_anomaly
         self.on_note = on_note or (lambda text: logger.warning("%s", text))
-        self._how = {"models": list(models), "by_name": by_name, "remember": remember}
+        self._how: dict[str, Any] = {
+            "models": list(models),
+            "by_name": by_name,
+            "remember": remember,
+        }
         self._looker = Looker(list(models), by_name, remember)
         self._models = Follower(models, by_name=by_name) if models or by_name else None
         self._looked = time.monotonic()
         self._waiting = Pile()
+        self._admission = threading.RLock()
+        self._inflight = 0
+        self._spool: DetectionSpool | None = None
+        self._worker_started = 0.0
+        self._worker_error = ""
+        self.alert_health: Callable[[], str] = lambda: ""
         self.looking = False  # does ``work`` run?
+        self.require_worker = (
+            False  # managed servers require an active detector before accepting logs
+        )
         self.skipped = 0  # lines that were stored but not looked at, because too many came
         self.metrics = Metrics(job="loglens")
         self.per_app: dict[str, Metrics] = {}
@@ -248,6 +280,37 @@ class Collector:
         self.pair: pair.Pair | None = None  # the other server, when there are two
         self._copy = threading.local()  # what is known about the copy that is being applied
         self.rules: Callable[[str], dict[str, Any]] | None = None  # what the alert rules say
+        self.room = Room(logs.folder if logs is not None else ".", self.on_note, self.on_note)
+
+    def enable_durable_detection(self) -> None:
+        """Called before starting HTTP listeners or followers in managed serve."""
+        if self.logs is None:
+            return
+        if self.board.load_error is not None:
+            raise _vault.VaultError("cannot open saved incidents") from self.board.load_error
+        _vault.encrypt(b"", "detection key check")
+        self.logs.validate_keys()
+        self._how["durable"] = True
+        self._looker = Looker(**self._how)
+        self._spool = DetectionSpool(_vault.home() / "detection-pending", WAITING)
+        _, pending, _ = self._spool.snapshot()
+        self.metrics.count("loglens_detection_recovered", pending)
+
+    def close_detection(self) -> None:
+        if self._spool is not None:
+            self._spool.close()
+
+    def detection_health(self) -> str:
+        if self.require_worker and not self.looking:
+            return "detection worker is unavailable"
+        if self._worker_error:
+            return self._worker_error
+        started = self._worker_started
+        if started and time.monotonic() - started > WORKER_STALL:
+            return "detection worker has stopped making progress"
+        if self._spool is not None and self._spool.snapshot()[2] > DETECTION_LAG:
+            return "durable detection backlog exceeds the readiness lag limit"
+        return ""
 
     def now(self) -> float:
         """When this came: for a copy, when it came to the other server."""
@@ -281,14 +344,17 @@ class Collector:
             elif path == "piece" and self.logs is not None:
                 self.check_room()
                 name, _m = self.app(str(r.head["app"]))
-                self.logs.append_blob(
-                    name, *pair.read_lines(r.body, int(r.head["n"]), 4 * MAX_BODY)
-                )
+                piece = pair.read_lines(r.body, int(r.head["n"]), 4 * MAX_BODY)
+                self.logs.append_blob(name, *piece)
             elif path == "samples":
                 rows = json.loads(zlib.decompressobj().decompress(r.body, 4 * MAX_BODY))
                 self.store.append((str(a), dict(b), float(c), float(d)) for a, b, c, d in rows)
             elif path != "nothing":
                 answer(r)
+        except (OSError, sqlite3.Error) as exc:
+            if isinstance(exc, Busy) or not self.room.lost(exc):
+                raise
+            raise NotKept(f"This was not kept: {self.room.why}. Send it again later.") from exc
         finally:
             self._copy.when, self._copy.old = None, False
 
@@ -333,8 +399,10 @@ class Collector:
     def _tell(self, name: str, metrics: Metrics, found: list[Anomaly]) -> None:
         for a in found:
             metrics.count("loglens_anomalies", level=a.level.upper(), why=sort_of(a.reasons))
-            if get_severity(a.level) <= 4 or sort_of(a.reasons) in SHOWN:
+            if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY:
                 self.board.add(name, a)
+                if self._spool is not None:
+                    self.board.save(force=True, strict=True)
             if self.on_anomaly is not None:
                 self._aloud(partial(self.on_anomaly, name, a))
 
@@ -342,34 +410,97 @@ class Collector:
 
     def lines(self, app: str, lines: list[bytes], times: list[float]) -> int:
         """Store lines at once; look at them a moment later, in :meth:`work`."""
-        self.check_room()
-        return self.keep(app, lines, times)
+        return self.keep_batches({app: (lines, times)})
+
+    def keep_batches(self, batches: log_api.Batches) -> int:
+        """Admit a complete request before writing any of it. Do not acknowledge
+        detector overload by silently discarding part of the request."""
+        size = sum(sum(map(len, lines)) + max(0, len(lines) - 1) for lines, _ in batches.values())
+        with self._admission:
+            self.check_room()
+            if self._spool is not None:
+                if size > WAITING or not self._spool.wait_for_capacity(size, PAUSE):
+                    self.metrics.count("loglens_ingest_backpressure")
+                    raise Busy(
+                        "LogLens is behind with durable detection. Send this again in a moment."
+                    )
+            elif self.looking and not getattr(self._copy, "old", False):
+                if not self._waiting.wait_for_capacity(size):
+                    self.metrics.count("loglens_ingest_backpressure")
+                    raise Busy("LogLens is behind with detection. Send this again in a moment.")
+            return sum(
+                self._keep(app, lines, times, max(WAITING, size) if self.looking else 0)
+                for app, (lines, times) in batches.items()
+            )
 
     def keep(self, app: str, lines: list[bytes], times: list[float]) -> int:
-        """The same for a part of what was sent together, after :meth:`check_room`."""
+        return self.keep_batches({app: (lines, times)})
+
+    def _keep(self, app: str, lines: list[bytes], times: list[float], admitted: int) -> int:
         name, metrics = self.app(app)
         if not lines:
             return 0
+        lost: OSError | None = None
         if self.logs is not None:
-            self.logs.append(name, lines, times)
-        if getattr(self._copy, "old", False):
-            return len(lines)  # the other server looked at them when they were new
+            try:
+                self.logs.append(name, lines, times)
+                metrics.count("loglens_log_records_stored", len(lines))
+            except OSError as exc:
+                if not self.room.lost(exc):
+                    raise
+                lost = exc
+        if self._spool is not None:
+            # No acknowledged record is left only in RAM. If either write fails,
+            # the sender gets a retryable failure (possibly duplicate storage).
+            if lost is not None:
+                raise NotKept(f"This was not kept: {self.room.why}. Send it again later.") from lost
+            blob = b"\n".join(lines)
+            try:
+                self._spool.put(name, blob)
+            except (OSError, _vault.VaultError, BufferError) as exc:
+                self.room.lost(exc)
+                raise NotKept("Detection work could not be saved. Send it again later.") from exc
+            metrics.count("loglens_detection_enqueued", blob.count(b"\n") + 1)
+        elif not getattr(self._copy, "old", False):  # else the other server looked at them in time
+            self._look_later(name, metrics, self.room.fresh(lines), admitted)
+        else:
+            metrics.count("loglens_log_records_replica_only", len(lines))
+        if lost is not None:
+            raise NotKept(f"This was not kept: {self.room.why}. Send it again later.") from lost
+        return len(lines)
+
+    def _look_later(
+        self, name: str, metrics: Metrics, lines: list[bytes], admitted: int = 0
+    ) -> None:
+        if not lines:
+            return
         blob = b"\n".join(lines)
-        if not self._waiting.put(name, blob):
-            # Far more than can be looked at: then at least warnings and errors are.
+        if self._waiting.put(name, blob, admitted):
+            metrics.count("loglens_detection_enqueued", blob.count(b"\n") + 1)
+        else:
+            # Library callers without a worker retain their bounded best-effort behaviour.
+            # The running server admits an entire batch before storing it.
             bad = [x for x, level in zip(lines, levels_of(blob), strict=False) if level in SEVERE]
             if bad and not self._waiting.put(name, b"\n".join(bad), 2 * WAITING):
                 bad = []
             self.skipped += len(lines) - len(bad)
             metrics.count("log_lines_not_checked", len(lines) - len(bad))
-        return len(lines)
+            if bad:
+                metrics.count("loglens_detection_enqueued", b"\n".join(bad).count(b"\n") + 1)
+            metrics.count(
+                "loglens_detection_skipped",
+                blob.count(b"\n") + 1 - (b"\n".join(bad).count(b"\n") + 1 if bad else 0),
+            )
 
     def check_room(self) -> None:
         """Without this limit the memory would fill up when lines come faster than they can be
         packed, and in the end all of them would be lost."""
+        if self.detection_health():
+            self.metrics.count("loglens_ingest_backpressure")
+            raise Busy("LogLens detection is unavailable. Send this again in a moment.")
         if self.logs is not None and self.logs.behind() > MAX_BEHIND:
             raise Busy("LogLens is behind with storing. Send this again in a moment.")
-        if self.looking:
+        if self.looking and self._spool is None:
             self._waiting.wait_for_room()
 
     def work(self, stop: threading.Event, process: bool = True) -> None:
@@ -380,16 +511,30 @@ class Collector:
         seal_at, end = 0.0, 0.0
         self.looking = True
         try:
-            while not stop.is_set() or not self._waiting.empty():
+            while not stop.is_set() or not (self._spool or self._waiting).empty():
                 if stop.is_set():
                     end = end or time.monotonic() + 5
                     if time.monotonic() > end:  # they are stored, only not all were looked at
                         break
                 behind = self.logs.behind() if self.logs is not None else 0
-                job = self._waiting.get(0.01 if behind else 0.5)
+                delay = 0.01 if behind else 0.5
+                ticket = self._spool.get(delay) if self._spool is not None else None
+                job = self._waiting.get(delay) if self._spool is None else None
+                self._worker_started = time.monotonic()
                 try:
-                    if job is not None:
-                        self.look(*job, pool)
+                    if ticket is not None:
+                        self._inflight = ticket.lines
+                        self._work_ticket(ticket, pool)
+                        self._inflight = 0
+                    elif job is not None:
+                        self._inflight = job[1].count(b"\n") + 1
+                        try:
+                            self.look(*job, pool)
+                        except Exception:
+                            self.metrics.count("loglens_detection_failed", self._inflight)
+                            raise
+                        finally:
+                            self._inflight = 0
                     else:
                         self._quiet()
                     if time.monotonic() - self._looked >= IDLE_EVERY:
@@ -401,8 +546,25 @@ class Collector:
                     if self.logs is not None and not end and (urgent or began >= seal_at):
                         self.logs.seal(pool.seal if pool else None, most=1)
                         seal_at = 2 * time.monotonic() - began
-                except Exception:  # noqa: BLE001 — the next batch may be fine
-                    logger.exception("looking at log lines failed")
+                    self._worker_error = ""
+                except Exception as exc:  # noqa: BLE001 — retry durable work; the next batch may be fine
+                    if ticket is not None:
+                        self.metrics.count("loglens_detection_retries")
+                        self._inflight = 0
+                        # The helper may have mutated its state before the outcome
+                        # could be staged. Restart it before any re-analysis.
+                        if pool is not None:
+                            pool.abort()
+                        self._worker_error = "durable detection is retrying an unfinished batch"
+                    else:
+                        self._worker_error = "detection worker operation failed"
+                    if self.room.lost(exc):
+                        seal_at = time.monotonic() + 10
+                    else:
+                        logger.exception("looking at log lines failed")
+                    stop.wait(0.5)
+                finally:
+                    self._worker_started = 0.0
         finally:
             self.looking = False
             if pool:
@@ -410,12 +572,49 @@ class Collector:
             else:
                 self._looker.save()
 
+    def _work_ticket(self, ticket: Ticket, pool: Helper | None) -> None:
+        spool = self._spool
+        assert spool is not None
+        outcome = spool.outcome(ticket)
+        if outcome is None:
+            levels, found = (pool or self._looker).look(ticket.app, ticket.blob, durable=True)
+            outcome = {"levels": list(levels.items()), "found": _rows(found)}
+            spool.stage(ticket, outcome)
+        else:
+            found = _back(outcome["found"])
+        visible = [
+            a for a in found if get_severity(a.level) <= 4 or sort_of(a.reasons) in TOLD_ANYWAY
+        ]
+        self.board.commit_batch(ticket.id, ticket.app, visible)
+        # The durable board is the source of truth. External callbacks are
+        # at-least-once attempts, not an exactly-once delivery protocol.
+        if self.on_anomaly is not None:
+            for index, a in enumerate(found):
+                a.delivery_id = f"{ticket.id}:{index}"
+                say = partial(self.on_anomaly, ticket.app, a)
+                if get_severity(effective_level(a.level, a.message)) <= 3:
+                    # Critical notifications must not depend on a volatile
+                    # secondary-node wait list. Paired nodes can both notify;
+                    # downstream incident deduplication is recommended.
+                    say()
+                else:
+                    self._aloud(say)
+        spool.complete(ticket)
+        metrics = self.app(ticket.app)[1]
+        for level, n in outcome["levels"]:
+            metrics.count("log_lines", n, level=LEVELS[int(level)].upper() or "NONE")
+        for a in found:
+            metrics.count("loglens_anomalies", level=a.level.upper(), why=sort_of(a.reasons))
+        metrics.count("loglens_detection_processed", ticket.lines)
+        self._note(pool)
+
     def look(self, name: str, blob: bytes, pool: Helper | None = None) -> None:
         metrics = self.app(name)[1]
         levels, found = (pool or self._looker).look(name, blob)
         for level, n in levels.items():
             metrics.count("log_lines", n, level=LEVELS[level].upper() or "NONE")
         self._tell(name, metrics, found)
+        metrics.count("loglens_detection_processed", blob.count(b"\n") + 1)
         self._note(pool)
 
     def _note(self, pool: Helper | None) -> None:
@@ -480,8 +679,7 @@ class Collector:
                     batches[r["app"]][1].append(r["time"])
                 else:
                     self.log(r["app"], r["level"], r["message"], r["time"])
-            for app, (lines, times) in batches.items():
-                self.keep(app, lines, times)
+            self.keep_batches(batches)
         else:
             for s in otlp.spans(data):
                 self._span(s)
@@ -513,12 +711,31 @@ class Collector:
                 },
             )
 
+    def detection_metrics(self) -> None:
+        size, lines, oldest = (self._spool or self._waiting).snapshot()
+        self.metrics.gauge("loglens_detection_queue_bytes", size)
+        self.metrics.gauge("loglens_detection_queue_lines", lines)
+        self.metrics.gauge("loglens_detection_oldest_seconds", oldest)
+        self.metrics.gauge("loglens_detection_inflight_lines", self._inflight)
+        self.metrics.gauge("loglens_detection_running", float(self.looking))
+        self.metrics.gauge("loglens_detection_ready", float(not self.detection_health()))
+        self.metrics.gauge("loglens_detection_durable", float(self._spool is not None))
+
     def flush(self) -> None:
         """Write our own counters into the store. Called every few seconds."""
         now = time.time()
+        self.detection_metrics()
         with self._lock:
             everything = [self.metrics, *self.per_app.values()]
-        self.store.append(s for m in everything for s in m.samples(now))
+        free = self.room.free() if self.logs is not None else None
+        if free is not None:
+            self.metrics.gauge("loglens_disk_free_bytes", float(free))
+        self.room.try_again()
+        try:
+            self.store.append(s for m in everything for s in m.samples(now))
+        except sqlite3.Error as exc:
+            if not self.room.lost(exc):
+                raise
         self.board.save()
 
     def scrape(self, url: str) -> bool:
@@ -642,6 +859,7 @@ class _Handler(BaseHTTPRequestHandler):
     collector: Collector
     token: str
     send_token: str
+    read_token: str
     origins: tuple[str, ...]
     slots: threading.BoundedSemaphore
     turns: threading.BoundedSemaphore
@@ -679,6 +897,41 @@ class _Handler(BaseHTTPRequestHandler):
         given = rest.strip()
         if hmac.compare_digest(given.encode(), self.token.encode()):
             return True
+        if self.read_token and hmac.compare_digest(given.encode(), self.read_token.encode()):
+            # An explicit allow-list: new endpoints do not become readable by accident.
+            prometheus = path.removeprefix("/api/v1/") if path.startswith("/api/v1/") else ""
+            loki = path.removeprefix("/loki/api/v1/") if path.startswith("/loki/api/v1/") else ""
+            query = prometheus in (
+                "query",
+                "query_range",
+                "series",
+                "labels",
+                "metadata",
+                "status/buildinfo",
+                "rules",
+                "alerts",
+                "query_exemplars",
+            ) or bool(re.fullmatch(r"label/[\w:]+/values", prometheus))
+            query = (
+                query
+                or loki
+                in ("query", "query_range", "labels", "series", "index/stats", "label", "patterns")
+                or bool(re.fullmatch(r"label/[\w:]+/values", loki))
+            )
+            if query:
+                return self.command in ("GET", "HEAD", "POST")
+            return self.command in ("GET", "HEAD") and path in (
+                "/",
+                "/metrics",
+                "/v1/search",
+                "/v1/count",
+                "/v1/apps",
+                "/v1/patterns",
+                "/v1/events",
+                "/v1/problems",
+                "/v1/overview",
+                "/v1/measures",
+            )
         return bool(
             self.send_token
             and self.command == "POST"
@@ -841,7 +1094,9 @@ class _Handler(BaseHTTPRequestHandler):
             return otel_grpc.AWAY, str(exc)
         except (otlp.OtlpError, RecursionError, OverflowError) as exc:
             return otel_grpc.INVALID, str(exc) or "a number is out of range"
-        except Exception:  # noqa: BLE001 — one bad call must not end the server
+        except Exception as exc:  # noqa: BLE001 — one bad call must not end the server
+            if self.collector.room.lost(exc):
+                return otel_grpc.AWAY, f"not kept: {self.collector.room.why}"
             logger.exception("a call over gRPC failed")
             return otel_grpc.INTERNAL, "see the server's log"
         finally:
@@ -868,7 +1123,15 @@ class _Handler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path)
         path = parts.path.rstrip("/") or "/"
         if path in ("/-/healthy", "/-/ready", "/healthz"):
-            self._send(200, b"LogLens is healthy.\n", "text/plain")
+            why = self.collector.room.why
+            why = why or self.collector.detection_health() or self.collector.alert_health()
+            said = (
+                f"LogLens runs, but can't keep new lines: {why}.\n"
+                if why
+                else "LogLens is healthy.\n"
+            )
+            # A restart would not help, so only "ready" says no: then the lines go to another server.
+            self._send(503 if why and path == "/-/ready" else 200, said.encode(), "text/plain")
             return
         if path == "/loglens.js" and self.command != "POST":
             self._send(
@@ -901,6 +1164,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "error", "errorType": "bad_data", "error": str(exc)})
         except BadRequest as exc:
             self._json(exc.code, {"status": "error", "errorType": exc.kind, "error": str(exc)})
+        except NotKept as exc:
+            self._json(503, {"status": "error", "errorType": "not_kept", "error": str(exc)})
         except Busy as exc:
             self._json(429, {"status": "error", "errorType": "busy", "error": str(exc)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -909,7 +1174,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"status": "error", "errorType": "bad_data", "error": "too deep"})
         except OverflowError:
             self._json(400, {"status": "error", "errorType": "bad_data", "error": "a number is out of range"})  # fmt: skip
-        except Exception:  # noqa: BLE001 — one bad request must not end the server
+        except Exception as exc:  # noqa: BLE001 — one bad request must not end the server
+            if self.collector.room.lost(exc):
+                self._json(503, {"status": "error", "errorType": "not_kept", "error": f"This was not kept: {self.collector.room.why}. Send it again later."})  # fmt: skip
+                return
             logger.exception("request %s failed", path.replace("\r", "").replace("\n", ""))
             self.close_connection = True
             self._json(
@@ -932,6 +1200,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"status": "success", "data": self._api(path[8:], args)})
         elif path == "/metrics" and self.command != "POST":
             c = self.collector
+            c.detection_metrics()
             with c._lock:
                 pages = [c.metrics.text(), *(m.text() for m in c.per_app.values())]
             self._send(200, "".join(pages).encode(), "text/plain; version=0.0.4")
@@ -1005,6 +1274,8 @@ class _Handler(BaseHTTPRequestHandler):
         except Busy:
             raise
         except Exception as exc:  # noqa: BLE001 — it will not be better next time
+            if self.collector.room.lost(exc):
+                raise
             logger.warning("a copy for %s could not be applied: %s", path[:80], exc)
 
     def _api(self, path: str, args: dict[str, list[str]]) -> Any:
@@ -1105,8 +1376,7 @@ class _Handler(BaseHTTPRequestHandler):
         return answer is not None
 
     def _take(self, batches: log_api.Batches) -> int:
-        self.collector.check_room()  # before the first: all are taken or none
-        return sum(self.collector.keep(app, *batch) for app, batch in batches.items())
+        return self.collector.keep_batches(batches)
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -1226,9 +1496,11 @@ class _Server(ThreadingHTTPServer):
 
 def make_server(
     collector: Collector, host: str, port: int, token: str = "", origins: tuple[str, ...] = (),
-    cert: str = "", key: str = "", send_token: str = "",
+    cert: str = "", key: str = "", send_token: str = "", read_token: str = "",
 ) -> _Server:  # fmt: skip
     local = host in ("127.0.0.1", "localhost", "::1")
+    if _policy.load().require_tls and not (cert and key):
+        raise ValueError("The machine policy requires native TLS: set --cert and --key.")
     if not local and not token:
         raise ValueError("A token is needed when others can reach the server: set LOGLENS_TOKEN.")
     if token and len(token) < 16:
@@ -1237,8 +1509,12 @@ def make_server(
         raise ValueError(
             "LOGLENS_SEND_TOKEN needs 16 characters or more, and another LOGLENS_TOKEN next to it."
         )
+    if read_token and (not token or read_token in (token, send_token) or len(read_token) < 16):
+        raise ValueError(
+            "LOGLENS_READ_TOKEN needs 16 characters or more, and must differ from other tokens."
+        )
     handler = type("Handler", (_Handler,), {
-        "collector": collector, "token": token, "send_token": send_token, "origins": origins,
+        "collector": collector, "token": token, "send_token": send_token, "read_token": read_token, "origins": origins,
         "slots": threading.BoundedSemaphore(MAX_AT_ONCE),
         "turns": threading.BoundedSemaphore(SENDERS_AT_ONCE),
         "for_copies": threading.BoundedSemaphore(2),

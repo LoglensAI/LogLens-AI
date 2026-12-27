@@ -6,11 +6,12 @@ import json
 import os
 import time
 from collections.abc import Callable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import typer
 from rich.markup import escape
 
+from loglens.domain.severity import get_severity
 from loglens.interface import ui
 from loglens.interface.report import essence
 
@@ -62,7 +63,7 @@ def timeline(
     log_zone: str = typer.Option(
         "+00:00", "--log-zone", help="Time zone of the log files, e.g. +05:30."
     ),
-    limit: int = typer.Option(5, "--limit", min=1, help="How many episodes to show."),
+    limit: int = typer.Option(10, "--limit", min=1, help="How many episodes to show."),
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
     """What moved first? Logs, metrics, traces and deployments on one time line.
@@ -101,7 +102,13 @@ def timeline(
     if not found:
         ui.out.print("Nothing left its usual level.")
         return
-    worst = sorted(found, key=lambda e: -len({(m.kind, m.source) for m in e.moments}))[:limit]
+
+    def bad(e: Any) -> tuple[int, int]:
+        """What several programs were part of, and then what was worse."""
+        worst_level = min((get_severity(m.level) for m in e.moments if m.level), default=9)
+        return -len({(m.kind, m.source) for m in e.moments}), worst_level
+
+    worst = sorted(found, key=bad)[:limit]
     marks = {"metric": "cyan", "trace": "magenta", "log": "yellow"}
     for e in sorted(worst, key=lambda e: e.moments[0].time):
         begin = e.moments[0].time
@@ -137,6 +144,8 @@ def _log_moments(path: str, shift: int) -> list:
     """The first time that each serious problem shows up in a log."""
     from loglens.application.api import analyze
     from loglens.detection.filetype import InvalidSourceError
+    from loglens.detection.overall import covered
+    from loglens.detection.shown import is_shown
     from loglens.detection.signals import Moment
     from loglens.detection.templates import parse_timestamp, template_key
 
@@ -145,7 +154,11 @@ def _log_moments(path: str, shift: int) -> list:
     except (OSError, InvalidSourceError) as exc:
         ui.stop(f"{path}: {getattr(exc, 'strerror', None) or exc}")
     first: dict[str, Moment] = {}
+    told = covered(a.entry for a in result.anomalies)
     for a in result.anomalies:
+        # What `analyze` does not call a problem, or tells together with others.
+        if a.entry is not None and (not is_shown(a.entry) or id(a.entry) in told):
+            continue
         when = parse_timestamp(a.timestamp) if a.timestamp else None
         if when is None:
             continue

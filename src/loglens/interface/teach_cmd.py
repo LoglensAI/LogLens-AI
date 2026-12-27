@@ -6,6 +6,7 @@ import asyncio
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -96,11 +97,12 @@ def _tell(message: str, bad: bool, app: str) -> None:
                 _show(q, i)
             ui.stop(f"\n{len(known)} messages have this text. Say more of the one you mean.")
         known = exact
-    if not known and len(part.split()) < 3:
-        ui.stop("No message that was reported has this text. Give the whole message.")
-    said = teaching.answer(known[0]["sample"] if known else message, bad, app)
+    if not known and len(part.split()) < 2:
+        ui.stop("No message that was reported has this text. Give more than one word of it.")
+    said = teaching.answer(known[0]["sample"] if known else message, bad, app, part=not known)
     what = "a problem: LogLens always reports it" if bad else "fine here: LogLens stays quiet about it"  # fmt: skip
-    ui.out.print(f"{escape(said.sample)}\n[green]Remembered[/green] as {what}.", highlight=False, soft_wrap=True)  # fmt: skip
+    shown = escape(said.sample) if known else f"Every message with “{escape(said.sample)}” in it"
+    ui.out.print(f"{shown}\n[green]Remembered[/green] as {what}.", highlight=False, soft_wrap=True)  # fmt: skip
 
 
 def _list() -> None:
@@ -111,6 +113,8 @@ def _list() -> None:
         ui.out.print("Nothing yet. Run [bold]loglens teach[/bold] after an analysis.")
         return
     for i, a in enumerate(answers, 1):
+        if a.part:
+            a = replace(a, sample=f"… {a.sample} …")
         of = f" ({escape(a.app)})" if a.app else ""
         what = f'everything from "{escape(spoken(a.family))}", such as {escape(a.sample)}' if a.family else escape(a.sample)  # fmt: skip
         ui.out.print(f"{i:3}  {'[red]problem[/red]' if a.bad else '[green]fine[/green]   '}{of}  {what}  [dim]{_ago(a.when)}[/dim]", highlight=False, soft_wrap=True)  # fmt: skip

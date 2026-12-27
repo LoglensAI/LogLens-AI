@@ -141,8 +141,17 @@ class Outbox:
             check = zlib.crc32(struct.pack("<QI", record.number, len(sealed)))
             if self._file is None or self._size > SEGMENT:
                 self._next_file(record.number)
-            self._file.write(_FRAME.pack(record.number, len(sealed), check) + sealed)
-            self._file.flush()
+            try:
+                self._file.write(_FRAME.pack(record.number, len(sealed), check) + sealed)
+                self._file.flush()
+                os.fsync(self._file.fileno())
+                if not self._size:
+                    _vault.sync_directory(self.folder)
+            except OSError:
+                # A partially written frame must never hide the following retry.
+                self._file.seek(self._size)
+                self._file.truncate()
+                raise
             self._size += _FRAME.size + len(sealed)
             self.bytes += _FRAME.size + len(sealed)
             self.last = record.number

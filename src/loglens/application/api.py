@@ -11,7 +11,7 @@ import numpy as np
 
 from loglens.application.problems import Problem, left_out
 from loglens.application.reporting import ask_about_anomalies, html_for_anomalies, rca_for_anomalies
-from loglens.detection import popular
+from loglens.detection import joined, popular
 from loglens.detection.detector import DetectionResult
 from loglens.detection.ingestion import stream_command, stream_lines
 from loglens.detection.parser import StreamParser, sniff_format
@@ -127,6 +127,7 @@ def _wrap(entries: list[LogEntry], det: DetectionResult, fmt: str | None) -> Ana
         for i in order
         if det.flagged[i]
     ]
+    anomalies += [_to_anomaly(e, e.anomaly_score, e.anomaly_reasons, None) for e in det.facts]
     return AnalysisResult(
         anomalies=anomalies,
         entries=entries,
@@ -183,6 +184,8 @@ def _parse(lines: Iterable[str], fmt: str | None):
             parser.layout = layout
         elif named in popular.FORMATS:
             parser.sticky = named
+        elif named == joined.JOINED:
+            parser.of_several(layout)
     entries = list(parser.parse_all(chain(head, rest)))
     return entries, parser.first_format
 
@@ -227,8 +230,7 @@ async def analyze_async(
             e = parser.feed(line)
             if e is not None:
                 entries.append(e)
-        tail = parser.flush()
-        if tail is not None:
+        while (tail := parser.flush()) is not None:
             entries.append(tail)
         detected = parser.first_format
     # run() is CPU-bound; keep the event loop responsive
