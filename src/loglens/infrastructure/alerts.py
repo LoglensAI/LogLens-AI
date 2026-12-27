@@ -279,6 +279,8 @@ class WebhookAlerter:
             "score": round(a.score, 3), "reasons": list(a.reasons), "details": list(a.details), "cause": rca_line,
             "time": a.timestamp or None, "sent": time.time(),
         }  # fmt: skip
+        if a.delivery_id:
+            payload["delivery_id"] = a.delivery_id
         _post_json(self.url, payload, self.timeout, secret=self.secret)
 
 

@@ -16,6 +16,7 @@ from loglens.detection.templates import template_key
 from loglens.domain.scoring import (
     Reason,
     Signals,
+    critical_impact,
     has_failure,
     needs_a_hand,
     only_counts,
@@ -381,13 +382,19 @@ def score_templates(
             chronic=_always_there(lvl, all_of_it, sample, total, widest.get(key[:2], 0.0)),
         )
         res = policy_score(sig)
-        if get_severity(lvl) in (5, 6) and (operation_degraded(sample) or (all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample))):  # fmt: skip
-            res.score = max(res.score, threshold)
-            res.reasons.append(Reason("marked_as_info", MARKED_AS_INFO))
+        impact = critical_impact(sample) if get_severity(lvl) >= 4 else ""
+        if impact or (get_severity(lvl) in (5, 6) and (operation_degraded(sample) or (all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample)))):  # fmt: skip
+            res.score = max(res.score, 0.95 if impact else threshold, threshold)
+            res.reasons.append(
+                Reason(
+                    "marked_as_info",
+                    f"explicit critical impact: {impact}" if impact else MARKED_AS_INFO,
+                )
+            )
         if _all_at_once(lvl, all_of_it, total, widest.get(key[:2], 1.0)) and res.score < threshold:
             res.score = threshold
             res.reasons.append(Reason("burst", AT_ONCE))
-        if key[1] in usual and get_severity(lvl) == 4 and not sig.needs_a_hand:
+        if key[1] in usual and get_severity(lvl) == 4 and not sig.needs_a_hand and not impact:
             res.score = min(res.score, USUAL_STEP)
         out.append(
             Template(

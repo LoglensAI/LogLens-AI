@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from loglens.domain.severity import HARD_FLAG_SEVERITY, SEVERITY_BASE, get_severity
 
@@ -151,6 +152,118 @@ _EVIDENCE = tuple(
         ),
     )
 )
+# Distinct operational concepts rather than individual sentence signatures.
+# Every group requires multiple independent claims. The evidence must be in
+# the same assertion (contrast boundaries are handled below).
+_IMPACT = tuple(
+    (name, tuple(re.compile(term, re.IGNORECASE) for term in parts))
+    for name, parts in (
+        (
+            "replica consistency",
+            (
+                r"\b(?:two|multiple|both|dual|concurrent|competing|more than one)\b",
+                r"\b(?:primar(?:y|ies)|leaders?|masters?|writers?)\b",
+                r"\b(?:diverg\w*|disagree\w*|conflict\w*|different (?:versions|values|copies)|split[- ]brain)\b",
+            ),
+        ),
+        (
+            "delivery stalled",
+            (
+                r"\b(?:queue|backlog|pending|unsettled|unacknowledged|messages?|deliveries)\b",
+                r"\b(?:accumulat\w*|growing|mounting|increas\w*|piling up|rising|building up)\b",
+                r"\b(?:receipts?|ack(?:s|nowledg\w*)?|consum\w*|deliver\w*|process\w*)\b",
+                r"\b(?:ceased|stopped|halted|stalled|no longer|not (?:arriving|advancing|completing)|none)\b",
+            ),
+        ),
+        (
+            "authentication unavailable",
+            (
+                r"\b(?:every|all|each|100%)\b",
+                r"\b(?:login|log[- ]in|sign[- ]in|authenticat\w*)\b",
+                r"\b(?:redirect\w*|loop\w*|return\w*|denied|reject\w*)\b",
+                r"\b(?:no|without|never|cannot|unable to|not)\b",
+                r"\b(?:session|access|token|authenticated)\b",
+            ),
+        ),
+        (
+            "durability loss",
+            (
+                r"\b(?:fsync|durability|journaling|write[- ]ahead|flush\w*|persist\w*|sync)\b",
+                r"\b(?:disabled|off|bypassed|not (?:flushed|persisted|written)|skipped|ceased)\b",
+                r"\b(?:acknowledged|committed|accepted|completed|confirmed)\b",
+                r"\b(?:writes?|transactions?|records?|commits?|data)\b",
+                r"\b(?:memory|ram|volatile|lost|unpersisted|not on disk)\b",
+            ),
+        ),
+        (
+            "execution stalled",
+            (
+                r"\b(?:all|every|entire|none|no)\b",
+                r"\b(?:threads?|workers?|executors?|processes?|jobs?)\b",
+                r"\b(?:lock|mutex|semaphore|wait\w*|blocked|dead[- ]?lock|stuck)\b",
+                r"\b(?:no|none|not|nothing|zero|ceased)\b",
+                r"\b(?:work|jobs?|tasks?|requests?|progress|complet\w*|finish\w*)\b",
+            ),
+        ),
+        (
+            "route or dependency unavailable",
+            (
+                r"\b(?:all|every|entire|zero|no|none|100%)\b",
+                r"\b(?:routes?|targets?|backends?|upstreams?|origins?|endpoints?|servers?|nodes?)\b",
+                r"\b(?:unavailable|unreachable|unhealthy|down|zero healthy|no healthy|no active|no ready)\b",
+                r"\b(?:traffic|requests?|calls?|connections?|customers?|responses?)\b",
+                r"\b(?:drop\w*|discard\w*|reject\w*|503|maintenance|refus\w*|unavailable|unreachable)\b",
+            ),
+        ),
+        (
+            "acknowledged data not durable",
+            (
+                r"\b(?:acknowledged|committed|confirmed|accepted|completed)\b",
+                r"\b(?:writes?|transactions?|mutations?|records?|commits?|data)\b",
+                r"\b(?:not on disk|not persisted|not durable|not (?:flushed|written) to (?:disk|storage)|only in (?:memory|ram)|volatile memory)\b",
+            ),
+        ),
+        (
+            "pipeline progress stalled",
+            (
+                r"\b(?:consumer|subscriber|partition|broker|replication|pipeline)\b",
+                r"\b(?:offsets?|cursor|position|watermark|sequence|checkpoint)\b",
+                r"\b(?:unchanged|frozen|not advancing|not moving|stalled|stuck|ceased)\b",
+                r"\b(?:high watermark|producer|broker|source|incoming|backlog)\b",
+                r"\b(?:advanc\w*|increas\w*|growing|rising|mounting|accumulat\w*)\b",
+            ),
+        ),
+        (
+            "complete request failure",
+            (
+                r"(?:\b(?:all|every|each|entire)\b|\b100[ ]{0,3}%)",
+                r"\b(?:requests?|calls?|transactions?|operations?)\b",
+                r"\b(?:http|status|response|return\w*|respond\w*|ratelimit|rate limiter)\b",
+                r"\b(?:5\d\d|429)\b",
+            ),
+        ),
+        (
+            "unexpected audit data removal",
+            (
+                r"\b(?:all|every|entire|complete)\b",
+                r"\b(?:audit|transaction|ledger|security|billing)\b",
+                r"\b(?:records?|logs?|entries?|history|journal|data)\b",
+                r"\b(?:removed|deleted|erased|purged|lost)\b",
+                r"\b(?:unexpected\w*|unintended|accidental\w*|premature\w*|without backup)\b",
+            ),
+        ),
+        (
+            "transaction inconsistency",
+            (
+                r"\b(?:payment|card|charge|transaction|debit|funds)\b",
+                r"\b(?:charged|captured|debited|completed|confirmed|succeeded|successfully)\b",
+                r"\b(?:order|ledger|record|receipt|settlement|account)\b",
+                r"\b(?:absent|missing|not (?:recorded|created|present)|no (?:order|record)|inconsistent)\b",
+                r"\b(?:reconcil\w*|settle\w*|refund\w*|cannot|impossible|unable)\b",
+            ),
+        ),
+    )
+)
 _EXPECTED = re.compile(
     r"\b(?:planned|scheduled|graceful) (?:shutdown|maintenance|drain)|"
     r"\b(?:never|not) (?:stopped|ceased|paused|stalled|frozen|discarded|blocked)|"
@@ -159,15 +272,172 @@ _EXPECTED = re.compile(
 )
 _RECOVERED = re.compile(r"\b(?:resumed|restored|recovered|back to normal)\b", re.IGNORECASE)
 _CONTRAST = re.compile(r"\b(?:but|however|yet)\b", re.IGNORECASE)
+_NEGATIVE_IMPACT = re.compile(
+    r"\b(?:no|zero) (?:\w+ ){0,5}(?:dropped|discarded|divergent|lost|corrupted|affected|conflicting)\b"
+    r"|\b(?:no|zero) (?:\w+ ){0,4}(?:requests?|transactions?|writes?|messages?) (?:were |are )?(?:dropped|lost|discarded)\b"
+    r"|\b(?:no|zero) (?:unavailable|unhealthy|unreachable) (?:targets?|backends?|endpoints?|upstreams?)\b",
+    re.IGNORECASE,
+)
+_TEST_CONTEXT = re.compile(
+    r"\b(?:unit|integration|synthetic|isolated|chaos|rehearsal|fixture|simulation|test)\b",
+    re.IGNORECASE,
+)
+_TEST_SUCCESS = re.compile(
+    r"\b(?:verified|confirms?|passed|as expected|isolated from|no production|no customers?|no customer impact)\b",
+    re.IGNORECASE,
+)
+_CONFIG_CONTEXT = re.compile(
+    r"\b(?:alert|threshold|detection|rule|monitoring)\b.{0,60}\b(?:configured|configuration|enabled|validation passed)\b"
+    r"|^\s*(?:configured|enabled|registered) (?:an? )?(?:alert|threshold|detection|rule|monitoring)\b",
+    re.IGNORECASE,
+)
+_LOCAL_AUTH = re.compile(
+    r"\b(?:one|single|individual)\b.{0,60}\b(?:login|authentication|request)\b.{0,60}\b(?:denied|rejected|invalid)\b.{0,100}\b(?:others?|remaining|other users)\b.{0,60}\b(?:normal\w*|healthy|success\w*|signed in|authenticated)\b",
+    re.IGNORECASE,
+)
+_USER_VALIDATION = re.compile(
+    r"\b(?:invalid|rejected|declined)\b.{0,100}\b(?:corrected|correction|accepted|succeeded)\b"
+    r"|\b(?:card|payment) declined\b.{0,60}\b(?:insufficient (?:funds|balance)|expired card)\b.{0,80}\b(?:alternate|alternative|another) payment\b",
+    re.IGNORECASE,
+)
+
+
+# Cheap necessary-condition gates before the more expensive conjunctions.
+# These include at least one required token from each evidence group. They
+# do not themselves classify an incident, and healthy high-cardinality
+# request IDs never enter the semantic cache.
+_IMPACT_HINT = re.compile(
+    r"\b(?:diverg\w*|disagree\w*|conflict\w*|different|split[- ]brain|ceased|stopped|halted|stalled|no|not|none|redirect\w*|loop\w*|return\w*|denied|reject\w*|disabled|off|bypassed|skipped|lock|mutex|semaphore|wait\w*|blocked|dead[- ]?lock|stuck|unavailable|unreachable|unhealthy|down|zero|absent|missing|inconsistent|unchanged|frozen|5\d\d|429|removed|deleted|erased|purged|lost|only|volatile)\b",
+    re.IGNORECASE,
+)
+_CAPABILITY_HINT = re.compile(
+    r"\b(?:stopped|ceased|no longer|paused|suspended|halted|stalled|not advancing|read[- ]only|write[- ]protected|writes? disabled|writes? disallowed|frozen|not catching up|fallback|secondary path|degraded routing|failover path|blocked|disabled)\b",
+    re.IGNORECASE,
+)
+_BENIGN_HINT = re.compile(
+    r"\b(?:no|zero|unit|integration|synthetic|isolated|chaos|rehearsal|fixture|simulation|test|alert|threshold|detection|rule|monitoring|configured|configuration|enabled|registered|invalid|rejected|declined|one|single|individual|resumed|restored|recovered|back to normal)\b",
+    re.IGNORECASE,
+)
+
+
+def benign_assertion(message: str) -> bool:
+    """Explicit denial, verified test/configuration, or completed correction.
+    Do not use this to suppress an explicit ERROR/CRITICAL source severity.
+    """
+    text = message[:2000]
+    if not _BENIGN_HINT.search(text):
+        return False
+    tail = _CONTRAST.split(text)[-1]
+    return bool(
+        (_RECOVERED.search(tail) and is_settled(tail))
+        or _NEGATIVE_IMPACT.search(text)
+        or (_TEST_CONTEXT.search(text) and _TEST_SUCCESS.search(text))
+        or _CONFIG_CONTEXT.search(text)
+        or _USER_VALIDATION.search(text)
+        or _LOCAL_AUTH.search(text)
+        or (_RECOVERED.search(text) and is_settled(text))
+    )
+
+
+def critical_impact(message: str) -> str:
+    """A high-confidence, concrete critical capability or integrity loss."""
+    text = message[:2000]
+    return _critical_impact(text) if _IMPACT_HINT.search(text) else ""
+
+
+@lru_cache(maxsize=8192)
+def _critical_impact(text: str) -> str:
+    lower = text.lower()
+    if not any(
+        word in lower
+        for word in (
+            "leader",
+            "primar",
+            "master",
+            "writer",
+            "queue",
+            "backlog",
+            "pending",
+            "unsettled",
+            "unack",
+            "message",
+            "deliver",
+            "login",
+            "log-in",
+            "sign-in",
+            "authenticat",
+            "fsync",
+            "durab",
+            "journal",
+            "flush",
+            "persist",
+            "sync",
+            "thread",
+            "worker",
+            "executor",
+            "process",
+            "job",
+            "route",
+            "target",
+            "backend",
+            "upstream",
+            "origin",
+            "endpoint",
+            "server",
+            "node",
+            "payment",
+            "card",
+            "charge",
+            "transaction",
+            "debit",
+            "funds",
+            "acknowledged",
+            "committed",
+            "confirmed",
+            "accepted",
+            "completed",
+            "consumer",
+            "subscriber",
+            "partition",
+            "broker",
+            "replication",
+            "pipeline",
+            "request",
+            "call",
+            "operation",
+            "audit",
+            "ledger",
+            "security",
+            "billing",
+        )
+    ):
+        return ""
+    clauses = _CONTRAST.split(text)
+    if len(clauses) > 1 and benign_assertion(clauses[-1]):
+        return ""
+    if benign_assertion(text):
+        # An explicit failure after a successful recovery/test still matters.
+        tail = _CONTRAST.split(text)[-1]
+        if tail == text or benign_assertion(tail):
+            return ""
+        text = tail
+    for name, parts in _IMPACT:
+        if all(term.search(text) for term in parts):
+            return name
+    return ""
 
 
 def operation_degraded(message: str) -> bool:
     text = message[:2000]
+    if critical_impact(text):
+        return True
+    if not _CAPABILITY_HINT.search(text):
+        return False
     # "recovered, but writes are still suspended" is not a recovery.
     # Contrast clauses may also negate an earlier claim ("... but recovered").
     clauses = _CONTRAST.split(text)
     for clause in reversed(clauses):
-        if _EXPECTED.search(clause) or tells_of_none(clause):
+        if _EXPECTED.search(clause) or tells_of_none(clause) or benign_assertion(clause):
             return False
         if _RECOVERED.search(clause) and is_settled(clause):
             return False

@@ -12,6 +12,7 @@ from loglens.detection.cloud import map_cloud_json
 from loglens.detection.templates import plain, shape, template_key
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import (
+    benign_assertion,
     has_failure,
     is_settled,
     needs_a_hand,
@@ -316,7 +317,12 @@ def _level_by_meaning(template: str) -> str:
     """For lines that say no level, and none of the words above: what the default model thinks."""
     if needs_a_hand(template):
         return "ERROR"
-    if _SETTING.search(template[-60:]) or is_settled(template) or tells_of_none(template):
+    if (
+        _SETTING.search(template[-60:])
+        or is_settled(template)
+        or tells_of_none(template)
+        or benign_assertion(template)
+    ):
         return "INFO"
     from loglens.detection.reads_bad import reads_bad, words
 
@@ -361,6 +367,8 @@ def says_a_failure(template: str, message: str = "") -> bool:
     itself, because "0 failed" and "7 failed" have the same template."""
     if operation_degraded(message or template):
         return True
+    if benign_assertion(message or template):
+        return False
     if message and _BAD_ANSWER.search(message[:1_000]):
         return True
     return _says_a_failure(template) and not (message and tells_of_none(message))
@@ -368,7 +376,12 @@ def says_a_failure(template: str, message: str = "") -> bool:
 
 @lru_cache(maxsize=65_536)
 def _says_a_failure(template: str) -> bool:
-    if _SETTING.search(template[-60:]) or is_settled(template) or tells_of_none(template):
+    if (
+        _SETTING.search(template[-60:])
+        or is_settled(template)
+        or tells_of_none(template)
+        or benign_assertion(template)
+    ):
         return False
     if any(x.search(template) for x in (_DONE, _REGISTER, _CONFIG_LINE, _NORMAL_END)):
         return False
@@ -385,7 +398,12 @@ def _says_a_failure(template: str) -> bool:
 def sounds_bad(template: str) -> bool:
     """Does a line that its program calls harmless read like a failure? None of the words of the
     lists has to be in it: "gave up on the order, will not be tried again"."""
-    if _SETTING.search(template[-60:]) or is_settled(template) or tells_of_none(template):
+    if (
+        _SETTING.search(template[-60:])
+        or is_settled(template)
+        or tells_of_none(template)
+        or benign_assertion(template)
+    ):
         return False
     from loglens.detection.reads_bad import reads_bad, words
 

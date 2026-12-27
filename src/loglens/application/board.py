@@ -81,7 +81,11 @@ class Board:
                 if over:
                     return {}
                 text = a.raw or (a.entry.raw if a.entry is not None else "") or a.message
-                known = {"failure": None, "stack": None} if rule else facts(text, title, a.level)
+                known = (
+                    {"failure": None, "stack": None}
+                    if rule
+                    else facts(redact(text), redact(title), a.level)
+                )
                 row = self._rows[key] = {
                     "id": key, "app": app, "title": redact(title)[:500], "first": now, "lines": 0, "told": 0,
                     "by": "rule" if rule else "loglens", "sample": redact(text)[:8_000], **known,
@@ -94,7 +98,9 @@ class Board:
                 row["level"], row["severity"] = a.level, severity_word(rank)
                 row["incident_level"] = rank
                 row["sort"] = "rule" if rule else why
-                row["why"] = [_WHO["rule"]] if rule else plain(a.reasons, 3)
+                row["why"] = (
+                    [_WHO["rule"]] if rule else [redact(reason) for reason in plain(a.reasons, 3)]
+                )
                 row["details"] = [redact(d)[:300] for d in a.details] if rule else []
                 row["lines"] += lines
                 row["told"] += 1

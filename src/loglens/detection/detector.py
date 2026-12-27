@@ -24,6 +24,7 @@ from loglens.domain.models import LogEntry
 from loglens.domain.scoring import (
     HISTORY_HEAD,
     Signals,
+    critical_impact,
     has_catastrophe,
     has_failure,
     needs_a_hand,
@@ -751,20 +752,39 @@ def detect(
         )
         _add_reasons(reasons, floor_reasons)
 
-    for gi in np.flatnonzero((group_sev == 5) | (group_sev == 6)).tolist():
+    for gi in np.flatnonzero(group_sev >= 4).tolist():
         g = registry.groups[gi]
-        if not operation_degraded(g.representative.message) and (
-            g.count > max(3, SELDOM * n) or not says_a_failure(g.template, g.representative.message)
+        impact = critical_impact(g.representative.message)
+        if not impact and group_sev[gi] not in (5, 6):
+            continue
+        if (
+            not impact
+            and not operation_degraded(g.representative.message)
+            and (
+                g.count > max(3, SELDOM * n)
+                or not says_a_failure(g.template, g.representative.message)
+            )
         ):
             continue
         first = g.indices[0]  # one line tells it; how often it came is counted for the kind
-        scores[first] = max(scores[first], cfg.flag_threshold)
-        reasons[first] = [*reasons[first], MARKED_AS_INFO]
+        scores[first] = max(
+            scores[first], 0.95 if impact else cfg.flag_threshold, cfg.flag_threshold
+        )
+        reasons[first] = [
+            *reasons[first],
+            MARKED_AS_INFO,
+            *([f"explicit critical impact: {impact}"] if impact else []),
+        ]
 
     # A warning that every tenth request has is part of how this program works. What is unusual
     # about such a line is its session, its rate or its numbers, and not that it is there.
     for gi, g in enumerate(registry.groups):
-        if group_sev[gi] == 4 and g.template in usual_steps and not needs_a_hand(g.template):
+        if (
+            group_sev[gi] == 4
+            and g.template in usual_steps
+            and not needs_a_hand(g.template)
+            and not critical_impact(g.representative.message)
+        ):
             own = np.maximum(np.maximum(comp_s[g.indices], comp_p[g.indices]), comp_b[g.indices])
             scores[g.indices] = np.maximum(own, np.minimum(scores[g.indices], USUAL_STEP))
 

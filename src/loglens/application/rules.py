@@ -15,17 +15,20 @@ line and in an alert are the same. ``promql = "..."`` takes a query of your own.
 from __future__ import annotations
 
 import difflib
+import hashlib
+import json
 import math
 import os
 import re
 import threading
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from loglens import _vault
 from loglens.application.settings import parse_duration, tomllib
 from loglens.detection.promql import Engine, PromQLError, parse
 from loglens.domain.errors import LogLensError
@@ -412,6 +415,7 @@ class State:
     labels: Labels
     told: float = 0.0  # 0: not yet
     first: float = 0.0  # when it was told for the first time
+    pending: dict[str, Any] | None = None  # staged transition, even if the condition clears
 
 
 def _fits(value: float, op: str, limit: float) -> bool:
@@ -425,19 +429,56 @@ class Watcher:
         self, rules: Rules, select: Any, tell: Callable[[Rule, Anomaly], None],
         count_logs: Callable[[str, str, float, float], float] | None = None,
         clock: Callable[[], float] = time.time,
+        state_path: Path | None = None,
+        route_token: Callable[[Rule], str] = lambda _: "",
     ):  # fmt: skip
         self.rules, self._select, self._tell = rules, select, tell
         self._count, self._clock = count_logs, clock
         self.states: dict[str, dict[tuple, State]] = {}
         self.problems: dict[str, str] = {}  # rule -> why it can't be asked
         self._lock = threading.Lock()
+        self._state_path = state_path
+        self._route_token = route_token
+        self._saved = b""
+        if state_path is not None:
+            try:
+                raw = _vault.load(state_path, "alert rule state")
+            except FileNotFoundError:
+                pass
+            else:
+                for name, rows in json.loads(raw).items():
+                    if name in {r.name for r in rules.alerts} or any(
+                        row.get("pending") for row in rows
+                    ):
+                        self.states[name] = {
+                            tuple(sorted(row["labels"].items())): State(**row) for row in rows
+                        }
+                self._saved = raw
+
+    def _save(self) -> None:
+        if self._state_path is None:
+            return
+        raw = json.dumps(
+            {
+                name: [asdict(state) for state in series.values()]
+                for name, series in self.states.items()
+            },
+            sort_keys=True,
+        ).encode()
+        if raw != self._saved:
+            _vault.save(self._state_path, raw, "alert rule state")
+            self._saved = raw
 
     def use(self, rules: Rules) -> None:
         """Another version of the file. What goes on already is not told a second time."""
         with self._lock:
             names = {r.name for r in rules.alerts}
             self.rules = rules
-            self.states = {k: v for k, v in self.states.items() if k in names}
+            self.states = {
+                k: v
+                for k, v in self.states.items()
+                if k in names or any(s.pending for s in v.values())
+            }
 
     def values(self, rule: Rule, now: float) -> list[tuple[Labels, float]]:
         """For which series is it true, and with which value."""
@@ -457,14 +498,21 @@ class Watcher:
     def look(self) -> None:
         with self._lock:
             now = self._clock()
+            names = {r.name for r in self.rules.alerts}
+            for name, states in self.states.items():
+                if name not in names and any(s.pending for s in states.values()):
+                    self.problems[name] = "restore the removed rule to finish durable acceptance"
             for rule in self.rules.alerts:
                 try:
+                    # Replay before querying: a short failure cannot disappear
+                    # merely because the next sample is healthy.
+                    self._replay(rule)
                     found = self.values(rule, now)
+                    self._compare(rule, found, now)
                     self.problems.pop(rule.name, None)
-                except (PromQLError, LogLensError, ValueError, OSError) as exc:
+                except (PromQLError, LogLensError, ValueError, OSError, _vault.VaultError) as exc:
                     self.problems[rule.name] = str(exc)
-                    continue
-                self._compare(rule, found, now)
+            self._save()
 
     def _compare(self, rule: Rule, found: list[tuple[Labels, float]], now: float) -> None:
         states = self.states.setdefault(rule.name, {})
@@ -476,13 +524,49 @@ class Watcher:
             state.value = value
             due = not state.told or now - state.told >= rule.repeat > 0
             if now - state.since >= rule.wait and due and not self._is_quiet(rule, now):
-                state.first = state.first or now
-                self._tell(rule, self._alert(rule, state, now))
-                state.told = now
+                self._stage(rule, state, self._alert(rule, state, now), now, False)
+                self._replay(rule)
         for key in [k for k in states if k not in true]:
-            state = states.pop(key)
+            state = states[key]
             if state.told and rule.tell_ok:
-                self._tell(rule, self._over(rule, state, now))
+                self._stage(rule, state, self._over(rule, state, now), now, True)
+                self._replay(rule)
+            else:
+                del states[key]
+
+    def _stage(self, rule: Rule, state: State, event: Anomaly, now: float, over: bool) -> None:
+        state.pending = {
+            "event": {**event.to_dict(), "delivery_id": self._delivery_id(rule, state, over)},
+            "at": now,
+            "over": over,
+            "route": self._route_token(rule),
+        }
+        self._save()
+
+    def _replay(self, rule: Rule) -> None:
+        states = self.states.get(rule.name, {})
+        for key, state in list(states.items()):
+            pending = state.pending
+            if pending is None:
+                continue
+            if pending["route"] != self._route_token(rule):
+                raise OSError("restore the original rule destinations to finish durable acceptance")
+            # Ensure the pending transition is actually on disk, even after a
+            # failed _stage write, before invoking irreversible delivery.
+            self._save()
+            self._tell(rule, Anomaly(**pending["event"]))
+            if pending["over"]:
+                del states[key]
+            else:
+                state.first = state.first or pending["at"]
+                state.told = pending["at"]
+                state.pending = None
+            self._save()
+
+    @staticmethod
+    def _delivery_id(rule: Rule, state: State, over: bool) -> str:
+        raw = json.dumps([rule.name, state.labels, state.since, state.told, over], sort_keys=True)
+        return "rule:" + hashlib.sha256(raw.encode()).hexdigest()
 
     @staticmethod
     def _is_quiet(rule: Rule, now: float) -> bool:

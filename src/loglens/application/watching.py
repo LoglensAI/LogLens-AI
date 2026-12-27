@@ -3,6 +3,8 @@ addresses of [[check]], looks at the rules, and takes a changed file without a r
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import socket
 import sqlite3
@@ -16,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from loglens import _net
+from loglens import _net, _vault
 from loglens.application.room import reason
 from loglens.application.rules import Check, Rule, Rules, RulesError, Watcher, load
 from loglens.domain.models import Anomaly
@@ -77,6 +79,7 @@ class Watching:
         self, store: MetricsStore, logs: LogStore | None, file: Path | None,
         tell: Callable[[str, Anomaly], None], default: Sequence[Any] = (),
         note: Callable[[str], None] = logger.warning,
+        durable: bool = False,
     ):  # fmt: skip
         """``tell``: the server's own output. ``default``: channels for rules that name none."""
         self.store, self.logs, self.file = store, logs, file
@@ -84,8 +87,22 @@ class Watching:
         self.gate: Callable[[Callable[[], None]], None] = lambda say: say()  # see pair.Pair.tell
         self._stamp = self._mtime()
         rules = load(file) if file is not None else Rules()
-        self.watcher = Watcher(rules, store.select, self._told, self._count)
+        self._durable = durable
+        self._failure = ""
         self._senders = self._channels(rules)
+        self.outbox = (
+            AlertOutbox(_vault.home() / "rule-alert-pending", list(self._senders.values()))
+            if durable
+            else None
+        )
+        self.watcher = Watcher(
+            rules,
+            store.select,
+            self._told,
+            self._count,
+            state_path=_vault.home() / "rule-state" if durable else None,
+            route_token=self._route_token,
+        )
         self._due: dict[str, float] = {}
         self._host = Host()
 
@@ -96,11 +113,11 @@ class Watching:
             return 0.0
 
     @staticmethod
-    def _channels(rules: Rules) -> dict[str, AlertDispatcher]:
+    def _channels(rules: Rules) -> dict[str, Any]:
         out = {}
         for name, where in rules.channels.items():
             try:
-                out[name] = AlertDispatcher([channel(where)], app="LogLens")
+                out[name] = channel(where)
             except ValueError as exc:
                 raise RulesError(f"channel {name}: {exc}") from None
         return out
@@ -111,16 +128,53 @@ class Watching:
         return float(sum(self.logs.count(query, app or None, since=since, until=until).values()))
 
     def _told(self, rule: Rule, a: Anomaly) -> None:
-        self.gate(lambda: self._tell(rule, a))
+        if self._durable:
+            # Independent local health rules must not be acknowledged through a
+            # secondary's volatile HA hold list. Providers may deduplicate.
+            self._tell(rule, a)
+        else:
+            self.gate(lambda: self._tell(rule, a))
+
+    def _selected(self, rule: Rule) -> list[Any]:
+        return [self._senders[c] for c in rule.channels or self._senders if c in self._senders]
+
+    def _route_token(self, rule: Rule) -> str:
+        senders = self._selected(rule)
+        routes = (
+            self.outbox.route_ids(senders)
+            if senders and self.outbox is not None
+            else [
+                route
+                for outbox in self._default
+                if isinstance(outbox, AlertOutbox)
+                for route in outbox.route_ids()
+            ]
+        )
+        return hashlib.sha256(json.dumps(sorted(routes)).encode()).hexdigest()
 
     def _tell(self, rule: Rule, a: Anomaly) -> None:
-        self._say(a.service, a)
-        senders = [self._senders[c] for c in rule.channels or self._senders if c in self._senders]
-        for s in senders or self._default:
+        senders = self._selected(rule)
+        if senders and self.outbox is not None:
+            self.outbox.dispatch(a, None, a.service, channels=senders)
+        elif senders:
+            for sender in senders:
+                dispatcher = AlertDispatcher([sender], app="LogLens")
+                threading.Thread(
+                    target=dispatcher.dispatch, args=(a, None, a.service), daemon=True
+                ).start()
+        for s in [] if senders else self._default:
             if isinstance(s, AlertOutbox):
                 s.dispatch(a, None, a.service)
             else:
                 threading.Thread(target=s.dispatch, args=(a, None, a.service), daemon=True).start()
+        self._say(a.service, a)
+
+    def health(self) -> str:
+        if self._failure:
+            return self._failure
+        if self.watcher.problems:
+            return "one or more alert rules cannot be evaluated or durably accepted"
+        return self.outbox.health() if self.outbox is not None else ""
 
     def reload(self) -> None:
         stamp = self._mtime()
@@ -134,7 +188,14 @@ class Watching:
             self._note(f"{exc} The rules from before stay in use.")
             return
         self.watcher.use(rules)
+        self.watcher.problems = {
+            name: why
+            for name, why in self.watcher.problems.items()
+            if name in self.watcher.states or any(r.name == name for r in rules.alerts)
+        }
         self._senders = senders
+        if self.outbox is not None:
+            self.outbox.configure(list(senders.values()))
         self._note(f"{self.file}: {len(rules.alerts)} alerts are in use now.")
 
     def step(self, pool: ThreadPoolExecutor | None = None) -> None:
@@ -163,6 +224,8 @@ class Watching:
             while not stop.is_set():
                 try:
                     self.step(pool)
+                    self._failure = ""
                 except Exception:  # noqa: BLE001 — the next round may work
+                    self._failure = "alert rule evaluation or durable acceptance failed"
                     logger.exception("looking at the alert rules failed")
                 stop.wait(every)

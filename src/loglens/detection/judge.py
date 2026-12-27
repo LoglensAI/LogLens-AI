@@ -41,11 +41,14 @@ from loglens.detection.taught import PROBLEM, Taught
 from loglens.detection.templates import template_key
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
 from loglens.domain.scoring import (
+    benign_assertion,
+    critical_impact,
     has_catastrophe,
     has_failure,
     is_settled,
     needs_a_hand,
     only_counts,
+    operation_degraded,
     tells_of_none,
     tries_again,
 )
@@ -158,7 +161,11 @@ class Kind:
             self.hours >= ROUTINE_HOURS
             and self.severity >= 3
             and not self.about
-            and not (has_catastrophe(self.text) or needs_a_hand(self.text))
+            and not (
+                has_catastrophe(self.text)
+                or needs_a_hand(self.text)
+                or operation_degraded(self.text)
+            )
         )
 
 
@@ -252,7 +259,14 @@ class Judge:
             return kind
         severity = get_severity(level)
         failing = self._fails(entry.message, severity) or (
-            severity > 4 and (sounds_bad(text) or says_a_failure(text, entry.message))
+            severity > 4
+            and (
+                operation_degraded(entry.message)
+                or (
+                    not benign_assertion(entry.message)
+                    and (sounds_bad(text) or says_a_failure(text, entry.message))
+                )
+            )
         )
         kind = None
         if severity <= 3 or failing:
@@ -304,6 +318,8 @@ class Judge:
 
     @staticmethod
     def _fails(message: str, severity: int) -> bool:
+        if severity > 4 and benign_assertion(message) and not operation_degraded(message):
+            return False
         if severity > 4:  # "timeout=30", "session timeout set to 5": a setting, not a failure
             message = TIMEOUT_NAME.sub(" ", message.lower())
         return has_failure(message) and not (is_settled(message) or tells_of_none(message))
@@ -369,7 +385,12 @@ class Judge:
         self._volume.add(n, now)
         if (kind.starts or (kind.severity == 4 and kind.told is None)) and not kind.about:
             kind.came.extend([now] * min(n, NEW_WARNINGS))
-        why = self._why(kind, first, quiet, now)
+        impact = critical_impact(entry.message) if kind.severity > 3 else ""
+        why = (
+            (0.95, f"sign of failure: {impact}", True)
+            if impact and kind.told is None
+            else self._why(kind, first, quiet, now)
+        )
         if not first:
             kind.longest = max(kind.longest, quiet)
         if why is None and self._said(kind):

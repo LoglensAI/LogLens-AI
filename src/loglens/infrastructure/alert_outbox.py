@@ -52,7 +52,24 @@ class AlertOutbox:
             sorted(self._pending.items(), key=lambda item: item[1]["created"])
         )
 
-    def dispatch(self, a: Anomaly, rca_line: str | None = None, app: str = "") -> bool:
+    def route_ids(self, channels: list[Any] | None = None) -> list[str]:
+        with self._cv:
+            return sorted(self._routes if channels is None else {_route(c) for c in channels})
+
+    def configure(self, channels: list[Any]) -> None:
+        """Reload destinations without ever rerouting an existing delivery."""
+        with self._cv:
+            self._routes = {_route(c): c for c in channels}
+            self._cv.notify_all()
+
+    def dispatch(
+        self,
+        a: Anomaly,
+        rca_line: str | None = None,
+        app: str = "",
+        *,
+        channels: list[Any] | None = None,
+    ) -> bool:
         ident = a.delivery_id or uuid.uuid4().hex
         # Redact before persisting an egress payload, independently of any
         # earlier redaction. The raw line and LogEntry never leave this process.
@@ -64,9 +81,11 @@ class AlertOutbox:
                 safe[key] = [redact(value) for value in safe[key]]
         safe["level"] = effective_level(a.level, a.message)
         with self._cv:
+            routes = self._routes if channels is None else {_route(c): c for c in channels}
+            if not routes.keys() <= self._routes.keys():
+                raise OSError("alert route changed before durable acceptance")
             keys = [
-                (hashlib.sha256(f"{ident}|{route}".encode()).hexdigest(), route)
-                for route in self._routes
+                (hashlib.sha256(f"{ident}|{route}".encode()).hexdigest(), route) for route in routes
             ]
             missing = [(key, route) for key, route in keys if key not in self._pending]
             if len(self._pending) + len(missing) > MAX_PENDING:
@@ -90,6 +109,8 @@ class AlertOutbox:
         with self._cv:
             if any(row["route"] not in self._routes for row in self._pending.values()):
                 return "pending alert has no matching configured delivery destination"
+            if self._retry:
+                return "durable alert delivery is retrying an unavailable destination"
             if (
                 self._pending
                 and time.time() - next(iter(self._pending.values()))["created"] > MAX_AGE
@@ -132,7 +153,7 @@ class AlertOutbox:
             return False
         key, row, channel = chosen
         try:
-            channel.send(row["app"], Anomaly(**row["anomaly"]), row["rca"])
+            channel.send(row["app"], Anomaly(**row["anomaly"], delivery_id=key), row["rca"])
             with self._cv:
                 (self.folder / (key + ".alert")).unlink(missing_ok=True)
                 _vault.sync_directory(self.folder)

@@ -86,11 +86,14 @@ policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy
   detection tickets after storing logs and **before acknowledging them**; the 64 MiB queue limit includes in-flight data.
   A ticket is retired only after its result and affected incidents have been durably committed. The incident commit includes
   a stable batch identity so a restart between the commit and retirement does not count the same batch twice.
+  Detection reconciliation counters count logical ingestion records, including multiline records. The separate
+  `loglens_detection_physical_lines_total` counts physical lines submitted to detection. Pre-upgrade queued tickets
+  lacking a stored logical count retain their original physical-line accounting.
   Acknowledgement means queued durably, not already examined. If an unacknowledged request is retried, duplicate searchable
   records are possible; do not claim exactly-once ingestion. The encrypted `detection-pending` directory belongs to one
   server only (the server refuses a second queue owner). `--no-logs` opts out of durable log detection; do not use it for
   critical production monitoring. Historical replica snapshot pieces are not re-examined as new traffic.
-* **Backup:** copy the complete state folder, including `detection-pending`, `alert-pending`, `silence.state` and the
+* **Backup:** copy the complete state folder, including `detection-pending`, `alert-pending`, `rule-alert-pending`, `rule-state`, `silence.state` and the
   incident board, while stopped, or use a consistent storage snapshot. Preserve all needed encryption keys. Stop the
   server before key rotation or manual data purge. Automatic age retention does not delete pending work; an explicit
   purge-everything deletes it and must not be used as a queue recovery mechanism.
@@ -106,14 +109,21 @@ policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy
   remote response retires that channel's delivery; failures remain pending with bounded retry delays. No per-hour
   dispatcher throttle silently discards these detector alerts. The queue is bounded at 10,000 deliveries. A changed
   destination or credential does not reroute old work: restore the matching configuration and drain first. Delivery lag
-  over 120 s or an unmatched route makes readiness fail. Network response loss can cause duplicate notifications;
-  use downstream incident deduplication. Custom rule-specific channels still use their existing best-effort delivery
-  contract. In a pair, severe detector notifications are allowed on both nodes rather than relying on a volatile wait
+  over 120 s, a failed delivery attempt awaiting retry, or an unmatched route makes readiness fail. Network response
+  loss can cause duplicate notifications; use downstream incident deduplication. Named rule channels also have an
+  encrypted durable outbox. The rule transition is saved before acceptance and its repeat timer only advances after
+  acceptance. Restore the original destination configuration to drain pending alerts; named rules and default routes
+  are monitored together. Generic webhooks include a stable per-destination `delivery_id` for retries. In a pair,
+  managed rules and severe detector notifications may be sent by both nodes rather than relying on a volatile wait
   list; duplicate pages are possible. The durable incident board is the source of truth.
 * **Silence after restart:** with remembering enabled, the server stores a lightweight aggregate cadence checkpoint
   every minute and resumes silence monitoring for previously observed services, even before their next log. It is not a
   serialized model of every temporal/session state; the newest interval and cross-batch context may need relearning.
   Use explicit heartbeat/SLO rules for services that must always report.
+* **Impact assessment:** the source level is preserved. Strong evidence of service-wide capability loss or data
+  integrity loss can be escalated to `incident_level=CRITICAL` even on a low-severity log. Contextual cues reduce
+  some false alerts about tests, recovery and routine validation. These are bounded heuristic patterns, not a
+  guarantee of recognizing arbitrary failures. Keep independent health and SLO checks for critical services.
 * Pin a version or a digest of the image instead of `latest`.
 
 ## Two servers

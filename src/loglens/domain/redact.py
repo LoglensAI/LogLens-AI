@@ -45,14 +45,15 @@ _SECRET_NAME = (
 # truncates a quote, or the secret is longer than the ordinary display limit.
 _FIELD = re.compile(r"(?i)(?<![\w.-])(?P<quote>\\?[\"']|)(?P<key>[\w.-]{1,80})(?P=quote)(?![\w.-])")
 _SECRET_FIELD = re.compile(
-    r"(?i)(?:^|[_.-])(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|"
-    r"access[_-]?key|private[_-]?key|auth|authorization|credential|cookie|"
+    r"(?i)(?:^|[_.-])(?:passwords?|passwd|passphrases?|pwd|secrets?|tokens?|api[_-]?keys?|"
+    r"access[_-]?keys?|private[_-]?keys?|auth|authorization|credentials?|cookies?|"
     r"session[_-]?id|sid|pin|cvv|cvc|ssn|iban)$"
 )
 _STATUS = re.compile(
     r"(?i)(?:fail(?:ed|ure)?|succeeded|success|passed|denied|refused|rejected|required|"
     r"invalid|missing|expired|error|none|null|true|false|unknown|disabled|enabled)$"
 )
+_TOKEN_COUNT = re.compile(r"(?i)\d{1,12} (?:left|remaining|available)$")
 _KEY = re.compile(r"[\w.-]{1,80}(?![\w.-])")
 _HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie"}
 
@@ -177,6 +178,7 @@ def _assignments(text: str) -> str:
             not value
             or (value == "<redacted>" or (m["quote"] and value in ("null", "true", "false")))
             or (not password and _STATUS.fullmatch(value))
+            or (not m["quote"] and m["key"].lower() == "tokens" and _TOKEN_COUNT.fullmatch(value))
         ):
             out.append(text[at:end])
         else:
@@ -226,7 +228,7 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
     # key/secret/password/token assignments: foo_token = "abc123", api-key: xyz
     (
         re.compile(
-            r"(?i)(?<![a-z0-9_.-])(?=[a-z0-9_.-]{0,80}?(?:password|passwd|pwd|secret|token|api[_-]?key|"
+            r"(?i)(?<![a-z0-9_.-])(?!(?:tokens)[ \t]{0,8}[:=][ \t]{0,8}\d{1,12} (?:left|remaining|available)\b)(?=[a-z0-9_.-]{0,80}?(?:password|passwd|pwd|secret|token|api[_-]?key|"
             r"access[_-]?key|auth(?!or)|credential))([a-z0-9_.-]{1,80})[ \t]{0,8}[:=][ \t]{0,8}"
             r"(?!['\"]?(?:fail(?:ed|ure)?|succe\w{2,5}|passed|denied|refused|rejected|required|invalid|missing|expired|error|none|null|true|false|unknown|disabled|enabled)\b)"
             r"(['\"]?)([^\s'\";,]{4,})\2"

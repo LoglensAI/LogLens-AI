@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from loglens.domain.scoring import operation_degraded
+from loglens.domain.scoring import critical_impact, operation_degraded
 from loglens.domain.severity import get_severity
 
 # Severities that, on their own, indicate a real incident.
@@ -14,6 +14,8 @@ _INCIDENT_BURST_FAMILIES = 5  # this many critical families → clear burst
 
 def effective_level(level: str, message: str) -> str:
     """Keep the original log level, but rank a proven capability loss as an error."""
+    if get_severity(level) > 2 and critical_impact(message):
+        return "CRITICAL"
     if get_severity(level) > 3 and operation_degraded(message):
         return "ERROR"
     return level

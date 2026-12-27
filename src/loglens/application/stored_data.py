@@ -47,10 +47,15 @@ def stored() -> Iterator[Stored]:
         yield _describe(path, "problems")
     for path in _vault.home().glob("silence.state"):
         yield _describe(path, "silence")
+    for path in _vault.home().glob("rule-state"):
+        item = _describe(path, "alert rule state")
+        item.pending = True
+        yield item
     for folder, ext, purpose in (
         ("detection-pending", ".job", "detection job "),
         ("detection-pending", ".outcome", "detection outcome "),
         ("alert-pending", ".alert", "alert "),
+        ("rule-alert-pending", ".alert", "alert "),
     ):
         for path in sorted((_vault.home() / folder).glob("*" + ext)):
             item = _describe(path, purpose + path.stem)
