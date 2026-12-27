@@ -7,7 +7,7 @@ import re
 import shlex
 import signal
 import sys
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import aclosing
 
 logger = logging.getLogger("loglens.ingestion.command")
@@ -164,7 +164,7 @@ class AsyncCommandReader:
             start_new_session=sys.platform != "win32",
         )
 
-    async def __aiter__(self) -> AsyncIterator[str]:
+    async def __aiter__(self) -> AsyncGenerator[str, None]:
         try:
             proc = await self._spawn()
         except FileNotFoundError as exc:
@@ -331,7 +331,7 @@ class AsyncCommandReader:
                 logger.debug("proc.wait() after kill failed: %s", exc)
 
 
-async def stream_command(cmd: CmdType, *, include_stderr: bool = True) -> AsyncIterator[str]:
+async def stream_command(cmd: CmdType, *, include_stderr: bool = True) -> AsyncGenerator[str, None]:
     reader = AsyncCommandReader(cmd, include_stderr=include_stderr)
     async with aclosing(reader.__aiter__()) as lines:
         async for line in lines:

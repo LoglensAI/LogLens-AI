@@ -197,6 +197,28 @@ def test_expected_error_response_still_requires_body(monkeypatch, body, expected
     assert next(v for n, _, _, v in found if n == "check_up") == expected
 
 
+@pytest.mark.parametrize("failure", [OSError, ValueError, _policy.PolicyError])
+def test_transport_failure_cannot_match_expected_http_status(monkeypatch, failure):
+    def unavailable(*_, **__):
+        raise failure("request failed")
+
+    monkeypatch.setattr(_net, "urlopen", unavailable)
+    found = watching.ask(Check("http://site", "check", status=503, has="maintenance"))
+    assert next(v for n, _, _, v in found if n == "check_up") == 0
+    assert not any(n == "check_status" for n, _, _, _ in found)
+
+
+@pytest.mark.parametrize("status, marker, expected", [(503, "", 1), (404, "", 0), (0, "", 0)])
+def test_http_error_status_without_required_body(monkeypatch, status, marker, expected):
+    def http_error(*_, **__):
+        raise urllib.error.HTTPError("http://site", 503, "unavailable", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(_net, "urlopen", http_error)
+    found = watching.ask(Check("http://site", "check", status=status, has=marker))
+    assert next(v for n, _, _, v in found if n == "check_up") == expected
+    assert next(v for n, _, _, v in found if n == "check_status") == 503
+
+
 def test_distinct_checks_on_same_url_remain_scheduled(state, monkeypatch):
     file = state / "rules.toml"
     file.write_text(

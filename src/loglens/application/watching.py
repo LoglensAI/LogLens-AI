@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 from loglens import _net, _policy, _vault
 from loglens.application.room import reason
@@ -49,8 +50,8 @@ def ask(check: Check) -> list[Sample]:
             code = int(answer.status)
             page = answer.read(2_000_000).decode("utf-8", "replace") if check.has else ""
             good = (code == check.status if check.status else code < 400) and check.has in page
-    except (OSError, ValueError, _policy.PolicyError) as exc:
-        code = int(getattr(exc, "code", 0) or 0)
+    except HTTPError as exc:
+        code = exc.code
         # An HTTP error with the explicitly expected status can be a
         # legitimate probe, but must also satisfy the requested body marker.
         if check.status and code == check.status:
@@ -61,6 +62,9 @@ def ask(check: Check) -> list[Sample]:
                     good = False
             else:
                 good = True
+    except (OSError, ValueError, _policy.PolicyError):
+        # Connection and policy failures are not successful HTTP responses.
+        good, code = False, 0
     out: list[Sample] = [
         ("check_up", labels, now, float(good)),
         ("check_seconds", labels, now, round(time.perf_counter() - began, 4)),
