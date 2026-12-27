@@ -1,6 +1,6 @@
 # Installation
 
-LogLens runs on Linux, macOS and Windows. Use **pip** if you have Python, **Docker** if you work with containers, and the **installer** if you want
+LogLens runs on supported 64-bit Linux, Apple Silicon macOS and Windows. Use **pip** if you have Python, **Docker** if you work with containers, and the **installer** if you want
 neither.
 
 | Way | Good for | Size |
@@ -36,7 +36,7 @@ To watch all your containers, see [Agent, containers and alerts](docs/AGENT.md#d
 curl -fsSL https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/scripts/install.sh | sh
 ```
 
-It installs to `~/.local` and needs no `sudo`. On other processors, such as Macs with Intel, it installs the Python package instead.
+It installs to `~/.local` and needs no `sudo`. On other supported Linux processors it installs the Python package instead. Native Intel macOS is no longer supported: use the Linux Docker image or a Linux VM.
 
 ```bash
 sh install.sh --version 1.0.0 --dir /opt/loglens     # a certain version, another folder

@@ -8,6 +8,7 @@ from functools import lru_cache
 
 from loglens.detection.forms import without_ids_text
 from loglens.detection.timeutil import as_iso
+from loglens.domain.invariants import qualified_template
 from loglens.domain.models import LogEntry
 
 _MASKS: list[tuple[re.Pattern, str]] = [
@@ -232,7 +233,7 @@ class TemplateRegistry:
         self.entry_group: list[int] = [0] * len(entries)  # entry idx -> group idx
         index: dict[tuple[str, str], int] = {}
         for i, e in enumerate(entries):
-            key = (e.level.upper(), e.template or key_of(e))
+            key = (e.level.upper(), qualified_template(e.template or key_of(e), e.message))
             gi = index.get(key)
             if gi is None:
                 gi = len(self.groups)

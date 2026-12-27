@@ -153,12 +153,19 @@ def analyze_entries(
 def apply_model(res: AnalysisResult, model_path: str) -> AnalysisResult:
     """What a trained model says about lines that were analyzed."""
     from loglens.application import models
+    from loglens.domain.invariants import invariant_issue
 
     if not res.entries:
         return res
     model, det = models.find(model_path), res.detection
     keep, sure, new = model.predict(res.entries, np.asarray(det.scores, dtype=float))
+    for i, entry in enumerate(res.entries):
+        if issue := invariant_issue(entry.message):
+            keep[i] = True
+            sure[i] = max(sure[i], 0.95)
+            det.reasons[i] = [*det.reasons[i], f"operational invariant: {issue}"]
     det.scores = sure
+    det.flagged = np.asarray(keep, dtype=bool)
     places = [i for i in np.argsort(-sure, kind="stable").tolist() if keep[i]]
     for i in places:
         det.reasons[i] = [models.reason(sure[i], bool(new[i])), *det.reasons[i]]

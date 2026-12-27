@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from loglens.detection.templates import template_key
+from loglens.domain.invariants import qualified_template
 from loglens.domain.models import Anomaly, LogEntry
 
 _PID = re.compile(r"[\[(]\d+[\])]$")
@@ -39,7 +40,7 @@ def group_anomalies(
     groups: dict[tuple, AnomalyGroup] = {}
     for i, a in enumerate(anomalies):
         service = program(a.service)
-        key = (a.level.upper(), service, template_of(a.message))
+        key = (a.level.upper(), service, qualified_template(template_of(a.message), a.message))
         g = groups.get(key)
         if g is None:
             g = groups[key] = AnomalyGroup(

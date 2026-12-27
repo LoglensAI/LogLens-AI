@@ -44,7 +44,7 @@ def _post_json(
     body = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json", **(headers or {})}
     if secret:
-        mark = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        mark = hmac.digest(secret.encode(), body, "sha256").hex()
         headers["X-LogLens-Signature"] = f"sha256={mark}"
     req = urllib.request.Request(url, data=body, headers=headers)
     for wait in (1.0, 3.0, 0.0):  # a chat service that hiccups must not cost an alert
@@ -416,7 +416,9 @@ class AlertDispatcher:
         import re
 
         masked = re.sub(r"(?<!\S)\S*\d\S*", "<id>", a.message.lower())
-        return f"{a.level.upper()}|{a.service}|{masked[:120]}"
+        from loglens.domain.invariants import qualified_template
+
+        return f"{a.level.upper()}|{a.service}|{qualified_template(masked[:120], a.message)}"
 
     def _allowed(self, a: Anomaly) -> bool:
         now = time.time()

@@ -33,6 +33,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     from loglens.detection.shown import is_shown
     from loglens.detection.taught import Known
     from loglens.detection.templates import key_of, template_key
+    from loglens.domain.invariants import qualified_template
     from loglens.domain.scoring import has_failure, operation_degraded
     from loglens.domain.severity import get_severity
 
@@ -131,7 +132,7 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     top_lines: list[dict[str, Any]] = []
     for a in res.anomalies:
         lvl = a.level.upper()
-        key = (lvl, template_key(a.message or ""))
+        key = (lvl, qualified_template(template_key(a.message or ""), a.message or ""))
         ts = a.timestamp or ""
         ep = to_epoch(ts)
         f = fams.get(key)

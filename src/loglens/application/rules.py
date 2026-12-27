@@ -22,9 +22,9 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +118,9 @@ _ONE = re.compile(
 _LOGS = re.compile(
     r"^\s*logs\((?P<query>[^\n]{1,500})\)\s{0,3}(?P<op>>=|<=|==|!=|>|<)\s{0,3}(?P<value>\d{1,12})(?:\s{1,3}in\s{1,3}(?P<window>\d{1,5}[smhd]))?\s*$"
 )
+_HEARTBEAT = re.compile(
+    r"^\s{0,8}heartbeat\((?P<query>[^\n]{1,500})\)\s{1,3}missing\s{1,3}for\s{1,3}(?P<window>[0-9]{1,5}[smhd])\s{0,8}$"
+)
 _SILENT = re.compile(r"^\s*silent\s{1,3}for\s{1,3}(?P<window>\d{1,5}[smhd])\s*$")
 
 
@@ -137,6 +140,7 @@ class Rule:
     unit: str = ""
     quiet: tuple[int, int] | None = None  # minutes of the day in which it is not told
     tell_ok: bool = True
+    heartbeat: bool = False  # explicit must-arrive signal, including a never-seen app
 
 
 @dataclass
@@ -347,6 +351,28 @@ def _rule(raw: dict[str, Any], where: str) -> Rule:
         _seconds(raw, "window", 0, where)
     if "promql" in raw:
         rule.query = text
+    elif m := _HEARTBEAT.match(text):
+        query = m["query"].strip().strip('"').strip("'").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", app) or app in ("unknown", "other"):
+            raise RulesError(f"{where}: heartbeat needs an exact, named app (not a wildcard)")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{2,79}", query) or severity != "critical":
+            raise RulesError(
+                f"{where}: heartbeat needs a literal 3–80 character marker and severity = critical"
+            )
+        if rule.wait or rule.quiet is not None:
+            raise RulesError(
+                f"{where}: heartbeat cannot have an additional delay or quiet interval"
+            )
+        window_seconds = parse_duration(m["window"], "heartbeat")
+        if not 30 <= window_seconds <= 3600:
+            raise RulesError(f"{where}: heartbeat window must be between 30s and 1h")
+        if "repeat" not in raw:
+            rule.repeat = 300.0
+        if rule.repeat <= 0 or rule.repeat > 3 * 3600:
+            raise RulesError(f"{where}: heartbeat repeat must be greater than zero and at most 3h")
+        rule.logs = (query, "<", 1.0, window_seconds)
+        rule.heartbeat = True
+        return rule
     elif m := _LOGS.match(text):
         try:
             rule.logs = (m["query"].strip(), m["op"], float(m["value"]), parse_duration(m["window"] or "5m", "in"))  # fmt: skip
@@ -418,6 +444,19 @@ class State:
     pending: dict[str, Any] | None = None  # staged transition, even if the condition clears
 
 
+def require_heartbeat_coverage(rules: Rules, apps: Sequence[str]) -> None:
+    """Reject a critical deployment missing an explicit heartbeat for any declared app."""
+    if not apps or any(
+        not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", a) or a in ("unknown", "other") for a in apps
+    ):
+        raise RulesError("critical mode needs one or more exact --critical-app names")
+    missing = sorted(
+        set(apps) - {r.app for r in rules.alerts if r.heartbeat and r.severity == "critical"}
+    )
+    if missing:
+        raise RulesError("missing required critical heartbeat rules for: " + ", ".join(missing))
+
+
 def _fits(value: float, op: str, limit: float) -> bool:
     return {">": value > limit, "<": value < limit, ">=": value >= limit, "<=": value <= limit, "==": value == limit, "!=": value != limit}[op]  # fmt: skip
 
@@ -431,9 +470,11 @@ class Watcher:
         clock: Callable[[], float] = time.time,
         state_path: Path | None = None,
         route_token: Callable[[Rule], str] = lambda _: "",
+        count_heartbeat: Callable[[str, str, float, float], float] | None = None,
     ):  # fmt: skip
         self.rules, self._select, self._tell = rules, select, tell
         self._count, self._clock = count_logs, clock
+        self._count_heartbeat = count_heartbeat
         self.states: dict[str, dict[tuple, State]] = {}
         self.problems: dict[str, str] = {}  # rule -> why it can't be asked
         self._lock = threading.Lock()
@@ -484,16 +525,28 @@ class Watcher:
         """For which series is it true, and with which value."""
         if rule.logs is not None:
             query, op, limit, window = rule.logs
-            if self._count is None:
-                return []
-            n = self._count(query, rule.app if rule.app != "*" else "", now - window, now)
+            count = (
+                self._count_heartbeat if rule.heartbeat and self._count_heartbeat else self._count
+            )
+            if count is None:
+                raise RulesError("log rule requires the log store; no measurement is available")
+            n = count(query, rule.app if rule.app != "*" else "", now - window, now)
             return [({"job": rule.app} if rule.app else {}, n)] if _fits(n, op, limit) else []
         kind, found = Engine(self._select).instant(rule.query, now)
         if kind == "scalar":
             return [({}, float(found))] if found else []
         if kind != "vector":
             raise PromQLError("the query must give one number for each line")
-        return [({k: v for k, v in la.items() if k != "__name__"}, v) for la, v in found if not math.isnan(v)][:MOST_SERIES]  # fmt: skip
+        result = [
+            ({k: v for k, v in la.items() if k != "__name__"}, v)
+            for la, v in found
+            if not math.isnan(v)
+        ]
+        if rule.severity == "critical" and len(result) > MOST_SERIES:
+            raise RulesError(
+                "critical rule matched too many series; aggregate or split it instead of silently dropping coverage"
+            )
+        return result[:MOST_SERIES]
 
     def look(self) -> None:
         with self._lock:
@@ -637,7 +690,10 @@ def measures() -> list[dict[str, str]]:
 
 
 def _stamp(when: float) -> str:
-    return datetime.fromtimestamp(when).astimezone().isoformat(timespec="seconds")
+    # UTC arithmetic avoids platform C-runtime localtime/gmtime limits.
+    # Rule state must not fail to persist merely because formatting a timestamp failed.
+    instant = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=when)
+    return instant.isoformat(timespec="seconds")
 
 
 def spoken(seconds: float) -> str:

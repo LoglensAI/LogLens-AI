@@ -26,6 +26,7 @@ from loglens.domain.redact import redact
 logger = logging.getLogger("loglens.alert_outbox")
 MAX_PENDING = 10_000
 MAX_AGE = 120.0
+DELIVERY_WORKERS = 4  # independent destinations, bounded concurrency
 
 
 def _route(channel: Any) -> str:
@@ -43,6 +44,7 @@ class AlertOutbox:
         self._routes = {_route(c): c for c in channels}
         self._pending: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._retry: dict[str, tuple[int, float]] = {}
+        self._inflight: set[str] = set()
         self._cv = threading.Condition()
         self.sent = self.errors = 0
         for path in folder.glob("*.alert"):
@@ -136,7 +138,7 @@ class AlertOutbox:
 
     def deliver_once(self) -> bool:
         """Each destination has its own FIFO; one failing channel cannot drop
-        or reorder another channel's work. Only one delivery worker calls this."""
+        or reorder another channel's work. At most one worker owns a route."""
         with self._cv:
             now = time.monotonic()
             seen = set()
@@ -146,8 +148,13 @@ class AlertOutbox:
                 if route in seen:
                     continue
                 seen.add(route)
-                if route in self._routes and self._retry.get(key, (0, 0))[1] <= now:
+                if (
+                    route not in self._inflight
+                    and route in self._routes
+                    and self._retry.get(key, (0, 0))[1] <= now
+                ):
                     chosen = key, row, self._routes[route]
+                    self._inflight.add(route)
                     break
         if chosen is None:
             return False
@@ -169,10 +176,36 @@ class AlertOutbox:
             logger.warning(
                 "durable alert delivery failed (%s); retained for retry", type(exc).__name__
             )
+        finally:
+            with self._cv:
+                self._inflight.discard(row["route"])
+                self._cv.notify_all()
         return True
 
-    def run(self, stop: threading.Event) -> None:
+    def _work(self, stop: threading.Event) -> None:
         while not stop.is_set():
             if not self.deliver_once():
                 with self._cv:
                     self._cv.wait(timeout=0.5)
+
+    def run(self, stop: threading.Event) -> None:
+        """Bounded route workers: one slow provider cannot block a healthy one.
+
+        The queue and per-route ownership remain shared. A crash after a
+        provider accepts still has at-least-once retry semantics.
+        """
+        workers = [
+            threading.Thread(
+                target=self._work, args=(stop,), name=f"loglens-alert-route-{i}", daemon=True
+            )
+            for i in range(DELIVERY_WORKERS - 1)
+        ]
+        for worker in workers:
+            worker.start()
+        try:
+            self._work(stop)
+        finally:
+            with self._cv:
+                self._cv.notify_all()
+            for worker in workers:
+                worker.join(1)

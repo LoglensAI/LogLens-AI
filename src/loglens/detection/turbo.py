@@ -13,6 +13,7 @@ from loglens.detection.forms import without_ids
 from loglens.detection.forms import zeros as with_zeros
 from loglens.detection.limits import available_memory
 from loglens.detection.templates import template_key
+from loglens.domain.invariants import candidate, invariant_issue, qualified_template
 from loglens.domain.scoring import (
     Reason,
     Signals,
@@ -182,7 +183,7 @@ def _process_range(args):
         if e is None:
             return None
         step = mask_template(e.message)
-        key = (e.level, step, program(e.service))
+        key = (e.level, qualified_template(step, e.message), program(e.service))
         slot = local.setdefault(key, [0, e.message, e.level, e.service, at, at, {}])
         found = session_of(e) if with_sessions else None
         a = raw.find(found.encode()) if found else -1
@@ -204,6 +205,14 @@ def _process_range(args):
             raw_count += blob.count(b"\n") + (not blob.endswith(b"\n"))
             lines = blob.split(b"\n")
             forms = _forms(blob)
+            # An invariant is an exact comparison of values, not a form.
+            # Read all candidate records so healthy samples cannot hide a
+            # single violating record in a chunk.
+            for i, raw in enumerate(lines):
+                if candidate(raw):
+                    e = parse_line(raw.decode("utf-8", "replace").rstrip("\r\n"), fmt, layout)
+                    if e is not None and (issue := invariant_issue(e.message)):
+                        forms[i] += b"\x01" + issue.encode("ascii")
             starts = list(accumulate(map(len, lines), initial=0))
             for with_names in (False, True):
                 if with_names:
@@ -424,6 +433,12 @@ def score_templates(
                 known.harmless[t.template] += t.count
             t.score = max(t.score, TAUGHT_BAD) if said[0] else min(t.score, USUAL_STEP)
             t.reasons = [said[1], *t.reasons]
+    # Do not let learned dismissal or crash-folding suppress a measured
+    # integrity/progress violation, even in approximate scanning mode.
+    for t in out:
+        if issue := invariant_issue(t.sample):
+            t.score = max(t.score, threshold, 0.95)
+            t.reasons.append(f"operational invariant: {issue}")
     out.sort(key=lambda t: (-t.score, t.level, t.service, t.template))
     return out
 

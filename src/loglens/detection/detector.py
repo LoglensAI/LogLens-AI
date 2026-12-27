@@ -20,6 +20,7 @@ from loglens.detection.shown import MARKED_AS_INFO
 from loglens.detection.taught import FINE, HARMLESS, Known
 from loglens.detection.templates import TemplateRegistry, parse_timestamp
 from loglens.detection.textvec import unit_rows
+from loglens.domain.invariants import invariant_issue
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import (
     HISTORY_HEAD,
@@ -810,6 +811,14 @@ def detect(
         auto = otsu_threshold(scores)
         if auto is not None:
             threshold = auto
+    # A measured violation is not a learned rarity. A healthy observation has
+    # a different registry key, and neither a taught template nor auto
+    # threshold can hide an explicit, same-scope integrity/progress violation.
+    for g in registry.groups:
+        if issue := invariant_issue(g.representative.message):
+            scores[g.indices] = np.maximum(scores[g.indices], max(0.95, threshold))
+            for i in g.indices:
+                reasons[i] = [*reasons[i], MARKED_AS_INFO, f"operational invariant: {issue}"]
     flagged = scores >= threshold
 
     parts = np.column_stack([comp_n, comp_b, comp_p, comp_c, comp_s])

@@ -192,6 +192,90 @@ Before expanding beyond a pilot, run at least 72 hours of representative load wi
 critical recall, actionable precision and alert delay, reconcile acknowledged records and detector completion, and
 exercise backup/restore, abrupt failure, peer lag, retention, and upgrade/rollback on the intended storage platform.
 
+## Critical incident detection profile
+
+Use this opt-in profile when an instance is responsible for an explicitly defined set of
+critical services:
+
+```bash
+# Inject LOGLENS_KEY_FILE and three distinct randomly generated tokens
+# (LOGLENS_TOKEN, LOGLENS_SEND_TOKEN, LOGLENS_READ_TOKEN) from your secret manager.
+# For a non-loopback host, supply --cert and --key.
+loglens serve --critical-mode --critical-app payments --critical-app inventory \
+  --rules /etc/loglens/critical.toml --alert --every 1
+```
+
+Configure at least one durable default alert channel with `--alert` or `--alert-to`.
+List every critical application using `--critical-app`. The profile refuses startup
+if any declared application lacks a critical heartbeat rule, if scoped tokens are missing
+or reused, if the encryption key is unmanaged, or if stored/durable detection is disabled.
+An invalid rule-file reload keeps the previous validated rules running and turns readiness
+unhealthy. A stalled rule evaluator also turns readiness unhealthy.
+
+Example `critical.toml`:
+
+```toml
+[[alert]]
+name = "Payment health signal missing"
+app = "payments"
+when = 'heartbeat("payment_heartbeat_ok") missing for 30s'
+severity = "critical"
+repeat = "1m"
+
+[[alert]]
+name = "Inventory health signal missing"
+app = "inventory"
+when = 'heartbeat("inventory_heartbeat_ok") missing for 30s'
+severity = "critical"
+repeat = "1m"
+```
+
+Each service emits its dedicated exact success marker as a bare line, INFO line or parsed
+INFO/DEBUG/NOTICE message, after completing a meaningful health operation. Do not emit it
+when the check fails. Use marker identifiers of 3–80 letters, digits, underscores, dots
+or hyphens; no wildcard or search expressions. The window is 30 seconds to one hour;
+choose a heartbeat cadence comfortably below it (e.g. 10 seconds). The evaluator runs
+every 15 seconds, so notification latency also depends on evaluation and delivery.
+The first check detects an app that has never sent a success marker. Recent lookalikes
+or failed checks mentioning the same marker do not count as success. A bounded scan of
+the latest 256 matching candidates fails toward an absence alert if flooded with lookalikes.
+The missing signal and repeat state survive process restart. The rule measures arrival
+in the log store, not an independently authenticated proof of health.
+
+Instrument high-value business invariants as explicit INFO events, for example:
+
+```text
+invariant=conservation expected=100 observed=99
+invariant=conservation expected=10.00 actual=9.99 tolerance=0.01
+invariant=progress pending=12 attempts=3 completed_delta=0
+```
+
+The first and third examples represent critical evidence; the second is within the
+inclusive tolerance and is not a breach. Use one event for measurements of the same
+scope/window and currency/unit. Numbers use signed decimal notation (up to 18 integer
+digits and 9 fractional digits); omit thousands separators, exponents, and units.
+Progress requires positive pending work, at least three attempts, and zero completions.
+Malformed, ambiguous or duplicate fields are not treated as authoritative comparisons;
+validate producers' telemetry schemas and alert on missing or invalid measurements with
+application-specific rules. Critical breaches are compared before template deduplication,
+bypass learned routine suppression, and keep the source level separate from incident severity.
+
+Default and named-rule outboxes each have up to four concurrent delivery workers with
+one in-flight send per destination and destination-local FIFO order. Slow destinations
+do not block independent destinations while workers are available. Multiple provider
+failures can exhaust workers; queued alerts are retained and readiness reports trouble.
+Delivery is at least once, not exactly once.
+
+For a sole **critical incident detector within a declared service boundary**, require
+application-specific failure and freshness rules, two nodes in independent failure domains,
+redundant alert destinations, and an independent external liveness check that monitors
+the detector, its queue, the notification path, and missed producer heartbeats.
+A log-only detector cannot infer every incident from absent or misleading telemetry,
+or page if all of its own instances are unreachable. Token scopes are not per-app
+authorization; isolate separate trust domains. Before relying on the deployment,
+complete the 72-hour acceptance test above, including loss of each monitor and
+notification destination. A successful installation is not a production SLA.
+
 ## Verify what you install
 
 ```bash

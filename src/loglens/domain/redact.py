@@ -36,7 +36,7 @@ def _iban(m: re.Match) -> str:
 
 _SECRET_NAME = (
     r"password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?!or)|credential"
-    r"|cookie|session[_-]?id|\bsid\b|\bpin\b|\bcvv\b|\bcvc\b|\bssn\b|\biban\b"
+    r"|cookie|session[_-]?(?:id|ref(?:erence)?)|\bsid\b|\bpin\b|\bcvv\b|\bcvc\b|\bssn\b|\biban\b"
 )
 
 
@@ -47,7 +47,7 @@ _FIELD = re.compile(r"(?i)(?<![\w.-])(?P<quote>\\?[\"']|)(?P<key>[\w.-]{1,80})(?
 _SECRET_FIELD = re.compile(
     r"(?i)(?:^|[_.-])(?:passwords?|passwd|passphrases?|pwd|secrets?|tokens?|api[_-]?keys?|"
     r"access[_-]?keys?|private[_-]?keys?|auth|authorization|credentials?|cookies?|"
-    r"session[_-]?id|sid|pin|cvv|cvc|ssn|iban)$"
+    r"session[_-]?(?:id|ref(?:erence)?)|sid|pin|cvv|cvc|ssn|iban)$"
 )
 _STATUS = re.compile(
     r"(?i)(?:fail(?:ed|ure)?|succeeded|success|passed|denied|refused|rejected|required|"
@@ -217,6 +217,13 @@ _PATTERNS: list[tuple[re.Pattern, str | Callable[[re.Match], str]]] = [
             r"(?i)\b(sess(?:ion)?(?:[_-]?id)?|sid|jsessionid|phpsessid|connect\.sid|[cx]srf[\w-]{0,20})=(?=[^\s;,&]{0,100}\d)[\w%.+/:-]{16,400}"
         ),
         r"\1=<redacted>",
+    ),
+    (
+        re.compile(
+            r"(?i)\b(session[ _-]reference)[ \t]{1,8}(?!(?:validated|recovered|requested|generated|unavailable|required|invalid|missing|expired)\b)"
+            r"[a-z0-9._~+/%=-]{8,}"
+        ),
+        r"\1 <redacted>",
     ),
     # password=abc, however short it is
     (

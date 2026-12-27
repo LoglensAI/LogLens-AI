@@ -103,6 +103,14 @@ window = "10m"
 # when = "silent for 25h"
 # app  = "backup"
 
+# A required signal: alerts even if this app has never sent a log.
+# [[alert]]
+# name = "Payment heartbeat missing"
+# when = 'heartbeat("payment_heartbeat_ok") missing for 2m'
+# app = "payments"
+# severity = "critical"
+# repeat = "5m"
+
 # --- Your addresses from outside -------------------------------------------------
 
 # [[check]]

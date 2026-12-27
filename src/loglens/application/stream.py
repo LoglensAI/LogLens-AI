@@ -24,6 +24,7 @@ from loglens.detection.parser import LAYOUT_LINES, parse_line, sniff_format
 from loglens.detection.run import RunConfig
 from loglens.detection.taught import Taught
 from loglens.detection.templates import template_key
+from loglens.domain.invariants import candidate, invariant_issue
 from loglens.domain.models import Anomaly, LogEntry
 
 if TYPE_CHECKING:
@@ -109,6 +110,15 @@ class StreamWatch:
         forms = _IDS.sub(b"0", with_levels_as_letters(blob)).split(b"\n")
         now, judge = self._clock(), self.judge
         out: list[Anomaly] = []
+        # Values in an explicit invariant are significant even when the
+        # canonical form strips every digit. Check *all* candidate records,
+        # not merely the first ALIKE samples of a form.
+        checked: dict[int, LogEntry] = {}
+        for i, line in enumerate(lines):
+            if candidate(line) and (entry := self._entry(line)) is not None:
+                if issue := invariant_issue(entry.message):
+                    forms[i] += b"\x01" + issue.encode("ascii")
+                    checked[i] = entry
         places: dict[bytes, list[int]] = {}
         for i, form in enumerate(forms):
             at = places.get(form)
@@ -122,7 +132,7 @@ class StreamWatch:
                 continue
             kind = self._forms.get(form)
             for i in places[form]:
-                e = self._entry(lines[i])
+                e = checked.get(i) or self._entry(lines[i])
                 if e is None:
                     continue
                 if kind is None:

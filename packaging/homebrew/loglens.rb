@@ -5,7 +5,7 @@ class Loglens < Formula
   license :cannot_represent # PolyForm Shield 1.0.0
 
   on_macos do
-    # Apple Silicon only. Macs with Intel: `pipx install loglensai`.
+    # Apple Silicon only. Intel Macs: use a Linux VM/container.
     on_arm do
       url "https://github.com/LoglensAI/LogLens-AI/releases/download/v0.13.0/loglens-macos-arm64.tar.gz"
       sha256 "REPLACED_BY_CI_ARM64"

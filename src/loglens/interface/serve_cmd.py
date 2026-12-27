@@ -100,6 +100,16 @@ def serve(
     rules: Path = typer.Option(
         None, "--rules", help="Alerts of your own, in a file (see: loglens alerts init)."
     ),
+    critical_mode: bool = typer.Option(
+        False,
+        "--critical-mode",
+        help="Require durable detection, scoped tokens, key, delivery and heartbeat coverage.",
+    ),
+    critical_app: list[str] = typer.Option(
+        [],
+        "--critical-app",
+        help="Required app identity for critical heartbeat coverage. Repeat.",
+    ),
     alert: bool = typer.Option(
         False, "--alert", help="Tell the channels of the LOGLENS_* settings what is unusual."
     ),
@@ -129,6 +139,36 @@ def serve(
     from loglens.application.helper import small
     from loglens.infrastructure.log_store import LogStore
     from loglens.infrastructure.metrics_store import MetricsStore
+
+    if critical_mode:
+        from loglens.application.rules import RulesError, load, require_heartbeat_coverage
+
+        if to or no_logs or forget:
+            ui.stop(
+                "Critical mode requires the local durable detector, stored logs and remembered state.",
+                2,
+            )
+        if not (alert or alert_to) or rules is None:
+            ui.stop("Critical mode requires default --alert/--alert-to delivery and --rules.", 2)
+        if _vault.key_source() not in ("LOGLENS_KEY", "LOGLENS_KEY_FILE", "LOGLENS_KEY_COMMAND"):
+            ui.stop("Critical mode requires an explicitly managed encryption key.", 2)
+        tokens = [
+            os.environ.get(name, "")
+            for name in ("LOGLENS_TOKEN", "LOGLENS_SEND_TOKEN", "LOGLENS_READ_TOKEN")
+        ]
+        if min(map(len, tokens)) < 16 or len(set(tokens)) != 3:
+            ui.stop(
+                "Critical mode requires distinct admin, send and read tokens of at least 16 characters.",
+                2,
+            )
+        if host not in ("127.0.0.1", "localhost", "::1") and not (cert and key):
+            ui.stop("Critical mode requires TLS on non-loopback listeners.", 2)
+        try:
+            require_heartbeat_coverage(load(rules), critical_app)
+        except RulesError as exc:
+            ui.stop(str(exc), 2)
+    elif critical_app:
+        ui.stop("--critical-app requires --critical-mode.", 2)
 
     logging.basicConfig(format="[LogLens] %(message)s", level=logging.WARNING)
     stop = threading.Event()
@@ -205,6 +245,7 @@ def serve(
         watching = Watching(
             store, logs, rules, of_a_rule, [told[2]] if told[2] else [],
             note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False), durable=True,
+            critical_apps=critical_app if critical_mode else (),
         )  # fmt: skip
     except (RulesError, OSError, ValueError, _vault.VaultError) as exc:
         ui.stop(str(exc), 2)

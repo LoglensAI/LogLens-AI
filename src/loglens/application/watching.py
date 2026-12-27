@@ -20,7 +20,15 @@ from urllib.parse import urlsplit
 
 from loglens import _net, _vault
 from loglens.application.room import reason
-from loglens.application.rules import Check, Rule, Rules, RulesError, Watcher, load
+from loglens.application.rules import (
+    Check,
+    Rule,
+    Rules,
+    RulesError,
+    Watcher,
+    load,
+    require_heartbeat_coverage,
+)
 from loglens.domain.models import Anomaly
 from loglens.infrastructure.alert_outbox import AlertOutbox
 from loglens.infrastructure.alerts import AlertDispatcher, channel
@@ -80,6 +88,7 @@ class Watching:
         tell: Callable[[str, Anomaly], None], default: Sequence[Any] = (),
         note: Callable[[str], None] = logger.warning,
         durable: bool = False,
+        critical_apps: Sequence[str] = (),
     ):  # fmt: skip
         """``tell``: the server's own output. ``default``: channels for rules that name none."""
         self.store, self.logs, self.file = store, logs, file
@@ -88,7 +97,14 @@ class Watching:
         self._stamp = self._mtime()
         rules = load(file) if file is not None else Rules()
         self._durable = durable
+        self._critical_apps = tuple(critical_apps)
         self._failure = ""
+        self._config_failure = ""
+        self._last_success = 0.0
+        if self._critical_apps:
+            if not durable or logs is None:
+                raise RulesError("critical mode requires durable detection and rule delivery")
+            require_heartbeat_coverage(rules, self._critical_apps)
         self._senders = self._channels(rules)
         self.outbox = (
             AlertOutbox(_vault.home() / "rule-alert-pending", list(self._senders.values()))
@@ -102,6 +118,7 @@ class Watching:
             self._count,
             state_path=_vault.home() / "rule-state" if durable else None,
             route_token=self._route_token,
+            count_heartbeat=self._count_heartbeat,
         )
         self._due: dict[str, float] = {}
         self._host = Host()
@@ -124,8 +141,29 @@ class Watching:
 
     def _count(self, query: str, app: str, since: float, until: float) -> float:
         if self.logs is None:
-            return 0.0
+            raise RulesError("log rule has no durable log store")
         return float(sum(self.logs.count(query, app or None, since=since, until=until).values()))
+
+    def _count_heartbeat(self, marker: str, app: str, since: float, until: float) -> float:
+        """A failed check mentioning the marker is not a successful heartbeat."""
+        if self.logs is None:
+            raise RulesError("heartbeat rule has no durable log store")
+        from loglens.detection.parser import detect_format, parse_line
+
+        # Bounded candidate scan. A flood of lookalikes can cause an absence
+        # alarm, but cannot turn an absent success marker into a healthy app.
+        for line in reversed(self.logs.search(marker, app, since=since, until=until, limit=256)):
+            raw = line.text.strip()
+            if raw in (marker, f"INFO {marker}"):
+                return 1.0
+            entry = parse_line(raw, detect_format(raw))
+            if (
+                entry
+                and entry.message.strip() == marker
+                and entry.level in ("INFO", "DEBUG", "NOTICE")
+            ):
+                return 1.0
+        return 0.0
 
     def _told(self, rule: Rule, a: Anomaly) -> None:
         if self._durable:
@@ -170,8 +208,14 @@ class Watching:
         self._say(a.service, a)
 
     def health(self) -> str:
+        if self._config_failure:
+            return self._config_failure
         if self._failure:
             return self._failure
+        if self._critical_apps and (
+            not self._last_success or time.monotonic() - self._last_success > 45
+        ):
+            return "critical rule evaluator has not completed a recent evaluation"
         if self.watcher.problems:
             return "one or more alert rules cannot be evaluated or durably accepted"
         return self.outbox.health() if self.outbox is not None else ""
@@ -184,9 +228,16 @@ class Watching:
         try:
             rules = load(self.file)
             senders = self._channels(rules)
+            if self._critical_apps:
+                require_heartbeat_coverage(rules, self._critical_apps)
         except RulesError as exc:
+            if self._critical_apps:
+                self._config_failure = (
+                    "critical rules reload failed; previous validated rules remain active"
+                )
             self._note(f"{exc} The rules from before stay in use.")
             return
+        self._config_failure = ""
         self.watcher.use(rules)
         self.watcher.problems = {
             name: why
@@ -215,6 +266,7 @@ class Watching:
                 raise
         before = dict(self.watcher.problems)
         self.watcher.look()
+        self._last_success = time.monotonic()
         for name, why in self.watcher.problems.items():
             if before.get(name) != why:
                 self._note(f'The alert "{name}" can\'t be asked: {why}')

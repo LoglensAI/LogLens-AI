@@ -188,7 +188,10 @@ class AsyncCommandReader:
                 # report its status. Signalling it here lost the exit code of
                 # about 1 in 6 failing commands, which then looked successful.
                 await self._reap(proc, 1.0)
-            await self._terminate(proc)
+            if sys.platform == "win32":
+                await self._finish_windows(proc)
+            else:
+                await self._terminate(proc)
             self.returncode = proc.returncode
             if self.returncode == 1 and self._powershell_found_nothing():
                 self.returncode = 127
@@ -223,6 +226,36 @@ class AsyncCommandReader:
             await asyncio.wait_for(proc.wait(), timeout=timeout)
         except asyncio.TimeoutError:
             pass
+
+    async def _finish_windows(self, proc: asyncio.subprocess.Process) -> None:
+        # A Windows process may have a return code before its Proactor pipes
+        # disconnect. The pumps were cancelled above; discard unread bytes
+        # during shutdown rather than leaving transports for GC after the
+        # event loop closes. Read bounded chunks, never a whole output buffer.
+        async def discard(stream: asyncio.StreamReader | None) -> None:
+            if stream is not None:
+                while await stream.read(_CHUNK):
+                    pass
+
+        drains = [asyncio.create_task(discard(stream)) for stream in (proc.stdout, proc.stderr)]
+        try:
+            await self._terminate(proc)
+            _, pending = await asyncio.wait(drains, timeout=self.kill_timeout)
+            if pending:
+                logger.debug(
+                    "Windows command pipes still open after termination; closing transport"
+                )
+        finally:
+            for task in drains:
+                task.cancel()
+            await asyncio.gather(*drains, return_exceptions=True)
+            # asyncio.Process does not expose a public close method. Close its
+            # underlying CPython transport while the loop is still alive,
+            # including when a descendant keeps a pipe open after taskkill.
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
+            await asyncio.sleep(0)
 
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         if proc.returncode is not None:

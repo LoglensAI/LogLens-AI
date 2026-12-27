@@ -25,6 +25,7 @@ from loglens.detection.parser import parse_line, sniff_format, sounds_bad
 from loglens.detection.promql import Engine, PromQLError
 from loglens.detection.templates import template_key
 from loglens.domain.incident import effective_level
+from loglens.domain.invariants import qualified_template
 from loglens.domain.models import Anomaly
 from loglens.domain.redact import redact
 from loglens.domain.severity import get_severity
@@ -72,7 +73,7 @@ class Board:
         rule = "a rule of yours" in a.reasons
         over = rule and a.message.startswith("OK again: ")
         title = a.message.removeprefix("OK again: ").removesuffix(" (it goes on)")
-        about = title if rule else template_key(title) if why not in ("stopped", "slower") else why + template_key(title)  # fmt: skip
+        about = title if rule else qualified_template(template_key(title), title) if why not in ("stopped", "slower") else why + template_key(title)  # fmt: skip
         key = hashlib.sha256(f"{app}|{rule}|{about}".encode()).hexdigest()[:16]
         lines = 1 + sum(int(m[1].replace(",", "")) for r in a.reasons if (m := _SINCE.match(r)))
         with self._lock:

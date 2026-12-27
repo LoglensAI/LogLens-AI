@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from loglens.domain.invariants import invariant_issue
 from loglens.domain.severity import HARD_FLAG_SEVERITY, SEVERITY_BASE, get_severity
 
 CHRONIC_DAMP = 0.45
@@ -167,6 +168,16 @@ _IMPACT = tuple(
             ),
         ),
         (
+            "replication integrity loss",
+            (
+                r"\b(?:replication|replicas?)\b",
+                r"\b(?:diverg\w*|split[- ]brain)\b",
+                r"\b(?:writes?|commits?|updates?|mutations?)\b",
+                r"\b(?:conflicting|inconsistent|different) (?:values?|versions?|records?|writes?)\b",
+                r"\b(?:primary|leader|master)\b",
+            ),
+        ),
+        (
             "delivery stalled",
             (
                 r"\b(?:queue|backlog|pending|unsettled|unacknowledged|messages?|deliveries)\b",
@@ -182,7 +193,7 @@ _IMPACT = tuple(
                 r"\b(?:login|log[- ]in|sign[- ]in|authenticat\w*)\b",
                 r"\b(?:redirect\w*|loop\w*|return\w*|denied|reject\w*)\b",
                 r"\b(?:no|without|never|cannot|unable to|not)\b",
-                r"\b(?:session|access|token|authenticated)\b",
+                r"\b(?:session|access|token|authenticated|sign[- ]in|log[- ]in)\b",
             ),
         ),
         (
@@ -295,6 +306,17 @@ _LOCAL_AUTH = re.compile(
     r"\b(?:one|single|individual)\b.{0,60}\b(?:login|authentication|request)\b.{0,60}\b(?:denied|rejected|invalid)\b.{0,100}\b(?:others?|remaining|other users)\b.{0,60}\b(?:normal\w*|healthy|success\w*|signed in|authenticated)\b",
     re.IGNORECASE,
 )
+_EXPECTED_LOCAL_QUOTA = re.compile(
+    r"\b(?:one|single|individual)\b.{0,60}\b(?:customer|client|user|tenant|request)\b.{0,60}\b(?:429|rate[- ]limit(?:ed)?)\b"
+    r".{0,100}\b(?:others?|remaining|other (?:customers?|clients?|users?|tenants?|requests?))\b.{0,60}\b(?:normal\w*|healthy|success\w*|served)\b",
+    re.IGNORECASE,
+)
+_EXPECTED_RETENTION = re.compile(
+    r"\b(?:expired|past retention|outdated)\b.{0,80}\b(?:audit|logs?|records?|history|entries|data)\b"
+    r".{0,80}\b(?:purged|deleted|removed|expired|erased)\b.{0,100}\b(?:scheduled retention|retention policy|retention schedule)\b",
+    re.IGNORECASE,
+)
+
 _USER_VALIDATION = re.compile(
     r"\b(?:invalid|rejected|declined)\b.{0,100}\b(?:corrected|correction|accepted|succeeded)\b"
     r"|\b(?:card|payment) declined\b.{0,60}\b(?:insufficient (?:funds|balance)|expired card)\b.{0,80}\b(?:alternate|alternative|another) payment\b",
@@ -315,7 +337,7 @@ _CAPABILITY_HINT = re.compile(
     re.IGNORECASE,
 )
 _BENIGN_HINT = re.compile(
-    r"\b(?:no|zero|unit|integration|synthetic|isolated|chaos|rehearsal|fixture|simulation|test|alert|threshold|detection|rule|monitoring|configured|configuration|enabled|registered|invalid|rejected|declined|one|single|individual|resumed|restored|recovered|back to normal)\b",
+    r"\b(?:no|zero|unit|integration|synthetic|isolated|chaos|rehearsal|fixture|simulation|test|alert|threshold|detection|rule|monitoring|configured|configuration|enabled|registered|invalid|rejected|declined|one|single|individual|resumed|restored|recovered|back to normal|expired|retention)\b",
     re.IGNORECASE,
 )
 
@@ -335,12 +357,30 @@ def benign_assertion(message: str) -> bool:
         or _CONFIG_CONTEXT.search(text)
         or _USER_VALIDATION.search(text)
         or _LOCAL_AUTH.search(text)
+        or (
+            _EXPECTED_LOCAL_QUOTA.search(text)
+            and not re.search(
+                r"\b(?:all|every|entire|100%)\b.{0,60}\b(?:429|blocked|unavailable|rejected)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        or (
+            _EXPECTED_RETENTION.search(text)
+            and not re.search(
+                r"\b(?:unexpected\w*|accidental\w*|premature\w*|unintended|unexpired|active)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
         or (_RECOVERED.search(text) and is_settled(text))
     )
 
 
 def critical_impact(message: str) -> str:
     """A high-confidence, concrete critical capability or integrity loss."""
+    if issue := invariant_issue(message):
+        return issue
     text = message[:2000]
     return _critical_impact(text) if _IMPACT_HINT.search(text) else ""
 
@@ -470,6 +510,7 @@ def has_failure(message: str) -> bool:
 
 _NONE_RE = re.compile(
     r"\b(?:0|no|zero|without|free of)\s+(?:\w+\s+)?(?:errors?|failures?|failed|failing|exceptions?|problems?)\b"
+    r"|\b(?:no|zero|without) (?:mismatch(?:es)?|discrepanc(?:y|ies)|corrupt(?:ed)? (?:records?|files?|blocks?|entries|data))\b"
     r"|\b(?:errors?|failures?|failed|exceptions?)[\w.]{0,40}[\"']?\s?[:=]\s?[\"']?(?:0\b(?![.:]\d)|none\b|null\b|false\b)"
 )
 
