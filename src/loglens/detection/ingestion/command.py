@@ -7,7 +7,8 @@ import re
 import shlex
 import signal
 import sys
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
+from contextlib import aclosing
 
 logger = logging.getLogger("loglens.ingestion.command")
 
@@ -83,6 +84,32 @@ TOOL_NOTICE_RE = re.compile(r"^tail: ")
 _NO_SUCH_COMMAND = re.compile(r"FullyQualifiedErrorId\s*:\s*CommandNotFoundException")
 
 
+class _ClosingProtocol(asyncio.subprocess.SubprocessStreamProtocol):
+    """Observe full subprocess transport disconnection, not just child exit."""
+
+    def __init__(self, loop):
+        super().__init__(limit=_CHUNK, loop=loop)
+        self.closed = asyncio.Event()
+
+    def connection_lost(self, exc):
+        try:
+            super().connection_lost(exc)
+        finally:
+            self.closed.set()
+
+
+async def _windows_process(*args, stderr):
+    loop = asyncio.get_running_loop()
+    transport, protocol = await loop.subprocess_exec(
+        lambda: _ClosingProtocol(loop),
+        *args,
+        stdin=None,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=stderr,
+    )
+    return asyncio.subprocess.Process(transport, protocol, loop)
+
+
 class AsyncCommandReader:
     def __init__(
         self,
@@ -114,14 +141,13 @@ class AsyncCommandReader:
                 command = (
                     f"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); {self.cmd}"
                 )
-                return await asyncio.create_subprocess_exec(
+                return await _windows_process(
                     "powershell.exe",
                     "-NoLogo",
                     "-NoProfile",
                     "-NonInteractive",
                     "-Command",
                     command,
-                    stdout=asyncio.subprocess.PIPE,
                     stderr=stderr,
                 )
             # Own process group, so stopping it also stops what the shell
@@ -129,6 +155,8 @@ class AsyncCommandReader:
             return await asyncio.create_subprocess_shell(
                 self.cmd, stdout=asyncio.subprocess.PIPE, stderr=stderr, start_new_session=True
             )
+        if sys.platform == "win32":
+            return await _windows_process(*self.cmd, stderr=stderr)
         return await asyncio.create_subprocess_exec(
             *self.cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -136,7 +164,7 @@ class AsyncCommandReader:
             start_new_session=sys.platform != "win32",
         )
 
-    async def __aiter__(self) -> AsyncIterator[str]:
+    async def __aiter__(self) -> AsyncGenerator[str, None]:
         try:
             proc = await self._spawn()
         except FileNotFoundError as exc:
@@ -188,7 +216,10 @@ class AsyncCommandReader:
                 # report its status. Signalling it here lost the exit code of
                 # about 1 in 6 failing commands, which then looked successful.
                 await self._reap(proc, 1.0)
-            await self._terminate(proc)
+            if sys.platform == "win32":
+                await self._finish_windows(proc)
+            else:
+                await self._terminate(proc)
             self.returncode = proc.returncode
             if self.returncode == 1 and self._powershell_found_nothing():
                 self.returncode = 127
@@ -224,6 +255,43 @@ class AsyncCommandReader:
         except asyncio.TimeoutError:
             pass
 
+    async def _finish_windows(self, proc: asyncio.subprocess.Process) -> None:
+        # A Windows process may have a return code before its Proactor pipes
+        # disconnect. The pumps were cancelled above; discard unread bytes
+        # during shutdown rather than leaving transports for GC after the
+        # event loop closes. Read bounded chunks, never a whole output buffer.
+        async def discard(stream: asyncio.StreamReader | None) -> None:
+            if stream is not None:
+                while await stream.read(_CHUNK):
+                    pass
+
+        drains = [asyncio.create_task(discard(stream)) for stream in (proc.stdout, proc.stderr)]
+        try:
+            await self._terminate(proc)
+            _, pending = await asyncio.wait(drains, timeout=self.kill_timeout)
+            if pending:
+                logger.debug(
+                    "Windows command pipes still open after termination; closing transport"
+                )
+        finally:
+            for task in drains:
+                task.cancel()
+            await asyncio.gather(*drains, return_exceptions=True)
+            # asyncio.Process does not expose a public close method. Close its
+            # underlying CPython transport while the loop is still alive,
+            # including when a descendant keeps a pipe open after taskkill.
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
+            protocol = getattr(proc, "_protocol", None)
+            if isinstance(protocol, _ClosingProtocol):
+                # A Proactor may schedule multiple callbacks after close().
+                # Await disconnection while the loop is alive, rather than
+                # assuming one sleep(0) is enough on every Python version.
+                await asyncio.wait_for(protocol.closed.wait(), timeout=self.kill_timeout)
+            else:
+                await asyncio.sleep(0)
+
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         if proc.returncode is not None:
             return
@@ -242,7 +310,13 @@ class AsyncCommandReader:
             except ProcessLookupError:
                 pass
 
-            await proc.wait()
+            await self._reap(proc, self.kill_timeout)
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await asyncio.wait_for(proc.wait(), timeout=self.kill_timeout)
             return
         if not self._signal(proc, signal.SIGTERM):
             await self._reap(proc, self.kill_timeout)  # gone, status not collected yet
@@ -257,7 +331,8 @@ class AsyncCommandReader:
                 logger.debug("proc.wait() after kill failed: %s", exc)
 
 
-async def stream_command(cmd: CmdType, *, include_stderr: bool = True) -> AsyncIterator[str]:
+async def stream_command(cmd: CmdType, *, include_stderr: bool = True) -> AsyncGenerator[str, None]:
     reader = AsyncCommandReader(cmd, include_stderr=include_stderr)
-    async for line in reader:
-        yield line
+    async with aclosing(reader.__aiter__()) as lines:
+        async for line in lines:
+            yield line

@@ -33,7 +33,8 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
     from loglens.detection.shown import is_shown
     from loglens.detection.taught import Known
     from loglens.detection.templates import key_of, template_key
-    from loglens.domain.scoring import has_failure
+    from loglens.domain.invariants import qualified_template
+    from loglens.domain.scoring import has_failure, operation_degraded
     from loglens.domain.severity import get_severity
 
     # The worker may come from a server process that was started with other settings.
@@ -121,13 +122,17 @@ def _analyze_slice(payload: dict[str, Any]) -> dict[str, Any]:
         """Is it only here because few requests have this step?"""
         parts = (a.entry.metadata.get("scores") if a.entry else None) or {}
         alone = max(float(parts.get(k, 0.0)) for k in "BP") if parts else 1.0
-        return get_severity(a.level) > 4 and alone < 0.7 and not has_failure(a.message)
+        return (
+            get_severity(a.level) > 4
+            and alone < 0.7
+            and not (has_failure(a.message) or operation_degraded(a.message))
+        )
 
     fams: dict[tuple[str, str], dict[str, Any]] = {}
     top_lines: list[dict[str, Any]] = []
     for a in res.anomalies:
         lvl = a.level.upper()
-        key = (lvl, template_key(a.message or ""))
+        key = (lvl, qualified_template(template_key(a.message or ""), a.message or ""))
         ts = a.timestamp or ""
         ep = to_epoch(ts)
         f = fams.get(key)

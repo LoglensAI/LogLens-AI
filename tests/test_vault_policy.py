@@ -179,7 +179,7 @@ def test_every_kind_of_file_is_rotated_and_deleted(tmp_path, monkeypatch):
         "results": "r/a.loglens.json", "event": "s/events/shop/a.event",
         "review index": "s/review/a.index", "synonyms": "s/cache/synonyms.json", "load checks": "s/cache/load.json",
         "usual": "s/usual/apps/a-shop-1.usual", "problems": "s/problems.board",
-        "silence": "s/silence.state",
+        "silence": "s/silence.state", "alert rule state": "s/rule-state",
     }  # fmt: skip
     # Whoever adds a kind of file to the code has to add it here and to stored_data.py.
     source = Path(loglens_package.__file__).parent

@@ -15,17 +15,20 @@ line and in an alert are the same. ``promql = "..."`` takes a query of your own.
 from __future__ import annotations
 
 import difflib
+import hashlib
+import json
 import math
 import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
-from datetime import datetime
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from loglens import _vault
 from loglens.application.settings import parse_duration, tomllib
 from loglens.detection.promql import Engine, PromQLError, parse
 from loglens.domain.errors import LogLensError
@@ -35,6 +38,7 @@ FILE = "loglens-alerts.toml"
 SEVERITIES = {"info": "NOTICE", "warning": "WARN", "error": "ERROR", "critical": "CRITICAL"}
 MOST = 200  # alerts in one file
 MOST_SERIES = 50  # of one alert, such as one for each route
+COVERAGE_SUFFIX = " [measurement unavailable]"
 
 
 class RulesError(LogLensError):
@@ -115,6 +119,9 @@ _ONE = re.compile(
 _LOGS = re.compile(
     r"^\s*logs\((?P<query>[^\n]{1,500})\)\s{0,3}(?P<op>>=|<=|==|!=|>|<)\s{0,3}(?P<value>\d{1,12})(?:\s{1,3}in\s{1,3}(?P<window>\d{1,5}[smhd]))?\s*$"
 )
+_HEARTBEAT = re.compile(
+    r"^\s{0,8}heartbeat\((?P<query>[^\n]{1,500})\)\s{1,3}missing\s{1,3}for\s{1,3}(?P<window>[0-9]{1,5}[smhd])\s{0,8}$"
+)
 _SILENT = re.compile(r"^\s*silent\s{1,3}for\s{1,3}(?P<window>\d{1,5}[smhd])\s*$")
 
 
@@ -134,6 +141,8 @@ class Rule:
     unit: str = ""
     quiet: tuple[int, int] | None = None  # minutes of the day in which it is not told
     tell_ok: bool = True
+    heartbeat: bool = False  # explicit must-arrive signal, including a never-seen app
+    require: str = ""  # explicit positive, finite freshness/coverage predicate
 
 
 @dataclass
@@ -243,18 +252,33 @@ def _offset(query: str, ago: str) -> str:
 
 # -- the file --------------------------------------------------------------------- #
 
-_KNOWN = {"name", "when", "promql", "app", "for", "severity", "channel", "channels", "repeat", "say", "runbook", "slo", "by", "window", "quiet", "tell_ok", "enabled"}  # fmt: skip
+_KNOWN = {"name", "when", "promql", "app", "for", "severity", "channel", "channels", "repeat", "say", "runbook", "slo", "by", "window", "quiet", "tell_ok", "enabled", "require"}  # fmt: skip
 
 
-def load(path: str | os.PathLike[str]) -> Rules:
+def read_rule_bytes(path: Path) -> bytes:
+    """Read one bounded configuration snapshot (including same-timestamp edits)."""
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read((1 << 20) + 1)
+    except FileNotFoundError:
+        raise RulesError(f"There is no file {path}. Make one: loglens alerts init") from None
+    except OSError as exc:
+        raise RulesError(f"{path}: {exc}") from None
+    if len(raw) > 1 << 20:
+        raise RulesError(f"{path}: rules file exceeds 1 MiB")
+    return raw
+
+
+def load(path: str | os.PathLike[str], *, raw: bytes | None = None) -> Rules:
     file = Path(path)
     try:
-        data = tomllib.loads(file.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise RulesError(f"There is no file {file}. Make one: loglens alerts init") from None
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        data = tomllib.loads((read_rule_bytes(file) if raw is None else raw).decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise RulesError(f"{file}: {exc}") from None
-    return read(data, file)
+    try:
+        return read(data, file)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        raise RulesError(f"{file}: invalid rule setting type or value") from None
 
 
 def read(data: dict[str, Any], path: Path | None = None) -> Rules:
@@ -266,7 +290,10 @@ def read(data: dict[str, Any], path: Path | None = None) -> Rules:
     out = Rules(path=path)
     for name, where in _table(data.get("channels", {}), f"{at}: [channels]").items():
         out.channels[name] = _secret(str(where), f"{at}: channel {name}")
-    for i, raw in enumerate(_list(data.get("check", []), f"{at}: [[check]]"), 1):
+    checks = _list(data.get("check", []), f"{at}: [[check]]")
+    if len(checks) > MOST:
+        raise RulesError(f"{at}: more than {MOST} checks.")
+    for i, raw in enumerate(checks, 1):
         out.checks.append(_check(raw, f"{at}: check {i}"))
     rows = _list(data.get("alert", []), f"{at}: [[alert]]")
     if len(rows) > MOST:
@@ -339,12 +366,50 @@ def _rule(raw: dict[str, Any], where: str) -> Rule:
         say=str(raw.get("say", "")), runbook=str(raw.get("runbook", "")),
         quiet=_quiet(raw.get("quiet"), where), tell_ok=bool(raw.get("tell_ok", True)),
     )  # fmt: skip
+    if rule.name.endswith(COVERAGE_SUFFIX):
+        raise RulesError(f"{where}: that suffix is reserved for measurement coverage alerts")
+    if "require" in raw:
+        if not isinstance(raw["require"], str) or not raw["require"].strip():
+            raise RulesError(f"{where}: require must be a nonempty PromQL predicate")
+        if severity != "critical":
+            raise RulesError(f"{where}: require is for critical metric rules")
+        rule.require = raw["require"]
+        try:
+            parse(rule.require)
+        except PromQLError as exc:
+            raise RulesError(f"{where}: invalid require predicate: {exc}") from None
     window = str(raw.get("window", ""))
     if window:
         _seconds(raw, "window", 0, where)
     if "promql" in raw:
         rule.query = text
+    elif m := _HEARTBEAT.match(text):
+        if rule.require:
+            raise RulesError(f"{where}: heartbeat already has a freshness condition")
+        query = m["query"].strip().strip('"').strip("'").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", app) or app in ("unknown", "other"):
+            raise RulesError(f"{where}: heartbeat needs an exact, named app (not a wildcard)")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{2,79}", query) or severity != "critical":
+            raise RulesError(
+                f"{where}: heartbeat needs a literal 3–80 character marker and severity = critical"
+            )
+        if rule.wait or rule.quiet is not None:
+            raise RulesError(
+                f"{where}: heartbeat cannot have an additional delay or quiet interval"
+            )
+        window_seconds = parse_duration(m["window"], "heartbeat")
+        if not 30 <= window_seconds <= 3600:
+            raise RulesError(f"{where}: heartbeat window must be between 30s and 1h")
+        if "repeat" not in raw:
+            rule.repeat = 300.0
+        if rule.repeat <= 0 or rule.repeat > 3 * 3600:
+            raise RulesError(f"{where}: heartbeat repeat must be greater than zero and at most 3h")
+        rule.logs = (query, "<", 1.0, window_seconds)
+        rule.heartbeat = True
+        return rule
     elif m := _LOGS.match(text):
+        if rule.require:
+            raise RulesError(f"{where}: log rules do not take a metric require predicate")
         try:
             rule.logs = (m["query"].strip(), m["op"], float(m["value"]), parse_duration(m["window"] or "5m", "in"))  # fmt: skip
         except LogLensError as exc:
@@ -412,6 +477,55 @@ class State:
     labels: Labels
     told: float = 0.0  # 0: not yet
     first: float = 0.0  # when it was told for the first time
+    pending: dict[str, Any] | None = None  # staged transition, even if the condition clears
+
+
+def require_heartbeat_coverage(rules: Rules, apps: Sequence[str]) -> None:
+    """Reject a critical deployment missing an explicit heartbeat for any declared app."""
+    if not apps or any(
+        not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", a) or a in ("unknown", "other") for a in apps
+    ):
+        raise RulesError("critical mode needs one or more exact --critical-app names")
+    missing = sorted(
+        set(apps) - {r.app for r in rules.alerts if r.heartbeat and r.severity == "critical"}
+    )
+    if missing:
+        raise RulesError("missing required critical heartbeat rules for: " + ", ".join(missing))
+    unguarded = [
+        r.name
+        for r in rules.alerts
+        if r.severity == "critical" and r.logs is None and not r.require
+    ]
+    if unguarded:
+        raise RulesError(
+            "critical metric rules need an explicit require freshness predicate: "
+            + ", ".join(unguarded)
+        )
+
+
+def _coverage_rule(rule: Rule) -> Rule:
+    return replace(
+        rule,
+        name=rule.name + COVERAGE_SUFFIX,
+        query="",
+        logs=None,
+        heartbeat=False,
+        wait=0,
+        quiet=None,
+        repeat=60.0,
+        tell_ok=True,
+        when="required measurement unavailable",
+        unit="count",
+        require="",
+        say="Check telemetry freshness, schema and evaluator health; "
+        "do not interpret missing data as recovery.",
+    )
+
+
+def _state_names(rules: Rules) -> set[str]:
+    return {r.name for r in rules.alerts} | {
+        r.name + COVERAGE_SUFFIX for r in rules.alerts if r.severity == "critical"
+    }
 
 
 def _fits(value: float, op: str, limit: float) -> bool:
@@ -425,46 +539,131 @@ class Watcher:
         self, rules: Rules, select: Any, tell: Callable[[Rule, Anomaly], None],
         count_logs: Callable[[str, str, float, float], float] | None = None,
         clock: Callable[[], float] = time.time,
+        state_path: Path | None = None,
+        route_token: Callable[[Rule], str] = lambda _: "",
+        count_heartbeat: Callable[[str, str, float, float], float] | None = None,
     ):  # fmt: skip
         self.rules, self._select, self._tell = rules, select, tell
         self._count, self._clock = count_logs, clock
+        self._count_heartbeat = count_heartbeat
         self.states: dict[str, dict[tuple, State]] = {}
         self.problems: dict[str, str] = {}  # rule -> why it can't be asked
         self._lock = threading.Lock()
+        self._state_path = state_path
+        self._route_token = route_token
+        self._saved = b""
+        if state_path is not None:
+            try:
+                raw = _vault.load(state_path, "alert rule state")
+            except FileNotFoundError:
+                pass
+            else:
+                for name, rows in json.loads(raw).items():
+                    if name in _state_names(rules) or any(row.get("pending") for row in rows):
+                        self.states[name] = {
+                            tuple(sorted(row["labels"].items())): State(**row) for row in rows
+                        }
+                self._saved = raw
+
+    def _save(self) -> None:
+        if self._state_path is None:
+            return
+        raw = json.dumps(
+            {
+                name: [asdict(state) for state in series.values()]
+                for name, series in self.states.items()
+            },
+            sort_keys=True,
+        ).encode()
+        if raw != self._saved:
+            _vault.save(self._state_path, raw, "alert rule state")
+            self._saved = raw
 
     def use(self, rules: Rules) -> None:
         """Another version of the file. What goes on already is not told a second time."""
         with self._lock:
-            names = {r.name for r in rules.alerts}
+            names = _state_names(rules)
             self.rules = rules
-            self.states = {k: v for k, v in self.states.items() if k in names}
+            self.states = {
+                k: v
+                for k, v in self.states.items()
+                if k in names or any(s.pending for s in v.values())
+            }
 
     def values(self, rule: Rule, now: float) -> list[tuple[Labels, float]]:
         """For which series is it true, and with which value."""
         if rule.logs is not None:
             query, op, limit, window = rule.logs
-            if self._count is None:
-                return []
-            n = self._count(query, rule.app if rule.app != "*" else "", now - window, now)
+            count = self._count_heartbeat if rule.heartbeat else self._count
+            if count is None:
+                raise RulesError("log rule requires the log store; no measurement is available")
+            n = count(query, rule.app if rule.app != "*" else "", now - window, now)
             return [({"job": rule.app} if rule.app else {}, n)] if _fits(n, op, limit) else []
+        if rule.require:
+            kind, guard = Engine(self._select).instant(rule.require, now)
+            if kind == "scalar":
+                present = math.isfinite(guard) and guard > 0
+            elif kind == "vector":
+                present = bool(guard) and all(math.isfinite(v) and v > 0 for _, v in guard)
+            else:
+                present = False
+            if not present:
+                raise RulesError("required metric freshness or coverage predicate is false")
         kind, found = Engine(self._select).instant(rule.query, now)
         if kind == "scalar":
-            return [({}, float(found))] if found else []
+            if rule.severity == "critical" and not math.isfinite(found):
+                raise RulesError("critical rule returned a non-finite measurement")
+            return [({}, float(found))] if found and not math.isnan(found) else []
         if kind != "vector":
             raise PromQLError("the query must give one number for each line")
-        return [({k: v for k, v in la.items() if k != "__name__"}, v) for la, v in found if not math.isnan(v)][:MOST_SERIES]  # fmt: skip
+        if rule.severity == "critical" and any(not math.isfinite(v) for _, v in found):
+            raise RulesError("critical rule returned a non-finite measurement")
+        result = [
+            ({k: v for k, v in la.items() if k != "__name__"}, v)
+            for la, v in found
+            if not math.isnan(v)
+        ]
+        if rule.severity == "critical" and len(result) > MOST_SERIES:
+            raise RulesError(
+                "critical rule matched too many series; aggregate or split it instead of silently dropping coverage"
+            )
+        return result[:MOST_SERIES]
 
     def look(self) -> None:
         with self._lock:
             now = self._clock()
+            names = _state_names(self.rules)
+            for name, states in self.states.items():
+                if name not in names and any(s.pending for s in states.values()):
+                    self.problems[name] = "restore the removed rule to finish durable acceptance"
             for rule in self.rules.alerts:
+                coverage = _coverage_rule(rule) if rule.severity == "critical" else None
                 try:
-                    found = self.values(rule, now)
+                    # Never discard a pending firing/recovery on a later sample.
+                    self._replay(rule)
+                    if coverage is not None:
+                        self._replay(coverage)
+                    try:
+                        found = self.values(rule, now)
+                    except (PromQLError, LogLensError, ValueError, OSError, _vault.VaultError):
+                        if coverage is not None:
+                            self._compare(coverage, [({"job": rule.app or "LogLens"}, 1.0)], now)
+                        # Keep already firing incidents intact. No data is
+                        # not OK; it also cannot prove an uninterrupted
+                        # threshold dwell before a first firing.
+                        self.states[rule.name] = {
+                            key: state
+                            for key, state in self.states.get(rule.name, {}).items()
+                            if state.told or state.pending
+                        }
+                        raise
+                    if coverage is not None:
+                        self._compare(coverage, [], now)
+                    self._compare(rule, found, now)
                     self.problems.pop(rule.name, None)
-                except (PromQLError, LogLensError, ValueError, OSError) as exc:
+                except (PromQLError, LogLensError, ValueError, OSError, _vault.VaultError) as exc:
                     self.problems[rule.name] = str(exc)
-                    continue
-                self._compare(rule, found, now)
+            self._save()
 
     def _compare(self, rule: Rule, found: list[tuple[Labels, float]], now: float) -> None:
         states = self.states.setdefault(rule.name, {})
@@ -476,13 +675,49 @@ class Watcher:
             state.value = value
             due = not state.told or now - state.told >= rule.repeat > 0
             if now - state.since >= rule.wait and due and not self._is_quiet(rule, now):
-                state.first = state.first or now
-                self._tell(rule, self._alert(rule, state, now))
-                state.told = now
+                self._stage(rule, state, self._alert(rule, state, now), now, False)
+                self._replay(rule)
         for key in [k for k in states if k not in true]:
-            state = states.pop(key)
+            state = states[key]
             if state.told and rule.tell_ok:
-                self._tell(rule, self._over(rule, state, now))
+                self._stage(rule, state, self._over(rule, state, now), now, True)
+                self._replay(rule)
+            else:
+                del states[key]
+
+    def _stage(self, rule: Rule, state: State, event: Anomaly, now: float, over: bool) -> None:
+        state.pending = {
+            "event": {**event.to_dict(), "delivery_id": self._delivery_id(rule, state, over)},
+            "at": now,
+            "over": over,
+            "route": self._route_token(rule),
+        }
+        self._save()
+
+    def _replay(self, rule: Rule) -> None:
+        states = self.states.get(rule.name, {})
+        for key, state in list(states.items()):
+            pending = state.pending
+            if pending is None:
+                continue
+            if pending["route"] != self._route_token(rule):
+                raise OSError("restore the original rule destinations to finish durable acceptance")
+            # Ensure the pending transition is actually on disk, even after a
+            # failed _stage write, before invoking irreversible delivery.
+            self._save()
+            self._tell(rule, Anomaly(**pending["event"]))
+            if pending["over"]:
+                del states[key]
+            else:
+                state.first = state.first or pending["at"]
+                state.told = pending["at"]
+                state.pending = None
+            self._save()
+
+    @staticmethod
+    def _delivery_id(rule: Rule, state: State, over: bool) -> str:
+        raw = json.dumps([rule.name, state.labels, state.since, state.told, over], sort_keys=True)
+        return "rule:" + hashlib.sha256(raw.encode()).hexdigest()
 
     @staticmethod
     def _is_quiet(rule: Rule, now: float) -> bool:
@@ -522,7 +757,15 @@ class Watcher:
     def as_prometheus(self, path: str) -> dict[str, Any]:
         with self._lock:
             now, rows, alerts = self._clock(), [], []
-            for r in self.rules.alerts:
+            visible = [
+                *self.rules.alerts,
+                *(
+                    _coverage_rule(r)
+                    for r in self.rules.alerts
+                    if r.severity == "critical" and self.states.get(r.name + COVERAGE_SUFFIX)
+                ),
+            ]
+            for r in visible:
                 active = [
                     {"labels": {"alertname": r.name, "severity": r.severity, **s.labels},
                      "annotations": {"summary": r.say or r.when, **({"runbook_url": r.runbook} if r.runbook else {})},
@@ -553,7 +796,10 @@ def measures() -> list[dict[str, str]]:
 
 
 def _stamp(when: float) -> str:
-    return datetime.fromtimestamp(when).astimezone().isoformat(timespec="seconds")
+    # UTC arithmetic avoids platform C-runtime localtime/gmtime limits.
+    # Rule state must not fail to persist merely because formatting a timestamp failed.
+    instant = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=when)
+    return instant.isoformat(timespec="seconds")
 
 
 def spoken(seconds: float) -> str:

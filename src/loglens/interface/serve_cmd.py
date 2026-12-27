@@ -100,6 +100,16 @@ def serve(
     rules: Path = typer.Option(
         None, "--rules", help="Alerts of your own, in a file (see: loglens alerts init)."
     ),
+    critical_mode: bool = typer.Option(
+        False,
+        "--critical-mode",
+        help="Require durable detection, scoped tokens, key, delivery and heartbeat coverage.",
+    ),
+    critical_app: list[str] = typer.Option(
+        [],
+        "--critical-app",
+        help="Required app identity for critical heartbeat coverage. Repeat.",
+    ),
     alert: bool = typer.Option(
         False, "--alert", help="Tell the channels of the LOGLENS_* settings what is unusual."
     ),
@@ -130,6 +140,36 @@ def serve(
     from loglens.infrastructure.log_store import LogStore
     from loglens.infrastructure.metrics_store import MetricsStore
 
+    if critical_mode:
+        from loglens.application.rules import RulesError, load, require_heartbeat_coverage
+
+        if to or no_logs or forget:
+            ui.stop(
+                "Critical mode requires the local durable detector, stored logs and remembered state.",
+                2,
+            )
+        if not (alert or alert_to) or rules is None:
+            ui.stop("Critical mode requires default --alert/--alert-to delivery and --rules.", 2)
+        if _vault.key_source() not in ("LOGLENS_KEY", "LOGLENS_KEY_FILE", "LOGLENS_KEY_COMMAND"):
+            ui.stop("Critical mode requires an explicitly managed encryption key.", 2)
+        tokens = [
+            os.environ.get(name, "")
+            for name in ("LOGLENS_TOKEN", "LOGLENS_SEND_TOKEN", "LOGLENS_READ_TOKEN")
+        ]
+        if min(map(len, tokens)) < 16 or len(set(tokens)) != 3:
+            ui.stop(
+                "Critical mode requires distinct admin, send and read tokens of at least 16 characters.",
+                2,
+            )
+        if host not in ("127.0.0.1", "localhost", "::1") and not (cert and key):
+            ui.stop("Critical mode requires TLS on non-loopback listeners.", 2)
+        try:
+            require_heartbeat_coverage(load(rules), critical_app)
+        except RulesError as exc:
+            ui.stop(str(exc), 2)
+    elif critical_app:
+        ui.stop("--critical-app requires --critical-mode.", 2)
+
     logging.basicConfig(format="[LogLens] %(message)s", level=logging.WARNING)
     stop = threading.Event()
     for name in ("SIGTERM", "SIGINT"):
@@ -150,7 +190,19 @@ def serve(
         places.save()
         return
 
-    told = _alerting(alert, alert_to) if alert or alert_to else (None, None, None)
+    if alert or alert_to:
+        told = _alerting(alert, alert_to)
+    else:
+        # Removing the default destinations cannot hide a pending delivery.
+        from loglens.infrastructure.alert_outbox import AlertOutbox
+
+        try:
+            pending = _vault.home() / "alert-pending"
+            told = (
+                (None, None, AlertOutbox(pending, [])) if pending.exists() else (None, None, None)
+            )
+        except (OSError, ValueError, _vault.VaultError) as exc:
+            ui.stop(f"Cannot open durable alert delivery state: {exc}", 2)
     on_error, on_anomaly = _aloud(told[0], told[1])
     store = MetricsStore(db or None)
     logs = None if no_logs else LogStore()
@@ -187,15 +239,18 @@ def serve(
     def of_a_rule(app: str, a: Any) -> None:
         aloud(app, a)
         collector.board.add(app, a)
+        collector.board.save(force=True, strict=True)
 
     try:
         watching = Watching(
             store, logs, rules, of_a_rule, [told[2]] if told[2] else [],
-            note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False),
+            note=lambda text: ui.out.print(f"[LogLens] {text}", markup=False), durable=True,
+            critical_apps=critical_app if critical_mode else (),
         )  # fmt: skip
-    except RulesError as exc:
+    except (RulesError, OSError, ValueError, _vault.VaultError) as exc:
         ui.stop(str(exc), 2)
     collector.rules = watching.watcher.as_prometheus
+    collector.alert_health = lambda: watching.health() or (told[2].health() if told[2] else "")
     collector.room.alarm = lambda text: on_anomaly("loglens", _serious(text))
     pair = None
     if peer:
@@ -234,8 +289,11 @@ def serve(
                 for url in scrape:
                     collector.scrape(url)
                 collector.flush()
-                if told[2] is not None:
-                    stats = told[2].stats()
+                outboxes = [x for x in (told[2], watching.outbox) if x is not None]
+                if outboxes:
+                    rows = [x.stats() for x in outboxes]
+                    stats = {k: sum(row[k] for row in rows) for k in ("pending", "sent", "errors")}
+                    stats["oldest_seconds"] = max(row["oldest_seconds"] for row in rows)
                     collector.metrics.gauge("loglens_alert_delivery_pending", stats["pending"])
                     collector.metrics.gauge(
                         "loglens_alert_delivery_oldest_seconds", stats["oldest_seconds"]
@@ -272,11 +330,23 @@ def serve(
     )
     if delivery is not None:
         delivery.start()
+    rule_delivery = (
+        threading.Thread(
+            target=watching.outbox.run, args=(stop,), daemon=True, name="loglens-rule-delivery"
+        )
+        if watching.outbox is not None
+        else None
+    )
+    if rule_delivery is not None:
+        rule_delivery.start()
     threading.Thread(target=regular, daemon=True, name="loglens-regular").start()
     copying = threading.Thread(target=pair.run, args=(stop,), daemon=True) if pair else None
     if copying:
         copying.start()
-    threading.Thread(target=watching.run, args=(stop,), daemon=True, name="loglens-rules").start()
+    rule_worker = threading.Thread(
+        target=watching.run, args=(stop,), daemon=True, name="loglens-rules"
+    )
+    rule_worker.start()
     for one in servers:
         threading.Thread(
             target=one.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True
@@ -290,10 +360,13 @@ def serve(
             one.shutdown()
             one.server_close()
         worker.join(40)
-        if not worker.is_alive():
+        rule_worker.join(5)
+        if not worker.is_alive() and not rule_worker.is_alive():
             collector.close_detection()
         if delivery is not None:
             delivery.join(2)
+        if rule_delivery is not None:
+            rule_delivery.join(2)
         if copying:
             copying.join(5)
         places.save()

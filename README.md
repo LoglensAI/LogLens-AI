@@ -92,7 +92,7 @@ loglens analyze huge.log --turbo                               # millions of lin
 | **Windows** (x64) | `irm https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/scripts/install.ps1 \| iex` |
 
 The installers for Linux, macOS and Windows need no Python. An MSI for Windows, a `.deb` for Debian and Ubuntu, and portable archives are on the
-[release page](https://github.com/LoglensAI/LogLens-AI/releases/latest). More: [installation guide](https://github.com/LoglensAI/LogLens-AI/blob/main/INSTALL.md).
+[release page](https://github.com/LoglensAI/LogLens-AI/releases/latest). Native Intel macOS is no longer supported; use the Linux Docker image or a Linux VM. More: [installation guide](https://github.com/LoglensAI/LogLens-AI/blob/main/INSTALL.md).
 
 ## What you can do with it
 

@@ -25,6 +25,7 @@ from loglens.detection.parser import parse_line, sniff_format, sounds_bad
 from loglens.detection.promql import Engine, PromQLError
 from loglens.detection.templates import template_key
 from loglens.domain.incident import effective_level
+from loglens.domain.invariants import qualified_template
 from loglens.domain.models import Anomaly
 from loglens.domain.redact import redact
 from loglens.domain.severity import get_severity
@@ -72,7 +73,7 @@ class Board:
         rule = "a rule of yours" in a.reasons
         over = rule and a.message.startswith("OK again: ")
         title = a.message.removeprefix("OK again: ").removesuffix(" (it goes on)")
-        about = title if rule else template_key(title) if why not in ("stopped", "slower") else why + template_key(title)  # fmt: skip
+        about = title if rule else qualified_template(template_key(title), title) if why not in ("stopped", "slower") else why + template_key(title)  # fmt: skip
         key = hashlib.sha256(f"{app}|{rule}|{about}".encode()).hexdigest()[:16]
         lines = 1 + sum(int(m[1].replace(",", "")) for r in a.reasons if (m := _SINCE.match(r)))
         with self._lock:
@@ -81,7 +82,11 @@ class Board:
                 if over:
                     return {}
                 text = a.raw or (a.entry.raw if a.entry is not None else "") or a.message
-                known = {"failure": None, "stack": None} if rule else facts(text, title, a.level)
+                known = (
+                    {"failure": None, "stack": None}
+                    if rule
+                    else facts(redact(text), redact(title), a.level)
+                )
                 row = self._rows[key] = {
                     "id": key, "app": app, "title": redact(title)[:500], "first": now, "lines": 0, "told": 0,
                     "by": "rule" if rule else "loglens", "sample": redact(text)[:8_000], **known,
@@ -94,7 +99,9 @@ class Board:
                 row["level"], row["severity"] = a.level, severity_word(rank)
                 row["incident_level"] = rank
                 row["sort"] = "rule" if rule else why
-                row["why"] = [_WHO["rule"]] if rule else plain(a.reasons, 3)
+                row["why"] = (
+                    [_WHO["rule"]] if rule else [redact(reason) for reason in plain(a.reasons, 3)]
+                )
                 row["details"] = [redact(d)[:300] for d in a.details] if rule else []
                 row["lines"] += lines
                 row["told"] += 1

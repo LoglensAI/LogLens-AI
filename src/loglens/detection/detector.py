@@ -20,10 +20,12 @@ from loglens.detection.shown import MARKED_AS_INFO
 from loglens.detection.taught import FINE, HARMLESS, Known
 from loglens.detection.templates import TemplateRegistry, parse_timestamp
 from loglens.detection.textvec import unit_rows
+from loglens.domain.invariants import invariant_issue
 from loglens.domain.models import LogEntry
 from loglens.domain.scoring import (
     HISTORY_HEAD,
     Signals,
+    critical_impact,
     has_catastrophe,
     has_failure,
     needs_a_hand,
@@ -751,20 +753,39 @@ def detect(
         )
         _add_reasons(reasons, floor_reasons)
 
-    for gi in np.flatnonzero((group_sev == 5) | (group_sev == 6)).tolist():
+    for gi in np.flatnonzero(group_sev >= 4).tolist():
         g = registry.groups[gi]
-        if not operation_degraded(g.representative.message) and (
-            g.count > max(3, SELDOM * n) or not says_a_failure(g.template, g.representative.message)
+        impact = critical_impact(g.representative.message)
+        if not impact and group_sev[gi] not in (5, 6):
+            continue
+        if (
+            not impact
+            and not operation_degraded(g.representative.message)
+            and (
+                g.count > max(3, SELDOM * n)
+                or not says_a_failure(g.template, g.representative.message)
+            )
         ):
             continue
         first = g.indices[0]  # one line tells it; how often it came is counted for the kind
-        scores[first] = max(scores[first], cfg.flag_threshold)
-        reasons[first] = [*reasons[first], MARKED_AS_INFO]
+        scores[first] = max(
+            scores[first], 0.95 if impact else cfg.flag_threshold, cfg.flag_threshold
+        )
+        reasons[first] = [
+            *reasons[first],
+            MARKED_AS_INFO,
+            *([f"explicit critical impact: {impact}"] if impact else []),
+        ]
 
     # A warning that every tenth request has is part of how this program works. What is unusual
     # about such a line is its session, its rate or its numbers, and not that it is there.
     for gi, g in enumerate(registry.groups):
-        if group_sev[gi] == 4 and g.template in usual_steps and not needs_a_hand(g.template):
+        if (
+            group_sev[gi] == 4
+            and g.template in usual_steps
+            and not needs_a_hand(g.template)
+            and not critical_impact(g.representative.message)
+        ):
             own = np.maximum(np.maximum(comp_s[g.indices], comp_p[g.indices]), comp_b[g.indices])
             scores[g.indices] = np.maximum(own, np.minimum(scores[g.indices], USUAL_STEP))
 
@@ -790,6 +811,14 @@ def detect(
         auto = otsu_threshold(scores)
         if auto is not None:
             threshold = auto
+    # A measured violation is not a learned rarity. A healthy observation has
+    # a different registry key, and neither a taught template nor auto
+    # threshold can hide an explicit, same-scope integrity/progress violation.
+    for g in registry.groups:
+        if issue := invariant_issue(g.representative.message):
+            scores[g.indices] = np.maximum(scores[g.indices], max(0.95, threshold))
+            for i in g.indices:
+                reasons[i] = [*reasons[i], MARKED_AS_INFO, f"operational invariant: {issue}"]
     flagged = scores >= threshold
 
     parts = np.column_stack([comp_n, comp_b, comp_p, comp_c, comp_s])

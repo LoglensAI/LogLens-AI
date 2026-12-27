@@ -1,5 +1,5 @@
 # About 60 real servers in one image, to make them log: see collect.sh.
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d; apt-get update -q; \
   for p in python3 procps curl netcat-openbsd apache2-utils dnsutils \
   nginx-light apache2 haproxy varnish squid lighttpd redis-server redis-sentinel memcached postgresql pgbouncer pgpool2 \

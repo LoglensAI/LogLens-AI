@@ -194,10 +194,15 @@ def test_command_reader_streaming_early_stop_kills_child():
         code = "import itertools, time\nfor i in itertools.count(): print('line', i, flush=True); time.sleep(0.02)"
         r = AsyncCommandReader([sys.executable, "-c", code])
         seen = []
-        async for ln in r:
-            seen.append(ln)
-            if len(seen) >= 5:
-                break
+        iterator = r.__aiter__()
+        try:
+            async for ln in iterator:
+                seen.append(ln)
+                if len(seen) >= 5:
+                    break
+        finally:
+            await iterator.aclose()
+        assert r.returncode is not None
         return seen
 
     seen = asyncio.run(go())
@@ -215,6 +220,7 @@ def test_command_reader_missing_binary():
 
 @needs_shell
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell watch smoke test runs on Windows")
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
 def test_command_reader_windows_powershell_streams_and_stops(tmp_path):
     log = tmp_path / "app log.log"
     log.write_text("INFO startup complete\n", encoding="utf-8")
@@ -258,7 +264,7 @@ def test_command_reader_terminate_kills_process_tree():
             stdout, _ = await output.communicate()
             child_pid = int(stdout.decode().strip().splitlines()[0])
 
-            await reader._terminate(proc)
+            await reader._finish_windows(proc)
 
             check = await asyncio.create_subprocess_exec(
                 "tasklist",
@@ -274,7 +280,7 @@ def test_command_reader_terminate_kills_process_tree():
             assert str(child_pid).encode() not in result
         finally:
             if proc.returncode is None:
-                await reader._terminate(proc)
+                await reader._finish_windows(proc)
 
     asyncio.run(go())
 
@@ -383,3 +389,52 @@ def test_a_command_that_powershell_does_not_know_is_no_log(tmp_path, monkeypatch
     with pytest.raises(CommandError) as caught:
         asyncio.run(go())
     assert caught.value.returncode == 127
+
+
+def test_windows_command_close_drains_both_pipes(monkeypatch):
+    """Windows can report child exit before the Proactor pipes reach EOF."""
+    from types import SimpleNamespace
+
+    from loglens.detection.ingestion import command
+
+    async def go():
+        stopped = asyncio.Event()
+
+        class Pipe:
+            def __init__(self, lines):
+                self.lines = list(lines)
+                self.eof = False
+
+            async def read(self, size):
+                if self.lines:
+                    return self.lines.pop(0)
+                await stopped.wait()
+                self.eof = True
+                return b""
+
+        proc = SimpleNamespace(
+            stdout=Pipe([b"INFO startup\n"]),
+            stderr=Pipe([]),
+            returncode=None,
+        )
+
+        async def spawn():
+            return proc
+
+        async def terminate(child):
+            child.returncode = 0
+            stopped.set()
+
+        monkeypatch.setattr(command, "sys", SimpleNamespace(platform="win32"))
+        reader = command.AsyncCommandReader(["test"])
+        monkeypatch.setattr(reader, "_spawn", spawn)
+        monkeypatch.setattr(reader, "_terminate", terminate)
+        iterator = reader.__aiter__()
+        try:
+            assert await anext(iterator) == "INFO startup"
+        finally:
+            await iterator.aclose()
+        assert proc.stdout.eof and proc.stderr.eof
+        assert reader.returncode == 0
+
+    asyncio.run(go())

@@ -9,7 +9,11 @@ name="loglens-grafana-check"
 server=""
 finish() {
   docker rm -f "$name" >/dev/null 2>&1 || true
-  if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
+  if [ -n "$server" ]; then
+    kill "$server" 2>/dev/null || true
+    # The server can still write its database/state during shutdown.
+    wait "$server" 2>/dev/null || true
+  fi
   rm -rf "$work"
 }
 trap finish EXIT

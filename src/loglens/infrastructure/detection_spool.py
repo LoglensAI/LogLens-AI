@@ -28,9 +28,14 @@ class Ticket:
     app: str
     blob: bytes
     created: float
+    records: int | None = None
 
     @property
     def lines(self) -> int:
+        return self.records if self.records is not None else self.physical_lines
+
+    @property
+    def physical_lines(self) -> int:
         return self.blob.count(b"\n") + 1
 
 
@@ -74,7 +79,9 @@ class DetectionSpool:
                 ident = path.stem
                 head, payload = _vault.load(path, "detection job " + ident).split(b"\n", 1)
                 doc = json.loads(head)
-                ticket = Ticket(ident, doc["app"], zlib.decompress(payload), doc["created"])
+                ticket = Ticket(
+                    ident, doc["app"], zlib.decompress(payload), doc["created"], doc.get("records")
+                )
                 self._jobs.append(ticket)
                 self._bytes += len(ticket.blob)
                 self._lines += ticket.lines
@@ -98,13 +105,21 @@ class DetectionSpool:
         with self._cv:
             return self._cv.wait_for(lambda: self._bytes + size <= max(self.limit, size), timeout)
 
-    def put(self, app: str, blob: bytes) -> None:
+    def put(self, app: str, blob: bytes, records: int | None = None) -> None:
         with self._cv:
             if self._bytes + len(blob) > max(self.limit, len(blob)):
                 raise BufferError("detector spool full")
             self._seq += 1
-            ticket = Ticket(f"{self._seq:020d}-{uuid.uuid4().hex}", app, blob, time.time())
-            head = json.dumps({"app": app, "created": ticket.created}).encode()
+            ticket = Ticket(
+                f"{self._seq:020d}-{uuid.uuid4().hex}",
+                app,
+                blob,
+                time.time(),
+                records if records is not None else blob.count(b"\n") + 1,
+            )
+            head = json.dumps(
+                {"app": app, "created": ticket.created, "records": ticket.lines}
+            ).encode()
             _vault.save(
                 self._path(ticket, ".job"),
                 head + b"\n" + zlib.compress(blob, 1),

@@ -39,13 +39,17 @@ from loglens.detection.sequence import session_of
 from loglens.detection.spans import RECENT, Spans, duration_of, in_words, says_unit, seconds_of
 from loglens.detection.taught import PROBLEM, Taught
 from loglens.detection.templates import template_key
+from loglens.domain.invariants import invariant_issue, qualified_template
 from loglens.domain.models import Anomaly, LogEntry, _to_anomaly
 from loglens.domain.scoring import (
+    benign_assertion,
+    critical_impact,
     has_catastrophe,
     has_failure,
     is_settled,
     needs_a_hand,
     only_counts,
+    operation_degraded,
     tells_of_none,
     tries_again,
 )
@@ -158,7 +162,11 @@ class Kind:
             self.hours >= ROUTINE_HOURS
             and self.severity >= 3
             and not self.about
-            and not (has_catastrophe(self.text) or needs_a_hand(self.text))
+            and not (
+                has_catastrophe(self.text)
+                or needs_a_hand(self.text)
+                or operation_degraded(self.text)
+            )
         )
 
 
@@ -244,7 +252,10 @@ class Judge:
     def kind(self, entry: LogEntry, template: str | None = None) -> Kind:
         level = entry.level.upper()
         service = _NUMBERS.sub("#", program(entry.service))
-        text = template if template is not None else template_key(entry.message)
+        invariant = invariant_issue(entry.message)
+        text = qualified_template(
+            template if template is not None else template_key(entry.message), entry.message
+        )
         key = f"{level} {service} {text}"
         kind = self.kinds.get(key)
         if kind is not None:
@@ -252,10 +263,17 @@ class Judge:
             return kind
         severity = get_severity(level)
         failing = self._fails(entry.message, severity) or (
-            severity > 4 and (sounds_bad(text) or says_a_failure(text, entry.message))
+            severity > 4
+            and (
+                operation_degraded(entry.message)
+                or (
+                    not benign_assertion(entry.message)
+                    and (sounds_bad(text) or says_a_failure(text, entry.message))
+                )
+            )
         )
         kind = None
-        if severity <= 3 or failing:
+        if not invariant and (severity <= 3 or failing):
             kind = self._same_but_a_name(level, service, text)
         if kind is None:
             state = 1 <= severity <= 3 and not tells_a_failure(entry.message)
@@ -284,7 +302,7 @@ class Judge:
             if again is None:
                 continue
             service = _NUMBERS.sub("#", program(again.service))
-            key = f"{kind.level} {service} {template_key(again.message)}"
+            key = f"{kind.level} {service} {qualified_template(template_key(again.message), again.message)}"
             if key != old and key not in self.kinds:
                 kind.key, kind.service = key, service
                 self.kinds[key] = kind
@@ -304,6 +322,8 @@ class Judge:
 
     @staticmethod
     def _fails(message: str, severity: int) -> bool:
+        if severity > 4 and benign_assertion(message) and not operation_degraded(message):
+            return False
         if severity > 4:  # "timeout=30", "session timeout set to 5": a setting, not a failure
             message = TIMEOUT_NAME.sub(" ", message.lower())
         return has_failure(message) and not (is_settled(message) or tells_of_none(message))
@@ -369,7 +389,13 @@ class Judge:
         self._volume.add(n, now)
         if (kind.starts or (kind.severity == 4 and kind.told is None)) and not kind.about:
             kind.came.extend([now] * min(n, NEW_WARNINGS))
-        why = self._why(kind, first, quiet, now)
+        invariant = invariant_issue(entry.message)
+        impact = invariant or (critical_impact(entry.message) if kind.severity > 3 else "")
+        why = (
+            (0.95, f"sign of failure: {impact}", True)
+            if invariant or (impact and kind.told is None)
+            else self._why(kind, first, quiet, now)
+        )
         if not first:
             kind.longest = max(kind.longest, quiet)
         if why is None and self._said(kind):
@@ -381,7 +407,7 @@ class Judge:
         if kind.symptom and kind.told is None and not why[2]:
             self._symptoms.append((kind, entry, why[0], why[1], now))  # what caused it may follow
             return
-        if kind.state:
+        if kind.state and not invariant:
             begin, last = self._heads.get(kind.service, (-math.inf, -math.inf))
             if now - last <= FOLD and now - begin <= DUMP:
                 self._heads[kind.service] = (begin, now)
@@ -526,7 +552,8 @@ class Judge:
         out: list[Anomaly], n: int = 1, quiet: float = 0.0, settled: bool = False,
     ) -> bool:  # fmt: skip
         """``settled``: it waited for the line that says what caused it, and none came."""
-        if self._said(kind) is False:
+        invariant = invariant_issue(entry.message)
+        if not invariant and self._said(kind) is False:
             return False
         news = kind.told is None or settled
         if not news and self._is_back(kind, n, quiet, now):
@@ -539,18 +566,31 @@ class Judge:
         if not news and reasons[0] == ON and (waits or self._may_be_back(kind, now)):
             return self._not_now(kind, n)
         more = MORE in reasons[0]
-        if (news or (more and kind.symptom)) and self._other_words_for_it(kind, entry, score, reasons, now, n):  # fmt: skip
+        if not invariant and (news or (more and kind.symptom)) and self._other_words_for_it(kind, entry, score, reasons, now, n):  # fmt: skip
             return False
         first = kind.follows
-        if first is not None and first is not kind and now - first.last <= GOES_ON and not more:
+        if (
+            not invariant
+            and first is not None
+            and first is not kind
+            and now - first.last <= GOES_ON
+            and not more
+        ):
             return self._not_now(kind, n)
         if reasons[0].startswith(BACK):
             kind.times = 0 if quiet > 86_400 else kind.times
         elif kind.told is not None and not news:
             # A warning that goes on is told once a day; an error more often at first.
-            i = kind.times - 1 if kind.severity <= 3 else len(self.remind) - 1
+            i = kind.times - 1 if kind.severity <= 3 or invariant else len(self.remind) - 1
             wait = self.remind[0 if more else min(max(i, 0), len(self.remind) - 1)]
-            if (kind.routine or self._harmless(kind)) and not more and len(self.remind) > 1:
+            if invariant:
+                wait = min(wait, 3 * 3600)
+            if (
+                not invariant
+                and (kind.routine or self._harmless(kind))
+                and not more
+                and len(self.remind) > 1
+            ):
                 wait = max(wait, WEEK)
             # The second line of a rare error is no reminder yet.
             few = (
@@ -563,7 +603,7 @@ class Judge:
                 return self._not_now(kind, n)
         if more:
             self._remember_news(kind, entry, now)
-        if kind.told is not None and self._came_with_another(kind, more, now):
+        if not invariant and kind.told is not None and self._came_with_another(kind, more, now):
             kind.told, kind.away = now, 0.0
             kind.times += 1
             kind.since += n

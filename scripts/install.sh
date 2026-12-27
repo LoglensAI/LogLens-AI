@@ -80,7 +80,7 @@ case "$os" in
   Darwin)
     case "$arch" in
       arm64|aarch64) asset="loglens-macos-arm64.tar.gz" ;;
-      x86_64)        from_pypi "There is no ready program for Macs with Intel." ;;
+      x86_64)        die "Native Intel macOS is no longer supported by the secure cryptography dependency. Use LogLens in a Linux VM or Docker container." ;;
       *) from_pypi "There is no ready program for macOS on $arch." ;;
     esac ;;
   Linux)

@@ -191,11 +191,11 @@ class Pile:
         lock = threading.RLock()
         self._news, self._room = threading.Condition(lock), threading.Condition(lock)
 
-    def put(self, name: str, blob: bytes, most: int = 0) -> bool:
+    def put(self, name: str, blob: bytes, most: int = 0, records: int | None = None) -> bool:
         with self._news:
             if self._bytes + len(blob) > (most or WAITING) and self._bytes:
                 return False
-            count = blob.count(b"\n") + 1
+            count = records if records is not None else blob.count(b"\n") + 1
             self._of.setdefault(name, []).append((blob, time.monotonic(), count))
             self._bytes += len(blob)
             self._lines += count
@@ -208,6 +208,10 @@ class Pile:
                 self._room.wait_for(lambda: self._bytes <= SLOWER * WAITING, PAUSE)
 
     def get(self, timeout: float) -> tuple[str, bytes] | None:
+        job = self.get_counted(timeout)
+        return (job[0], job[1]) if job is not None else None
+
+    def get_counted(self, timeout: float) -> tuple[str, bytes, int] | None:
         with self._news:
             if not self._of and not self._news.wait_for(lambda: bool(self._of), timeout):
                 return None
@@ -221,7 +225,7 @@ class Pile:
             self._bytes -= size
             self._lines -= sum(x[2] for x in blobs[:n])
             self._room.notify_all()
-            return name, b"\n".join(x[0] for x in blobs[:n])
+            return name, b"\n".join(x[0] for x in blobs[:n]), sum(x[2] for x in blobs[:n])
 
     def wait_for_capacity(self, size: int) -> bool:
         with self._room:
@@ -456,11 +460,11 @@ class Collector:
                 raise NotKept(f"This was not kept: {self.room.why}. Send it again later.") from lost
             blob = b"\n".join(lines)
             try:
-                self._spool.put(name, blob)
+                self._spool.put(name, blob, len(lines))
             except (OSError, _vault.VaultError, BufferError) as exc:
                 self.room.lost(exc)
                 raise NotKept("Detection work could not be saved. Send it again later.") from exc
-            metrics.count("loglens_detection_enqueued", blob.count(b"\n") + 1)
+            metrics.count("loglens_detection_enqueued", len(lines))
         elif not getattr(self._copy, "old", False):  # else the other server looked at them in time
             self._look_later(name, metrics, self.room.fresh(lines), admitted)
         else:
@@ -475,21 +479,21 @@ class Collector:
         if not lines:
             return
         blob = b"\n".join(lines)
-        if self._waiting.put(name, blob, admitted):
-            metrics.count("loglens_detection_enqueued", blob.count(b"\n") + 1)
+        if self._waiting.put(name, blob, admitted, len(lines)):
+            metrics.count("loglens_detection_enqueued", len(lines))
         else:
             # Library callers without a worker retain their bounded best-effort behaviour.
             # The running server admits an entire batch before storing it.
-            bad = [x for x, level in zip(lines, levels_of(blob), strict=False) if level in SEVERE]
-            if bad and not self._waiting.put(name, b"\n".join(bad), 2 * WAITING):
+            bad = [x for x in lines if any(level in SEVERE for level in levels_of(x))]
+            if bad and not self._waiting.put(name, b"\n".join(bad), 2 * WAITING, len(bad)):
                 bad = []
             self.skipped += len(lines) - len(bad)
             metrics.count("log_lines_not_checked", len(lines) - len(bad))
             if bad:
-                metrics.count("loglens_detection_enqueued", b"\n".join(bad).count(b"\n") + 1)
+                metrics.count("loglens_detection_enqueued", len(bad))
             metrics.count(
                 "loglens_detection_skipped",
-                blob.count(b"\n") + 1 - (b"\n".join(bad).count(b"\n") + 1 if bad else 0),
+                len(lines) - len(bad),
             )
 
     def check_room(self) -> None:
@@ -519,7 +523,7 @@ class Collector:
                 behind = self.logs.behind() if self.logs is not None else 0
                 delay = 0.01 if behind else 0.5
                 ticket = self._spool.get(delay) if self._spool is not None else None
-                job = self._waiting.get(delay) if self._spool is None else None
+                job = self._waiting.get_counted(delay) if self._spool is None else None
                 self._worker_started = time.monotonic()
                 try:
                     if ticket is not None:
@@ -527,9 +531,9 @@ class Collector:
                         self._work_ticket(ticket, pool)
                         self._inflight = 0
                     elif job is not None:
-                        self._inflight = job[1].count(b"\n") + 1
+                        self._inflight = job[2]
                         try:
-                            self.look(*job, pool)
+                            self.look(job[0], job[1], pool, records=job[2])
                         except Exception:
                             self.metrics.count("loglens_detection_failed", self._inflight)
                             raise
@@ -606,15 +610,20 @@ class Collector:
         for a in found:
             metrics.count("loglens_anomalies", level=a.level.upper(), why=sort_of(a.reasons))
         metrics.count("loglens_detection_processed", ticket.lines)
+        metrics.count("loglens_detection_physical_lines", ticket.physical_lines)
         self._note(pool)
 
-    def look(self, name: str, blob: bytes, pool: Helper | None = None) -> None:
+    def look(
+        self, name: str, blob: bytes, pool: Helper | None = None, *, records: int | None = None
+    ) -> None:
         metrics = self.app(name)[1]
         levels, found = (pool or self._looker).look(name, blob)
         for level, n in levels.items():
             metrics.count("log_lines", n, level=LEVELS[level].upper() or "NONE")
         self._tell(name, metrics, found)
-        metrics.count("loglens_detection_processed", blob.count(b"\n") + 1)
+        physical = blob.count(b"\n") + 1
+        metrics.count("loglens_detection_processed", physical if records is None else records)
+        metrics.count("loglens_detection_physical_lines", physical)
         self._note(pool)
 
     def _note(self, pool: Helper | None) -> None:

@@ -13,9 +13,11 @@ from loglens.detection.forms import without_ids
 from loglens.detection.forms import zeros as with_zeros
 from loglens.detection.limits import available_memory
 from loglens.detection.templates import template_key
+from loglens.domain.invariants import candidate, invariant_issue, qualified_template
 from loglens.domain.scoring import (
     Reason,
     Signals,
+    critical_impact,
     has_failure,
     needs_a_hand,
     only_counts,
@@ -181,7 +183,7 @@ def _process_range(args):
         if e is None:
             return None
         step = mask_template(e.message)
-        key = (e.level, step, program(e.service))
+        key = (e.level, qualified_template(step, e.message), program(e.service))
         slot = local.setdefault(key, [0, e.message, e.level, e.service, at, at, {}])
         found = session_of(e) if with_sessions else None
         a = raw.find(found.encode()) if found else -1
@@ -203,6 +205,14 @@ def _process_range(args):
             raw_count += blob.count(b"\n") + (not blob.endswith(b"\n"))
             lines = blob.split(b"\n")
             forms = _forms(blob)
+            # An invariant is an exact comparison of values, not a form.
+            # Read all candidate records so healthy samples cannot hide a
+            # single violating record in a chunk.
+            for i, raw in enumerate(lines):
+                if candidate(raw):
+                    e = parse_line(raw.decode("utf-8", "replace").rstrip("\r\n"), fmt, layout)
+                    if e is not None and (issue := invariant_issue(e.message)):
+                        forms[i] += b"\x01" + issue.encode("ascii")
             starts = list(accumulate(map(len, lines), initial=0))
             for with_names in (False, True):
                 if with_names:
@@ -381,13 +391,19 @@ def score_templates(
             chronic=_always_there(lvl, all_of_it, sample, total, widest.get(key[:2], 0.0)),
         )
         res = policy_score(sig)
-        if get_severity(lvl) in (5, 6) and (operation_degraded(sample) or (all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample))):  # fmt: skip
-            res.score = max(res.score, threshold)
-            res.reasons.append(Reason("marked_as_info", MARKED_AS_INFO))
+        impact = critical_impact(sample) if get_severity(lvl) >= 4 else ""
+        if impact or (get_severity(lvl) in (5, 6) and (operation_degraded(sample) or (all_of_it <= max(3, SELDOM * total) and says_a_failure(key[1], sample)))):  # fmt: skip
+            res.score = max(res.score, 0.95 if impact else threshold, threshold)
+            res.reasons.append(
+                Reason(
+                    "marked_as_info",
+                    f"explicit critical impact: {impact}" if impact else MARKED_AS_INFO,
+                )
+            )
         if _all_at_once(lvl, all_of_it, total, widest.get(key[:2], 1.0)) and res.score < threshold:
             res.score = threshold
             res.reasons.append(Reason("burst", AT_ONCE))
-        if key[1] in usual and get_severity(lvl) == 4 and not sig.needs_a_hand:
+        if key[1] in usual and get_severity(lvl) == 4 and not sig.needs_a_hand and not impact:
             res.score = min(res.score, USUAL_STEP)
         out.append(
             Template(
@@ -417,6 +433,12 @@ def score_templates(
                 known.harmless[t.template] += t.count
             t.score = max(t.score, TAUGHT_BAD) if said[0] else min(t.score, USUAL_STEP)
             t.reasons = [said[1], *t.reasons]
+    # Do not let learned dismissal or crash-folding suppress a measured
+    # integrity/progress violation, even in approximate scanning mode.
+    for t in out:
+        if issue := invariant_issue(t.sample):
+            t.score = max(t.score, threshold, 0.95)
+            t.reasons.append(f"operational invariant: {issue}")
     out.sort(key=lambda t: (-t.score, t.level, t.service, t.template))
     return out
 
