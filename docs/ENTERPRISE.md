@@ -107,7 +107,7 @@ policy, the key from a secret and the rules from above; [`agent.yaml`](../deploy
   scrub or a hard deadline for every alert. Monitor age and completion separately.
 * **Notifications:** default `--alert` / `--alert-to` channels use an encrypted per-destination outbox. An acknowledged
   remote response retires that channel's delivery; failures remain pending with bounded retry delays. No per-hour
-  dispatcher throttle silently discards these detector alerts. The queue is bounded at 10,000 deliveries. A changed
+  dispatcher throttle silently discards these detector alerts. The queue is bounded at 10,000 deliveries; critical pages and rule recoveries take priority over unrelated ordinary notifications, preserving per-incident order. A changed
   destination or credential does not reroute old work: restore the matching configuration and drain first. Delivery lag
   over 120 s, a failed delivery attempt awaiting retry, or an unmatched route makes readiness fail. Network response
   loss can cause duplicate notifications; use downstream incident deduplication. Named rule channels also have an
@@ -210,7 +210,9 @@ List every critical application using `--critical-app`. The profile refuses star
 if any declared application lacks a critical heartbeat rule, if scoped tokens are missing
 or reused, if the encryption key is unmanaged, or if stored/durable detection is disabled.
 An invalid rule-file reload keeps the previous validated rules running and turns readiness
-unhealthy. A stalled rule evaluator also turns readiness unhealthy.
+unhealthy. Reload compares a bounded content snapshot rather than only the file timestamp,
+so rapid edits are detected on filesystems with coarse timestamp resolution. The rules file
+is limited to 1 MiB and 200 checks (as well as 200 alerts). A stalled rule evaluator also turns readiness unhealthy.
 
 Example `critical.toml`:
 
@@ -236,11 +238,49 @@ when the check fails. Use marker identifiers of 3–80 letters, digits, undersco
 or hyphens; no wildcard or search expressions. The window is 30 seconds to one hour;
 choose a heartbeat cadence comfortably below it (e.g. 10 seconds). The evaluator runs
 every 15 seconds, so notification latency also depends on evaluation and delivery.
+Critical rule evaluation is independent of remote HTTP/TLS probes; a delayed probe
+does not suspend local heartbeat evaluation. Certificate inspection follows the same
+destination allowlist and resolved-address restrictions as HTTP. A check configured
+for an error status and a body marker must match both.
+
 The first check detects an app that has never sent a success marker. Recent lookalikes
 or failed checks mentioning the same marker do not count as success. A bounded scan of
 the latest 256 matching candidates fails toward an absence alert if flooded with lookalikes.
 The missing signal and repeat state survive process restart. The rule measures arrival
 in the log store, not an independently authenticated proof of health.
+
+### Explicit metric coverage for critical thresholds
+
+In critical mode every critical metric rule must declare a `require` PromQL
+predicate, including on reload. This prevents an empty threshold query from being
+interpreted as recovery just because its metrics stopped arriving. For example,
+a payment-error gauge that should be emitted at least every 10 seconds:
+
+```toml
+[[alert]]
+name = "Payments errors above zero"
+app = "payments"
+severity = "critical"
+promql = 'payment_errors{job="payments"} > 0'
+require = 'count(count_over_time(payment_errors{job="payments"}[30s])) >= bool 1'
+repeat = "1m"
+```
+
+The coverage predicate must yield a finite positive scalar, or a nonempty vector
+whose values are all finite and positive. Use `bool` comparisons or explicit counts
+with the expected series inventory and freshness window; a positive constant is
+not evidence of fresh measurements. For a deliberate absence query, the query
+itself detects missing data; document its separate coverage predicate. A false,
+empty, non-finite or failed result creates a distinct durable critical
+`[measurement unavailable]` incident, retains the previous threshold state,
+and fails readiness. It repeats every minute until measurements return. The
+rule evaluator reports a coverage recovery separately from the threshold
+recovery, which occurs only when valid measurements actually clear the condition.
+This also reports critical evaluation errors (such as too many series) rather
+than treating an evaluation failure as healthy. Existing critical-mode metric
+rules must be updated with a meaningful predicate before starting this release.
+Ordinary and log-based rules do not require one; heartbeat rules use their own
+explicit freshness condition.
 
 Instrument high-value business invariants as explicit INFO events, for example:
 
@@ -259,12 +299,26 @@ Malformed, ambiguous or duplicate fields are not treated as authoritative compar
 validate producers' telemetry schemas and alert on missing or invalid measurements with
 application-specific rules. Critical breaches are compared before template deduplication,
 bypass learned routine suppression, and keep the source level separate from incident severity.
+Conjunctive language checks also recognize duplicate financial operations with evidence
+that both settled, acknowledged data loss after restart or failover, nonempty backlogs
+with sustained stalled counters, and acknowledged writes that fail to reach replicas.
+A successful lease without evidence of expected writes is not proof of replication
+failure; use a replica-specific freshness or progress predicate for that situation.
+Do not depend on interpreting arbitrary business-language logs as authoritative facts.
 
 Default and named-rule outboxes each have up to four concurrent delivery workers with
-one in-flight send per destination and destination-local FIFO order. Slow destinations
-do not block independent destinations while workers are available. Multiple provider
+one in-flight send per destination. Critical pages and rule recoveries take priority
+over unrelated ordinary notices, while notifications belonging to the same incident
+retain their original order. A failed destination observes bounded cooldown before
+sending again; ordinary notices remain durable and readiness reports an aging backlog.
+Slow destinations do not block independent destinations while workers are available. Multiple provider
 failures can exhaust workers; queued alerts are retained and readiness reports trouble.
-Delivery is at least once, not exactly once.
+Delivery is at least once, not exactly once. Generic webhook signing uses
+HMAC-SHA256 over the exact HTTP body; the wire header stays
+`X-LogLens-Signature: sha256=<hex>`. Use a high-entropy signing key (at least
+32 random bytes, encoded as a string) separate from user passwords/tokens, then
+verify the signature in constant time and deduplicate delivery IDs at the receiver.
+Use TLS, and reject stale requests where replay matters.
 
 For a sole **critical incident detector within a declared service boundary**, require
 application-specific failure and freshness rules, two nodes in independent failure domains,

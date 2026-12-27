@@ -208,7 +208,13 @@ def test_required_heartbeat_never_seen_restart_and_long_absence(state):
 
     def watcher():
         return Watcher(
-            Rules([rule]), lambda *_: [], lambda _r, a: told.append(a), count, lambda: now[0], path
+            Rules([rule]),
+            lambda *_: [],
+            lambda _r, a: told.append(a),
+            count,
+            lambda: now[0],
+            path,
+            count_heartbeat=count,
         )
 
     w = watcher()
@@ -257,14 +263,12 @@ def test_critical_rule_series_overflow_is_visible(state):
         {"alert": [{"name": "Many", "promql": "some_metric > 0", "severity": "critical"}]}
     ).alerts[0]
     store.append([("some_metric", {"job": f"job{i}"}, now, 1.0) for i in range(51)])
-    w = Watcher(
-        Rules([rule]),
-        store.select,
-        lambda *_: pytest.fail("must not truncate coverage"),
-        clock=lambda: now,
-    )
+    delivered = []
+    w = Watcher(Rules([rule]), store.select, lambda _, a: delivered.append(a), clock=lambda: now)
     w.look()
     assert "too many series" in w.problems["Many"]
+    assert [a.message for a in delivered] == ["Many [measurement unavailable]"]
+    assert delivered[0].level == "CRITICAL"
     store.close()
 
 

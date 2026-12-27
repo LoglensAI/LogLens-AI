@@ -6,7 +6,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import socket
 import sqlite3
 import ssl
 import threading
@@ -16,9 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
-from loglens import _net, _vault
+from loglens import _net, _policy, _vault
 from loglens.application.room import reason
 from loglens.application.rules import (
     Check,
@@ -27,6 +25,7 @@ from loglens.application.rules import (
     RulesError,
     Watcher,
     load,
+    read_rule_bytes,
     require_heartbeat_coverage,
 )
 from loglens.domain.models import Anomaly
@@ -50,9 +49,18 @@ def ask(check: Check) -> list[Sample]:
             code = int(answer.status)
             page = answer.read(2_000_000).decode("utf-8", "replace") if check.has else ""
             good = (code == check.status if check.status else code < 400) and check.has in page
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, _policy.PolicyError) as exc:
         code = int(getattr(exc, "code", 0) or 0)
-        good = bool(check.status and code == check.status)
+        # An HTTP error with the explicitly expected status can be a
+        # legitimate probe, but must also satisfy the requested body marker.
+        if check.status and code == check.status:
+            if check.has:
+                try:
+                    good = check.has in exc.read(2_000_000).decode("utf-8", "replace")
+                except (AttributeError, OSError, ValueError):
+                    good = False
+            else:
+                good = True
     out: list[Sample] = [
         ("check_up", labels, now, float(good)),
         ("check_seconds", labels, now, round(time.perf_counter() - began, 4)),
@@ -66,18 +74,12 @@ def ask(check: Check) -> list[Sample]:
 
 
 def certificate_days(url: str, timeout: float) -> float | None:
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    context = ssl.create_default_context()
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
-        with socket.create_connection((host, parts.port or 443), timeout) as plain:
-            with context.wrap_socket(plain, server_hostname=host) as secure:
-                until = str((secure.getpeercert() or {}).get("notAfter", ""))
+        until = _net.certificate_expiry(url, timeout=timeout)
         end = datetime.strptime(until, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
     except ssl.SSLCertVerificationError as exc:
         return 0.0 if "expired" in str(exc) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, _policy.PolicyError):
         return None
     return round((end.timestamp() - time.time()) / 86_400, 2)
 
@@ -94,8 +96,8 @@ class Watching:
         self.store, self.logs, self.file = store, logs, file
         self._say, self._default, self._note = tell, list(default), note
         self.gate: Callable[[Callable[[], None]], None] = lambda say: say()  # see pair.Pair.tell
-        self._stamp = self._mtime()
-        rules = load(file) if file is not None else Rules()
+        self._rules_raw = read_rule_bytes(file) if file is not None else None
+        rules = load(file, raw=self._rules_raw) if file is not None else Rules()
         self._durable = durable
         self._critical_apps = tuple(critical_apps)
         self._failure = ""
@@ -120,14 +122,9 @@ class Watching:
             route_token=self._route_token,
             count_heartbeat=self._count_heartbeat,
         )
-        self._due: dict[str, float] = {}
+        self._due: dict[tuple, float] = {}
+        self._measurement_failure = ""
         self._host = Host()
-
-    def _mtime(self) -> float:
-        try:
-            return self.file.stat().st_mtime if self.file else 0.0
-        except OSError:
-            return 0.0
 
     @staticmethod
     def _channels(rules: Rules) -> dict[str, Any]:
@@ -212,6 +209,8 @@ class Watching:
             return self._config_failure
         if self._failure:
             return self._failure
+        if self._measurement_failure:
+            return self._measurement_failure
         if self._critical_apps and (
             not self._last_success or time.monotonic() - self._last_success > 45
         ):
@@ -221,16 +220,20 @@ class Watching:
         return self.outbox.health() if self.outbox is not None else ""
 
     def reload(self) -> None:
-        stamp = self._mtime()
-        if self.file is None or stamp == self._stamp:
+        if self.file is None:
             return
-        self._stamp = stamp
+        raw = None
         try:
-            rules = load(self.file)
+            raw = read_rule_bytes(self.file)
+            if raw == self._rules_raw:
+                return
+            self._rules_raw = raw
+            rules = load(self.file, raw=raw)
             senders = self._channels(rules)
             if self._critical_apps:
                 require_heartbeat_coverage(rules, self._critical_apps)
         except RulesError as exc:
+            self._rules_raw = raw
             if self._critical_apps:
                 self._config_failure = (
                     "critical rules reload failed; previous validated rules remain active"
@@ -249,14 +252,21 @@ class Watching:
             self.outbox.configure(list(senders.values()))
         self._note(f"{self.file}: {len(rules.alerts)} alerts are in use now.")
 
-    def step(self, pool: ThreadPoolExecutor | None = None) -> None:
-        """Measure, then look at the rules."""
-        self.reload()
+    def _measure(self, pool: ThreadPoolExecutor | None = None) -> None:
         now = time.time()
         found: list[Sample] = self._host.samples()
-        due = [c for c in self.watcher.rules.checks if self._due.get(c.url, 0.0) <= now]
-        for c in due:
-            self._due[c.url] = now + c.every - 1
+        # Distinct checks may probe the same URL with different expected
+        # status/body/interval; never let one check starve another.
+        checks = [
+            (c, (c.name, c.url, c.every, c.status, c.has, c.timeout))
+            for c in self.watcher.rules.checks
+        ]
+        self._due = {key: self._due.get(key, 0.0) for _, key in checks}
+        due = []
+        for c, key in checks:
+            if self._due[key] <= now:
+                due.append(c)
+                self._due[key] = now + c.every - 1
         for some in pool.map(ask, due) if pool is not None else map(ask, due):
             found += some
         try:
@@ -264,6 +274,9 @@ class Watching:
         except sqlite3.Error as exc:
             if not reason(exc):  # a full disk is told once, by the collector
                 raise
+
+    def _evaluate(self) -> None:
+        self.reload()
         before = dict(self.watcher.problems)
         self.watcher.look()
         self._last_success = time.monotonic()
@@ -271,7 +284,43 @@ class Watching:
             if before.get(name) != why:
                 self._note(f'The alert "{name}" can\'t be asked: {why}')
 
+    def step(self, pool: ThreadPoolExecutor | None = None) -> None:
+        """Synchronous measurement/evaluation for callers and ordinary mode."""
+        self.reload()
+        self._measure(pool)
+        self._evaluate()
+
+    def _measure_loop(self, stop: threading.Event, every: float) -> None:
+        with ThreadPoolExecutor(4, thread_name_prefix="loglens-check") as pool:
+            while not stop.is_set():
+                try:
+                    self._measure(pool)
+                    self._measurement_failure = ""
+                except Exception:  # noqa: BLE001 — next probe round can recover
+                    self._measurement_failure = "external or host measurement failed"
+                    logger.exception("measurement failed")
+                stop.wait(every)
+
     def run(self, stop: threading.Event, every: float = EVERY) -> None:
+        if self._critical_apps:
+            # External checks can block on DNS/remote IO, even when every
+            # heartbeat is already available locally. Keep the critical
+            # evaluator independent of that network-bound pool.
+            threading.Thread(
+                target=self._measure_loop,
+                args=(stop, every),
+                name="loglens-measurements",
+                daemon=True,
+            ).start()
+            while not stop.is_set():
+                try:
+                    self._evaluate()
+                    self._failure = ""
+                except Exception:  # noqa: BLE001 — next round can recover
+                    self._failure = "alert rule evaluation or durable acceptance failed"
+                    logger.exception("looking at the alert rules failed")
+                stop.wait(every)
+            return
         with ThreadPoolExecutor(4, thread_name_prefix="loglens-check") as pool:
             while not stop.is_set():
                 try:

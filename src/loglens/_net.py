@@ -10,6 +10,7 @@ import http.client
 import ipaddress
 import os
 import socket
+import ssl
 import sys
 import time
 import urllib.error
@@ -182,6 +183,23 @@ def urlopen(request: urllib.request.Request | str, *, timeout: float) -> Any:
     url = request if isinstance(request, str) else request.full_url
     _check_url(url)
     return urllib.request.build_opener(*_handlers()).open(request, timeout=timeout)  # noqa: S310
+
+
+def certificate_expiry(url: str, *, timeout: float) -> str:
+    """Inspect a TLS certificate under the same policy/DNS guard as HTTP.
+
+    This deliberately makes a direct TLS connection, not a proxy request.
+    A rejected destination is never resolved or contacted.
+    """
+    _check_url(url)
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("certificate inspection requires an HTTPS address")
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    with _connect((parts.hostname, parts.port or 443), timeout) as plain:
+        with context.wrap_socket(plain, server_hostname=parts.hostname) as secure:
+            return str((secure.getpeercert() or {}).get("notAfter", ""))
 
 
 class Servers:

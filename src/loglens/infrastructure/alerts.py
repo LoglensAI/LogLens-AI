@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import ipaddress
 import json
 import logging
@@ -18,6 +17,8 @@ from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlparse
+
+from cryptography.hazmat.primitives import hashes, hmac
 
 from loglens import _net, _policy
 from loglens.domain.models import Anomaly
@@ -44,7 +45,11 @@ def _post_json(
     body = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json", **(headers or {})}
     if secret:
-        mark = hmac.digest(secret.encode(), body, "sha256").hex()
+        # A webhook signing key authenticates the exact HTTP body; it is
+        # never a password verifier or an unkeyed hash of the credential.
+        signer = hmac.HMAC(secret.encode("utf-8"), hashes.SHA256())
+        signer.update(body)
+        mark = signer.finalize().hex()
         headers["X-LogLens-Signature"] = f"sha256={mark}"
     req = urllib.request.Request(url, data=body, headers=headers)
     for wait in (1.0, 3.0, 0.0):  # a chat service that hiccups must not cost an alert
@@ -445,7 +450,10 @@ class AlertDispatcher:
         # the rate-limit bookkeeping.
         ok = False
         # secrets stay here
-        a = replace(a, message=redact(a.message), reasons=[redact(r) for r in a.reasons], details=[redact(d) for d in a.details])  # fmt: skip
+        a = replace(a, message=redact(a.message), service=redact(a.service),
+                    timestamp=redact(a.timestamp), reasons=[redact(r) for r in a.reasons],
+                    details=[redact(d) for d in a.details])  # fmt: skip
+        app = redact(app or self.app)
         rca_line = redact(rca_line) if rca_line else rca_line
         for al in self.alerters:
             try:
@@ -456,10 +464,9 @@ class AlertDispatcher:
                 with self._lock:
                     self.errors += 1
                 logger.warning(
-                    "alerter %s failed: %s: %s",
+                    "alerter %s failed (%s); provider error details omitted",
                     type(al).__name__,
                     type(exc).__name__,
-                    exc,
                 )
         if ok:
             with self._lock:

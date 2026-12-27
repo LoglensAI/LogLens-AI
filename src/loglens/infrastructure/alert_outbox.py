@@ -22,6 +22,8 @@ from loglens import _vault
 from loglens.domain.incident import effective_level
 from loglens.domain.models import Anomaly
 from loglens.domain.redact import redact
+from loglens.domain.severity import get_severity
+from loglens.infrastructure.alerts import OVER, _same
 
 logger = logging.getLogger("loglens.alert_outbox")
 MAX_PENDING = 10_000
@@ -37,6 +39,17 @@ def _route(channel: Any) -> str:
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+def _delivery_order(row: dict[str, Any]) -> tuple[str, int]:
+    """Use the same incident identity as providers' trigger/resolve keys."""
+    a = Anomaly(**row["anomaly"])
+    # All rule recovery events need prompt delivery, too. A recovery
+    # never overtakes a pending firing for the same incident.
+    urgent = get_severity(a.level) <= 2 or (
+        a.message.startswith(OVER) and "a rule of yours" in a.reasons
+    )
+    return _same(row["app"], a), 0 if urgent else 1
+
+
 class AlertOutbox:
     def __init__(self, folder: Path, channels: list[Any], app: str = "LogLens"):
         self.folder, self.app = folder, app
@@ -44,12 +57,15 @@ class AlertOutbox:
         self._routes = {_route(c): c for c in channels}
         self._pending: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._retry: dict[str, tuple[int, float]] = {}
+        self._route_retry: dict[str, float] = {}
+        self._order: dict[str, tuple[str, int]] = {}
         self._inflight: set[str] = set()
         self._cv = threading.Condition()
         self.sent = self.errors = 0
         for path in folder.glob("*.alert"):
             record = json.loads(_vault.load(path, "alert " + path.stem))
             self._pending[path.stem] = record
+            self._order[path.stem] = _delivery_order(record)
         self._pending = OrderedDict(
             sorted(self._pending.items(), key=lambda item: item[1]["created"])
         )
@@ -104,6 +120,7 @@ class AlertOutbox:
                     self.folder / (key + ".alert"), json.dumps(record).encode(), "alert " + key
                 )
                 self._pending[key] = record
+                self._order[key] = _delivery_order(record)
             self._cv.notify_all()
         return bool(keys)
 
@@ -137,25 +154,36 @@ class AlertOutbox:
             }
 
     def deliver_once(self) -> bool:
-        """Each destination has its own FIFO; one failing channel cannot drop
-        or reorder another channel's work. At most one worker owns a route."""
+        """Prioritize critical pages without reordering one incident's transitions.
+
+        Only one sender owns a destination. A provider failure imposes a
+        destination-wide cooldown, so a backlog does not become a retry storm.
+        """
         with self._cv:
             now = time.monotonic()
             seen = set()
             chosen = None
+            priority = 2
             for key, row in self._pending.items():
                 route = row["route"]
-                if route in seen:
+                incident, rank = self._order[key]
+                lane = route, incident
+                if lane in seen:
                     continue
-                seen.add(route)
+                seen.add(lane)
                 if (
                     route not in self._inflight
                     and route in self._routes
+                    and self._route_retry.get(route, 0) <= now
                     and self._retry.get(key, (0, 0))[1] <= now
+                    and rank < priority
                 ):
                     chosen = key, row, self._routes[route]
-                    self._inflight.add(route)
-                    break
+                    priority = rank
+                    if rank == 0:
+                        break  # oldest available critical/recovery notification
+            if chosen is not None:
+                self._inflight.add(chosen[1]["route"])
         if chosen is None:
             return False
         key, row, channel = chosen
@@ -165,12 +193,16 @@ class AlertOutbox:
                 (self.folder / (key + ".alert")).unlink(missing_ok=True)
                 _vault.sync_directory(self.folder)
                 del self._pending[key]
+                self._order.pop(key, None)
                 self._retry.pop(key, None)
+                self._route_retry.pop(row["route"], None)
                 self.sent += 1
         except Exception as exc:  # noqa: BLE001 — a future delivery may succeed
             with self._cv:
                 attempts = self._retry.get(key, (0, 0))[0] + 1
-                self._retry[key] = attempts, time.monotonic() + min(60, 2 ** min(attempts, 6))
+                next_try = time.monotonic() + min(60, 2 ** min(attempts, 6))
+                self._retry[key] = attempts, next_try
+                self._route_retry[row["route"]] = next_try
                 self.errors += 1
             # Avoid logging provider URLs, keys or exception messages from remote services.
             logger.warning(

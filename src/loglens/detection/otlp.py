@@ -76,6 +76,8 @@ def _varint(data: bytes, at: int) -> tuple[int, int]:
             raise OtlpError("damaged number")
         byte = data[at]
         at += 1
+        if shift == 63 and byte > 1:
+            raise OtlpError("number exceeds 64 bits")
         value |= (byte & 127) << shift
         if byte < 128:
             return value, at
@@ -92,10 +94,18 @@ def _message(data: bytes, kind: str, depth: int = 0) -> dict[str, Any]:
     while at < len(data):
         tag, at = _varint(data, at)
         number, wire = tag >> 3, tag & 7
+        if not 0 < number < (1 << 29):
+            raise OtlpError("invalid field number")
         name, type_, many = fields.get(number, ("", "", False))
         value: Any
-        if (wire == 0 and name and type_ != "v") or (wire == 1 and name and type_ not in _FIXED):
-            raise OtlpError("unexpected data")
+        if name:
+            # Packed fixed-width fields may only represent repeated values.
+            # A scalar cannot become a list based on an adversarial wire tag.
+            expected = (
+                {0} if type_ == "v" else ({1, 2} if many else {1}) if type_ in _FIXED else {2}
+            )
+            if wire not in expected:
+                raise OtlpError("unexpected data")
         if wire == 0:
             value, at = _varint(data, at)
             if value >= 1 << 63:
@@ -129,6 +139,8 @@ def _message(data: bytes, kind: str, depth: int = 0) -> dict[str, Any]:
             else:
                 raise OtlpError("unexpected data")
         elif wire == 5:
+            if at + 4 > len(data):
+                raise OtlpError("cut off")
             at += 4
             continue
         else:

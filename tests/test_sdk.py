@@ -194,10 +194,15 @@ def test_command_reader_streaming_early_stop_kills_child():
         code = "import itertools, time\nfor i in itertools.count(): print('line', i, flush=True); time.sleep(0.02)"
         r = AsyncCommandReader([sys.executable, "-c", code])
         seen = []
-        async for ln in r:
-            seen.append(ln)
-            if len(seen) >= 5:
-                break
+        iterator = r.__aiter__()
+        try:
+            async for ln in iterator:
+                seen.append(ln)
+                if len(seen) >= 5:
+                    break
+        finally:
+            await iterator.aclose()
+        assert r.returncode is not None
         return seen
 
     seen = asyncio.run(go())
@@ -259,7 +264,7 @@ def test_command_reader_terminate_kills_process_tree():
             stdout, _ = await output.communicate()
             child_pid = int(stdout.decode().strip().splitlines()[0])
 
-            await reader._terminate(proc)
+            await reader._finish_windows(proc)
 
             check = await asyncio.create_subprocess_exec(
                 "tasklist",
@@ -275,7 +280,7 @@ def test_command_reader_terminate_kills_process_tree():
             assert str(child_pid).encode() not in result
         finally:
             if proc.returncode is None:
-                await reader._terminate(proc)
+                await reader._finish_windows(proc)
 
     asyncio.run(go())
 

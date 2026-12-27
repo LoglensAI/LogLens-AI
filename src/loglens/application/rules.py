@@ -23,7 +23,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -38,6 +38,7 @@ FILE = "loglens-alerts.toml"
 SEVERITIES = {"info": "NOTICE", "warning": "WARN", "error": "ERROR", "critical": "CRITICAL"}
 MOST = 200  # alerts in one file
 MOST_SERIES = 50  # of one alert, such as one for each route
+COVERAGE_SUFFIX = " [measurement unavailable]"
 
 
 class RulesError(LogLensError):
@@ -141,6 +142,7 @@ class Rule:
     quiet: tuple[int, int] | None = None  # minutes of the day in which it is not told
     tell_ok: bool = True
     heartbeat: bool = False  # explicit must-arrive signal, including a never-seen app
+    require: str = ""  # explicit positive, finite freshness/coverage predicate
 
 
 @dataclass
@@ -250,18 +252,33 @@ def _offset(query: str, ago: str) -> str:
 
 # -- the file --------------------------------------------------------------------- #
 
-_KNOWN = {"name", "when", "promql", "app", "for", "severity", "channel", "channels", "repeat", "say", "runbook", "slo", "by", "window", "quiet", "tell_ok", "enabled"}  # fmt: skip
+_KNOWN = {"name", "when", "promql", "app", "for", "severity", "channel", "channels", "repeat", "say", "runbook", "slo", "by", "window", "quiet", "tell_ok", "enabled", "require"}  # fmt: skip
 
 
-def load(path: str | os.PathLike[str]) -> Rules:
+def read_rule_bytes(path: Path) -> bytes:
+    """Read one bounded configuration snapshot (including same-timestamp edits)."""
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read((1 << 20) + 1)
+    except FileNotFoundError:
+        raise RulesError(f"There is no file {path}. Make one: loglens alerts init") from None
+    except OSError as exc:
+        raise RulesError(f"{path}: {exc}") from None
+    if len(raw) > 1 << 20:
+        raise RulesError(f"{path}: rules file exceeds 1 MiB")
+    return raw
+
+
+def load(path: str | os.PathLike[str], *, raw: bytes | None = None) -> Rules:
     file = Path(path)
     try:
-        data = tomllib.loads(file.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise RulesError(f"There is no file {file}. Make one: loglens alerts init") from None
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        data = tomllib.loads((read_rule_bytes(file) if raw is None else raw).decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise RulesError(f"{file}: {exc}") from None
-    return read(data, file)
+    try:
+        return read(data, file)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        raise RulesError(f"{file}: invalid rule setting type or value") from None
 
 
 def read(data: dict[str, Any], path: Path | None = None) -> Rules:
@@ -273,7 +290,10 @@ def read(data: dict[str, Any], path: Path | None = None) -> Rules:
     out = Rules(path=path)
     for name, where in _table(data.get("channels", {}), f"{at}: [channels]").items():
         out.channels[name] = _secret(str(where), f"{at}: channel {name}")
-    for i, raw in enumerate(_list(data.get("check", []), f"{at}: [[check]]"), 1):
+    checks = _list(data.get("check", []), f"{at}: [[check]]")
+    if len(checks) > MOST:
+        raise RulesError(f"{at}: more than {MOST} checks.")
+    for i, raw in enumerate(checks, 1):
         out.checks.append(_check(raw, f"{at}: check {i}"))
     rows = _list(data.get("alert", []), f"{at}: [[alert]]")
     if len(rows) > MOST:
@@ -346,12 +366,26 @@ def _rule(raw: dict[str, Any], where: str) -> Rule:
         say=str(raw.get("say", "")), runbook=str(raw.get("runbook", "")),
         quiet=_quiet(raw.get("quiet"), where), tell_ok=bool(raw.get("tell_ok", True)),
     )  # fmt: skip
+    if rule.name.endswith(COVERAGE_SUFFIX):
+        raise RulesError(f"{where}: that suffix is reserved for measurement coverage alerts")
+    if "require" in raw:
+        if not isinstance(raw["require"], str) or not raw["require"].strip():
+            raise RulesError(f"{where}: require must be a nonempty PromQL predicate")
+        if severity != "critical":
+            raise RulesError(f"{where}: require is for critical metric rules")
+        rule.require = raw["require"]
+        try:
+            parse(rule.require)
+        except PromQLError as exc:
+            raise RulesError(f"{where}: invalid require predicate: {exc}") from None
     window = str(raw.get("window", ""))
     if window:
         _seconds(raw, "window", 0, where)
     if "promql" in raw:
         rule.query = text
     elif m := _HEARTBEAT.match(text):
+        if rule.require:
+            raise RulesError(f"{where}: heartbeat already has a freshness condition")
         query = m["query"].strip().strip('"').strip("'").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", app) or app in ("unknown", "other"):
             raise RulesError(f"{where}: heartbeat needs an exact, named app (not a wildcard)")
@@ -374,6 +408,8 @@ def _rule(raw: dict[str, Any], where: str) -> Rule:
         rule.heartbeat = True
         return rule
     elif m := _LOGS.match(text):
+        if rule.require:
+            raise RulesError(f"{where}: log rules do not take a metric require predicate")
         try:
             rule.logs = (m["query"].strip(), m["op"], float(m["value"]), parse_duration(m["window"] or "5m", "in"))  # fmt: skip
         except LogLensError as exc:
@@ -455,6 +491,41 @@ def require_heartbeat_coverage(rules: Rules, apps: Sequence[str]) -> None:
     )
     if missing:
         raise RulesError("missing required critical heartbeat rules for: " + ", ".join(missing))
+    unguarded = [
+        r.name
+        for r in rules.alerts
+        if r.severity == "critical" and r.logs is None and not r.require
+    ]
+    if unguarded:
+        raise RulesError(
+            "critical metric rules need an explicit require freshness predicate: "
+            + ", ".join(unguarded)
+        )
+
+
+def _coverage_rule(rule: Rule) -> Rule:
+    return replace(
+        rule,
+        name=rule.name + COVERAGE_SUFFIX,
+        query="",
+        logs=None,
+        heartbeat=False,
+        wait=0,
+        quiet=None,
+        repeat=60.0,
+        tell_ok=True,
+        when="required measurement unavailable",
+        unit="count",
+        require="",
+        say="Check telemetry freshness, schema and evaluator health; "
+        "do not interpret missing data as recovery.",
+    )
+
+
+def _state_names(rules: Rules) -> set[str]:
+    return {r.name for r in rules.alerts} | {
+        r.name + COVERAGE_SUFFIX for r in rules.alerts if r.severity == "critical"
+    }
 
 
 def _fits(value: float, op: str, limit: float) -> bool:
@@ -488,9 +559,7 @@ class Watcher:
                 pass
             else:
                 for name, rows in json.loads(raw).items():
-                    if name in {r.name for r in rules.alerts} or any(
-                        row.get("pending") for row in rows
-                    ):
+                    if name in _state_names(rules) or any(row.get("pending") for row in rows):
                         self.states[name] = {
                             tuple(sorted(row["labels"].items())): State(**row) for row in rows
                         }
@@ -513,7 +582,7 @@ class Watcher:
     def use(self, rules: Rules) -> None:
         """Another version of the file. What goes on already is not told a second time."""
         with self._lock:
-            names = {r.name for r in rules.alerts}
+            names = _state_names(rules)
             self.rules = rules
             self.states = {
                 k: v
@@ -525,18 +594,30 @@ class Watcher:
         """For which series is it true, and with which value."""
         if rule.logs is not None:
             query, op, limit, window = rule.logs
-            count = (
-                self._count_heartbeat if rule.heartbeat and self._count_heartbeat else self._count
-            )
+            count = self._count_heartbeat if rule.heartbeat else self._count
             if count is None:
                 raise RulesError("log rule requires the log store; no measurement is available")
             n = count(query, rule.app if rule.app != "*" else "", now - window, now)
             return [({"job": rule.app} if rule.app else {}, n)] if _fits(n, op, limit) else []
+        if rule.require:
+            kind, guard = Engine(self._select).instant(rule.require, now)
+            if kind == "scalar":
+                present = math.isfinite(guard) and guard > 0
+            elif kind == "vector":
+                present = bool(guard) and all(math.isfinite(v) and v > 0 for _, v in guard)
+            else:
+                present = False
+            if not present:
+                raise RulesError("required metric freshness or coverage predicate is false")
         kind, found = Engine(self._select).instant(rule.query, now)
         if kind == "scalar":
-            return [({}, float(found))] if found else []
+            if rule.severity == "critical" and not math.isfinite(found):
+                raise RulesError("critical rule returned a non-finite measurement")
+            return [({}, float(found))] if found and not math.isnan(found) else []
         if kind != "vector":
             raise PromQLError("the query must give one number for each line")
+        if rule.severity == "critical" and any(not math.isfinite(v) for _, v in found):
+            raise RulesError("critical rule returned a non-finite measurement")
         result = [
             ({k: v for k, v in la.items() if k != "__name__"}, v)
             for la, v in found
@@ -551,16 +632,33 @@ class Watcher:
     def look(self) -> None:
         with self._lock:
             now = self._clock()
-            names = {r.name for r in self.rules.alerts}
+            names = _state_names(self.rules)
             for name, states in self.states.items():
                 if name not in names and any(s.pending for s in states.values()):
                     self.problems[name] = "restore the removed rule to finish durable acceptance"
             for rule in self.rules.alerts:
+                coverage = _coverage_rule(rule) if rule.severity == "critical" else None
                 try:
-                    # Replay before querying: a short failure cannot disappear
-                    # merely because the next sample is healthy.
+                    # Never discard a pending firing/recovery on a later sample.
                     self._replay(rule)
-                    found = self.values(rule, now)
+                    if coverage is not None:
+                        self._replay(coverage)
+                    try:
+                        found = self.values(rule, now)
+                    except (PromQLError, LogLensError, ValueError, OSError, _vault.VaultError):
+                        if coverage is not None:
+                            self._compare(coverage, [({"job": rule.app or "LogLens"}, 1.0)], now)
+                        # Keep already firing incidents intact. No data is
+                        # not OK; it also cannot prove an uninterrupted
+                        # threshold dwell before a first firing.
+                        self.states[rule.name] = {
+                            key: state
+                            for key, state in self.states.get(rule.name, {}).items()
+                            if state.told or state.pending
+                        }
+                        raise
+                    if coverage is not None:
+                        self._compare(coverage, [], now)
                     self._compare(rule, found, now)
                     self.problems.pop(rule.name, None)
                 except (PromQLError, LogLensError, ValueError, OSError, _vault.VaultError) as exc:
@@ -659,7 +757,15 @@ class Watcher:
     def as_prometheus(self, path: str) -> dict[str, Any]:
         with self._lock:
             now, rows, alerts = self._clock(), [], []
-            for r in self.rules.alerts:
+            visible = [
+                *self.rules.alerts,
+                *(
+                    _coverage_rule(r)
+                    for r in self.rules.alerts
+                    if r.severity == "critical" and self.states.get(r.name + COVERAGE_SUFFIX)
+                ),
+            ]
+            for r in visible:
                 active = [
                     {"labels": {"alertname": r.name, "severity": r.severity, **s.labels},
                      "annotations": {"summary": r.say or r.when, **({"runbook_url": r.runbook} if r.runbook else {})},

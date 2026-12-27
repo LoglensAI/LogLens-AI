@@ -98,6 +98,144 @@ _RECOVERY = re.compile(
 _CONTRAST = re.compile(r"\b(?:but|however|yet|now)\b", re.IGNORECASE)
 
 
+# Additional evidence families need mutually reinforcing observations, not
+# simply the words "duplicate", "lost", "unchanged" or "follower".
+_FINANCIAL = re.compile(
+    r"\b(?:invoices?|payments?|customers?|cards?|billing|charges?|debits?|refunds?|transactions?)\b",
+    re.I,
+)
+_DUPLICATE = re.compile(
+    r"\b(?:twice|double[- ](?:charged|debited|billed)|duplicate (?:charge|debit|payment|transaction|refund)|two (?:charges?|debits?|payments?|transactions?))\b",
+    re.I,
+)
+_SETTLED_TWICE = re.compile(
+    r"\b(?:both|two) (?:[\w-]{1,24} ){0,4}(?:settled|captured|posted|debited|confirmed|completed)\b"
+    r"|\b(?:charged|debited|captured|billed|refunded) twice\b.{0,100}\b(?:settled|posted|confirmed)\b",
+    re.I,
+)
+_COMMIT = re.compile(r"\b(?:acknowledged|committed|persisted|durable|accepted|confirmed)\b", re.I)
+_DURABLE_OBJECT = re.compile(
+    r"\b(?:writes?|records?|rows?|transactions?|events?|data|messages?|entries|objects?)\b", re.I
+)
+_VANISHED = re.compile(
+    r"\b(?:vanish(?:ed|es)?|disappear(?:ed|s)?|lost|missing|absent|not persisted)\b", re.I
+)
+_RESTART = re.compile(
+    r"\b(?:after|following|on) (?:[\w-]{1,24} ){0,3}(?:restart|reboot|crash|failover|recovery)\b",
+    re.I,
+)
+_BACKLOG = re.compile(
+    r"\b(?:queue|backlog|pending(?: work| jobs| messages| tasks)?)\b"
+    r"(?:[ ]{1,3}(?:contains|has|holds|is|size|length|count))?[ :=]{1,5}([0-9]{1,12})(?![\d.,%])",
+    re.I,
+)
+_STALLED_COUNTER = re.compile(
+    r"\b(?:dispatch|deliver(?:y|ed)|processed|completed|completion|acknowledged|progress|success)"
+    r"(?:[ _-](?:count(?:er)?|total|rate|delta))?\b"
+    r"(?: (?:has|have|had|is|was|remains?|stays?|been)){0,3}"
+    r" (?:not changed|not moved|not advanced|unchanged|flat|frozen|at zero|zero)\b",
+    re.I,
+)
+_LONG_STALL = re.compile(
+    r"\b(?:since yesterday|all day|overnight|for (?:[1-9][0-9]{0,5}) (?:hours?|days?)"
+    r"|for (?:[5-9]|[1-9][0-9]{1,4}) minutes?)\b",
+    re.I,
+)
+_PRIMARY = re.compile(r"\b(?:primary|leader|writer|master)\b", re.I)
+_REPLICA = re.compile(r"\b(?:replicas?|followers?|standbys?|secondaries)\b", re.I)
+_WRITES_ACK = re.compile(
+    r"\b(?:writes?|updates?|records?|events?)\b.{0,60}\b(?:acknowledged|committed|confirmed|accepted)\b"
+    r"|\b(?:acknowledged|committed|confirmed|accepted)\b.{0,60}\b(?:writes?|updates?|records?|events?)\b",
+    re.I,
+)
+_REPLICATION_STOP = re.compile(
+    r"\b(?:never|no longer|has not|have not|not)\s{1,3}(?:received|applied|replicated)\b"
+    r"|\b(?:zero|no) (?:new |incoming )?(?:records?|updates?|events?|writes?)\b",
+    re.I,
+)
+_CLEARED = re.compile(
+    r"\b(?:prevented|deduplicated|cancelled|reversed|refunded|blocked)\b"
+    r"|\b(?:no|zero) (?:duplicate |double |extra |committed )?(?:charges?|debits?|payments?|records?|writes?|data loss)\b"
+    r"|\b(?:caught up|resumed|restored|recovered|test passed|simulation passed)\b"
+    r"|\bnot (?:lost|missing|absent|discarded|vanished)\b",
+    re.I,
+)
+
+
+def _new_candidate(low: str) -> bool:
+    return (
+        ("twice" in low or "duplicate" in low or "double" in low or "two " in low)
+        and ("settled" in low or "posted" in low or "captured" in low or "debited" in low)
+        or (
+            "restart" in low
+            or "reboot" in low
+            or "failover" in low
+            or "crash" in low
+            or "recovery" in low
+        )
+        and (
+            "vanish" in low
+            or "disappear" in low
+            or "lost" in low
+            or "missing" in low
+            or "absent" in low
+            or "not persisted" in low
+        )
+        or ("queue" in low or "backlog" in low or "pending" in low)
+        and (
+            "unchanged" in low
+            or "not changed" in low
+            or "not moved" in low
+            or "not advanced" in low
+            or "frozen" in low
+            or "flat" in low
+            or "zero" in low
+        )
+        or ("replica" in low or "follower" in low or "standby" in low or "secondary" in low)
+        and (
+            "received" in low
+            or "applied" in low
+            or "replicated" in low
+            or "no new" in low
+            or "zero" in low
+        )
+    )
+
+
+def _additional_evidence(text: str) -> str:
+    # Only classify active evidence. Context marked as corrected/prevented
+    # cannot sustain a critical integrity claim on its own.
+    if _CLEARED.search(text):
+        return ""
+    if _FINANCIAL.search(text) and _DUPLICATE.search(text) and _SETTLED_TWICE.search(text):
+        return "duplicate settled financial operation"
+    if (
+        _COMMIT.search(text)
+        and _DURABLE_OBJECT.search(text)
+        and _VANISHED.search(text)
+        and _RESTART.search(text)
+    ):
+        return "acknowledged data missing after recovery"
+    backlog = _BACKLOG.search(text)
+    if (
+        backlog
+        and int(backlog[1]) > 0
+        and _STALLED_COUNTER.search(text)
+        and _LONG_STALL.search(text)
+    ):
+        return "nonempty workload without sustained progress"
+    # A successful lease alone does not establish that replication is
+    # expected: require evidence of actual acknowledged writes.
+    if (
+        _PRIMARY.search(text)
+        and _REPLICA.search(text)
+        and _WRITES_ACK.search(text)
+        and _REPLICATION_STOP.search(text)
+    ):
+        return "acknowledged writes not reaching replica"
+    return ""
+
+
 def candidate(text: str | bytes) -> bool:
     """Cheap necessary conditions; ordinary high-cardinality events stay cheap.
 
@@ -107,7 +245,31 @@ def candidate(text: str | bytes) -> bool:
     if isinstance(text, bytes):
         low = text[: _MAX_TEXT * 2].lower()
         return (
-            b"invariant" in low
+            (
+                any(
+                    word in low
+                    for word in (
+                        b"twice",
+                        b"duplicate",
+                        b"double",
+                        b"two ",
+                        b"restart",
+                        b"reboot",
+                        b"failover",
+                        b"crash",
+                        b"recovery",
+                        b"queue",
+                        b"backlog",
+                        b"pending",
+                        b"replica",
+                        b"follower",
+                        b"standby",
+                        b"secondary",
+                    )
+                )
+                and _new_candidate(low.decode("utf-8", "replace"))
+            )
+            or b"invariant" in low
             or (
                 (
                     b"expected" in low
@@ -156,6 +318,7 @@ def candidate(text: str | bytes) -> bool:
     lowered = text[:_MAX_TEXT].lower()
     return (
         "invariant" in lowered
+        or _new_candidate(lowered)
         or (
             (
                 "expected" in lowered
@@ -266,6 +429,8 @@ def _evidence(text: str) -> str:
         # For reconciliation "but" joins the expected and actual values; keep
         # both unless there is an earlier recovery or provisional claim.
         text = tail
+    if additional := _additional_evidence(text):
+        return additional
     if _TERMINAL.search(text) and _OBJECT.search(text) and _LOSS.search(text):
         before, after = _EXPECTED_VALUE.search(text), _OBSERVED_VALUE.search(text)
         if before is not None and after is not None and Decimal(before[1]) != Decimal(after[1]):
