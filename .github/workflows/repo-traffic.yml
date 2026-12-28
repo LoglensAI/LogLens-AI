@@ -1,0 +1,62 @@
+name: Repository traffic
+on:
+  schedule:
+    - cron: "26 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-traffic-stats
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # push only generated data to traffic-stats, never main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read official GitHub traffic
+        env:
+          GH_TOKEN: ${{ secrets.REPO_TRAFFIC_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Configure REPO_TRAFFIC_TOKEN with Administration read access for this repository."
+            exit 1
+          fi
+          gh api --method GET "repos/$GITHUB_REPOSITORY/traffic/views" -f per=day > "$RUNNER_TEMP/repo-traffic.json"
+
+      - name: Merge and publish public badge data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          data_dir="$(mktemp -d)"
+          trap 'rm -rf "$data_dir"' EXIT
+          git -C "$data_dir" init -q -b traffic-stats
+          git -C "$data_dir" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          # The ephemeral Actions token is resolved by gh; do not embed it in URLs or files.
+          gh auth setup-git --hostname github.com
+          if git -C "$data_dir" ls-remote --exit-code origin refs/heads/traffic-stats >/dev/null; then
+            git -C "$data_dir" fetch --depth=1 origin refs/heads/traffic-stats
+            git -C "$data_dir" checkout -B traffic-stats FETCH_HEAD
+            test -f "$data_dir/history.json"
+          else
+            rc=$?
+            if [[ "$rc" != 2 ]]; then exit "$rc"; fi
+          fi
+          python3 scripts/repo_traffic_badge.py "$RUNNER_TEMP/repo-traffic.json" "$data_dir"
+          git -C "$data_dir" add history.json views.json visitors.json
+          if git -C "$data_dir" diff --cached --quiet; then exit 0; fi
+          git -C "$data_dir" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Update recorded repository traffic"
+          git -C "$data_dir" push origin HEAD:refs/heads/traffic-stats

@@ -15,9 +15,13 @@ Local-first AI observability for developers, DevOps and SRE teams. Core detectio
   <a href="https://pypi.org/project/loglensai/"><img src="https://img.shields.io/pypi/pyversions/loglensai?color=2563eb&logo=python&logoColor=white" alt="Python versions"></a>
   <a href="https://pepy.tech/project/loglensai"><img src="https://static.pepy.tech/badge/loglensai" alt="Downloads"></a>
   <a href="https://hub.docker.com/r/loglensai/loglens"><img src="https://img.shields.io/docker/pulls/loglensai/loglens?label=Docker%20pulls&color=2563eb&logo=docker&logoColor=white" alt="Docker pulls"></a>
+  <a href="https://github.com/LoglensAI/LogLens-AI/tree/traffic-stats"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FLoglensAI%2FLogLens-AI%2Ftraffic-stats%2Fviews.json&amp;cacheSeconds=3600" alt="Total recorded repository page views"></a>
+  <a href="https://github.com/LoglensAI/LogLens-AI/tree/traffic-stats"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FLoglensAI%2FLogLens-AI%2Ftraffic-stats%2Fvisitors.json&amp;cacheSeconds=3600" alt="Unique repository visitors in the last 14 days"></a>
   <a href="https://github.com/LoglensAI/LogLens-AI/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LoglensAI/LogLens-AI/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white" alt="CI status"></a>
   <a href="https://github.com/LoglensAI/LogLens-AI/blob/main/docs/LICENSING.md"><img src="https://img.shields.io/badge/license-PolyForm%20Shield-7c3aed" alt="License: PolyForm Shield 1.0.0"></a>
 </p>
+
+<p><sub>Traffic from GitHub Insights: cumulative recorded page views since collection began (including the initial available history); unique visitors over the last 14 days. Updated daily. <a href="https://github.com/LoglensAI/LogLens-AI/blob/traffic-stats/history.json">Tracking history</a>.</sub></p>
 
 <p>
   <a href="#quick-start"><b>Quick start</b></a> ·
