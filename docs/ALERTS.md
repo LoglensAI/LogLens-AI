@@ -2,6 +2,8 @@
 
 # Alert rules
 
+Configure incident alerts and SLO monitoring with p99 latency, error rate, burn rate, resource thresholds and service silence. See [agent setup](AGENT.md) for collection and alert delivery.
+
 LogLens tells new errors, bursts, silence and slow steps **without any rule**. Rules are for the limits that only you know: a p99 latency,
 an error budget, a full disk, a job that has to run every night.
 

@@ -2,6 +2,8 @@
 
 # Project standards: check, same, logcheck
 
+Define shared project configuration and repeatable logging, debugging and regression checks for development teams. Use these commands with your existing CI/CD workflow.
+
 ## `.loglens.toml`
 
 Keeps settings with the code. LogLens uses the nearest file, from the current folder up to the root of the git checkout,

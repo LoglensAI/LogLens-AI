@@ -2,6 +2,8 @@
 
 # Live, containers and load checks
 
+Monitor application and container logs during development, detect regressions and run load checks. Use representative workloads and compare results before adopting performance thresholds.
+
 ![Live in VS Code: errors begin right after a file was saved](../images/live.png)
 
 ## `loglens live`

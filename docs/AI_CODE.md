@@ -2,6 +2,8 @@
 
 # AI-written code: prove, rewind, mcp
 
+Verify AI-generated code and catch regressions using test evidence, recorded runs and MCP integration. These commands complement CI checks and human code review.
+
 ## `loglens prove <your tests>`
 
 Which of the edits since the last commit do your tests really check?

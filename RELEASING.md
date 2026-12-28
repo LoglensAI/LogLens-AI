@@ -4,6 +4,14 @@ The goal: the git tag, the version in `src/loglens/_version.py`, the PyPI
 release, and the GitHub Release assets all agree, so the one-line installers and
 `pip install loglensai` always work.
 
+## Distribution metadata checklist
+
+- Review the PyPI long description in `README.md`, summary, search keywords and project URLs in `pyproject.toml`.
+- Review the Docker Hub overview in `docs/DOCKER.md` and the matching short description in `.github/workflows/docker-publish.yml` and `Dockerfile`. The short description is at most 100 characters.
+- Verify build metadata and test install commands before creating the release. Check the package description and image overview after publication.
+- Do not advertise unreleased premium features, unsupported benchmark claims or a new version before publication. Published PyPI artifacts are immutable; documentation metadata is updated through the next legitimate release.
+- GitHub repository description, topics and website are managed separately in repository settings.
+
 ## Protection
 
 Others change `main` only through pull requests with passing checks and the approval of the owner in `.github/CODEOWNERS`, and

@@ -1,5 +1,7 @@
 # Installation
 
+Install LogLens AI for local log analysis and anomaly detection with Python, Docker or a standalone package. Start with `loglens demo` to see incident grouping before pointing it at your own logs.
+
 LogLens runs on supported 64-bit Linux, Apple Silicon macOS and Windows. Use **pip** if you have Python, **Docker** if you work with containers, and the **installer** if you want
 neither.
 

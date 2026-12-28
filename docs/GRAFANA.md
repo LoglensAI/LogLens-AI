@@ -2,6 +2,8 @@
 
 # LogLens in Grafana
 
+Visualize logs, metrics, grouped incidents and application health with Grafana dashboards. Choose the standard integration or the separate LogLens Grafana app; see [metrics and logs](METRICS.md) for supported interfaces.
+
 Two ways, and both are free:
 
 * **Without a plugin:** metrics, logs and a dashboard in any Grafana, also in Grafana Cloud. `loglens grafana` sets them up.

@@ -2,6 +2,8 @@
 
 # Command reference
 
+CLI reference for local log analysis, incident detection, container monitoring, log search, machine learning, alerts and debugging. Install with `pip install loglensai`; each command's help reflects the installed version.
+
 `loglens --help` lists them by what they are for, `loglens COMMAND --help` shows every option. Everything runs on your computer.
 
 | You want to | Commands | Page |

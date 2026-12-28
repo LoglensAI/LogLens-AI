@@ -2,6 +2,8 @@
 
 # SDK
 
+Integrate Python application logging, request timing and anomaly detection in FastAPI, Flask, Django and other applications. Keep the SDK in your own environment and configure any external alert destinations explicitly.
+
 ## Quick start
 
 ```python

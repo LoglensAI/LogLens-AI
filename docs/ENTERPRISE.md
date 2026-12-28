@@ -2,6 +2,8 @@
 
 # LogLens for companies
 
+Deployment guidance for self-hosted log monitoring and incident response: service supervision, access controls, encryption keys, alert delivery, backup and operational limits. Validate failure coverage and independent health monitoring before relying on any detector for critical services.
+
 What an administrator or security team needs to know: how to install it, where data goes, what can be forbidden, and what
 LogLens does **not** give you.
 

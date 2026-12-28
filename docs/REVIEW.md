@@ -2,6 +2,8 @@
 
 # Code review
 
+Review code changes for potential mistakes, security problems and regressions before pushing. This is developer code review, not the [public customer review system](../REVIEWS.md).
+
 ```bash
 loglens review                 # everything that is not in the main branch yet, also what is not committed
 loglens review --pr 42         # a pull request, without changing your files

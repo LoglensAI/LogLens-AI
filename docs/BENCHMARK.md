@@ -2,6 +2,8 @@
 
 # Benchmarks
 
+Evaluate detection precision, recall, F1, latency, throughput and recovery on public logs and controlled incident experiments. Independent tests and development-exposed tests are distinguished below. These results are reproducible measurements, not a universal accuracy or availability guarantee.
+
 How well LogLens finds problems, how fast it is, how it compares, and how far to trust these numbers.
 
 Measured on 2026-12-25 with default settings on two processor cores. "0.13.1" is the package from PyPI, run on the same data and the same

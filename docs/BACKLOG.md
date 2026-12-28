@@ -2,6 +2,8 @@
 
 # Roadmap and known limits
 
+This roadmap separates current log-analysis capability from open limitations. Treat planned features as future work, not as available enterprise functionality; evaluate the [measured results](BENCHMARK.md) and [deployment requirements](ENTERPRISE.md).
+
 Known gaps, so that nobody has to find them. Ideas are welcome in the [issues](https://github.com/LoglensAI/LogLens-AI/issues).
 
 ## To verify before calling it supported

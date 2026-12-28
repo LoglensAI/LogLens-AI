@@ -2,6 +2,8 @@
 
 # Development in a container
 
+Build and test the LogLens Python CLI in a reproducible Docker development environment. For installing the released tool instead, see [installation](../INSTALL.md).
+
 You no longer need a local `venv`. The dev container installs everything and
 bind-mounts the repo, so your edits are live inside the container with no
 rebuild between runs.

@@ -2,6 +2,8 @@
 
 # Agent, containers and alerts
 
+Self-hosted application log monitoring for Docker, Kubernetes, systemd and files: collect events in the background, group incidents, and configure alert delivery. Use [Docker installation](DOCKER.md) or the [enterprise deployment guide](ENTERPRISE.md) to choose how to run it.
+
 `loglens watch "docker logs -f api"` needs a terminal that stays open. The agent does not.
 
 ```bash

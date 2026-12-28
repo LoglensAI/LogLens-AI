@@ -2,6 +2,8 @@
 
 # Metrics and logs
 
+Collect and query observability signals through supported OpenTelemetry and Prometheus interfaces and log ingestion through Loki-compatible APIs. See [Grafana integration](GRAFANA.md) and [alert rules](ALERTS.md) for dashboards and operational thresholds.
+
 `loglens serve` takes the place of a small Prometheus server, a log store with its agent, and an error tracker. One program, one folder,
 no other database.
 

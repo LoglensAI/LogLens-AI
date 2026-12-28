@@ -2,6 +2,8 @@
 
 # Machine health: why, guard, verdict, wrapped
 
+Investigate host health and unexpected restarts from operating-system event logs on Windows, Linux and macOS. Use the relevant machine command for local incident diagnosis.
+
 These commands read the event log your computer keeps anyway: Windows (also from inside WSL), Linux and macOS.
 They only read, need no administrator rights, and send nothing anywhere. Add `--demo` to see each one on made-up data.
 

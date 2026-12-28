@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "loglensai"
 dynamic = ["version"]
-description = "AI log analyzer and log monitoring tool: finds errors and anomalies in application, Docker, Kubernetes, nginx and JSON logs, with the file and line that caused them. Alerts, Grafana app, root cause analysis. Self-hosted, works offline, no account, no cloud."
+description = "Self-hosted AI log analyzer for anomaly detection, incident response and root cause analysis across Python, Docker and Kubernetes. Offline CLI, monitoring, alerts and Grafana."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "LicenseRef-PolyForm-Shield-1.0.0"
@@ -16,27 +16,32 @@ authors = [
 keywords = [
   "log-analyzer",
   "log-analysis",
+  "python-log-analysis",
+  "ai-log-analysis",
   "log-anomaly-detection",
+  "anomaly-detection",
   "log-monitoring",
   "log-management",
   "log-analytics",
   "log-parser",
-  "logs",
-  "logging",
-  "anomaly-detection",
+  "log-correlation",
+  "log-debugging",
+  "log-observability",
+  "incident-detection",
+  "incident-response",
   "root-cause-analysis",
-  "ai-log-analysis",
+  "error-tracking",
+  "stack-trace",
+  "exception-monitoring",
+  "structured-logging",
   "aiops",
   "observability",
   "monitoring",
   "alerting",
-  "error-tracking",
-  "stack-trace",
-  "exception-monitoring",
-  "log-viewer",
   "slo",
-  "incident-response",
-  "opentelemetry",
+  "devops",
+  "sre",
+  "ci-cd",
   "docker",
   "docker-logs",
   "container-monitoring",
@@ -45,21 +50,22 @@ keywords = [
   "nginx",
   "json-logs",
   "syslog",
+  "journald",
+  "opentelemetry",
+  "prometheus",
   "grafana",
   "grafana-plugin",
   "loki",
-  "loki-alternative",
-  "prometheus",
-  "devops",
-  "sre",
   "machine-learning",
   "unsupervised-learning",
-  "ai",
   "self-hosted",
+  "offline",
   "local-first",
   "privacy",
   "cli",
   "debugging",
+  "python",
+  "logging",
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -204,3 +210,7 @@ exclude_lines = [
 "Documentation" = "https://github.com/LoglensAI/LogLens-AI/blob/main/docs/README.md"
 "Docker Hub" = "https://hub.docker.com/r/loglensai/loglens"
 "Changelog" = "https://github.com/LoglensAI/LogLens-AI/blob/main/CHANGELOG.md"
+"Installation" = "https://github.com/LoglensAI/LogLens-AI/blob/main/INSTALL.md"
+"Benchmarks" = "https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BENCHMARK.md"
+"Security" = "https://github.com/LoglensAI/LogLens-AI/blob/main/SECURITY.md"
+"Reviews" = "https://www.loglensai.com/reviews"

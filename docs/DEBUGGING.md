@@ -2,6 +2,8 @@
 
 # Debugging: debug, dev, errors
 
+Investigate application errors and stack traces, reproduce a failure and examine the recorded execution path. The tooling helps narrow root-cause candidates rather than proving every possible cause automatically.
+
 A traceback ends where the program noticed the problem. The mistake is often somewhere else: a function returned
 `None` ten calls ago. LogLens follows the wrong value back to the line it came from.
 

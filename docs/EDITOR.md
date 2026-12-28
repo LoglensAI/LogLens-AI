@@ -2,6 +2,8 @@
 
 # VS Code and other editors
 
+Use LogLens with VS Code to investigate errors in source files, replay recorded execution and follow application logs while developing. The editor extension is a separate download.
+
 ![An error in VS Code: the line that caused it and the line where it broke](../images/editor.png)
 
 ## VS Code

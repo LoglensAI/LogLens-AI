@@ -2,6 +2,8 @@
 
 # Architecture
 
+Understand the self-hosted Python detection architecture: parsing, template mining, statistical and learned signals, incident grouping, storage and alerting. See [benchmarks](BENCHMARK.md) for measured accuracy and speed.
+
 One Python package, no server of ours, no compiled code of our own. This page says where things are and why.
 
 ## Layers

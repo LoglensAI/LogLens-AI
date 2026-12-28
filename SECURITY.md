@@ -1,5 +1,7 @@
 # Security Policy
 
+LogLens AI processes potentially sensitive logs and incident data. Read the [security model](docs/SECURITY_MODEL.md) and [enterprise deployment guide](docs/ENTERPRISE.md) before configuring external integrations or exposing the ingestion server.
+
 ## Supported versions
 
 Security fixes go into the latest version on PyPI and the `main` branch. Older versions are not maintained; please update.

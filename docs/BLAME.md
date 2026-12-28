@@ -2,6 +2,8 @@
 
 # Find what broke it: run, blame, undo
 
+Investigate CI/CD regressions and source-code changes with recorded command output and Git history. Use the evidence to identify a likely regression and review any proposed reversal.
+
 It worked yesterday. Today it fails, and since then you (or an AI assistant) edited forty files, a package was
 upgraded and somebody touched a setting. Which one was it?
 

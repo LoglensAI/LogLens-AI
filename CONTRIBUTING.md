@@ -1,5 +1,7 @@
 # Contributing to LogLens AI
 
+Help improve log parsing, anomaly detection, integration reliability and reproducible benchmark coverage. Use synthetic or properly anonymized log samples when contributing.
+
 Thanks for your interest in improving LogLens AI. This guide covers the local
 setup, the quality bar, and how to get a change merged.
 

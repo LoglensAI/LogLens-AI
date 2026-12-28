@@ -7,6 +7,18 @@
 
 # Documentation
 
+LogLens AI is a self-hosted log analyzer, anomaly detector and incident investigation toolkit for developers, DevOps and SRE teams.
+
+**Choose your task:**
+
+- [Analyze a log file or use the CLI](DOCUMENTATION.md)
+- [Monitor Docker containers and Kubernetes pods](AGENT.md)
+- [Collect OpenTelemetry metrics and visualize them in Grafana](METRICS.md)
+- [Find regressions in a CI/CD pipeline](BLAME.md)
+- [Integrate Python application logging](SDK.md)
+- [Evaluate log anomaly detection accuracy and throughput](BENCHMARK.md)
+- [Deploy securely in an enterprise](ENTERPRISE.md)
+
 New here? Install LogLens, run `loglens demo`, then `loglens analyze` on a log of your own. `loglens --help` lists all commands, and
 `loglens COMMAND --help` explains each one.
 

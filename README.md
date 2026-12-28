@@ -5,10 +5,10 @@
   <img src="https://raw.githubusercontent.com/LoglensAI/LogLens-AI/main/images/logo.svg" alt="LogLens AI" width="440">
 </picture>
 
-<h3>The AI log analyzer that runs on your own machine</h3>
+<h1>LogLens AI — Self-hosted AI log analysis and incident detection</h1>
 
-<p>Log anomaly detection and root cause analysis for application, Docker, Kubernetes, nginx and JSON logs.<br>
-A hundred thousand lines in, a handful of problems out, in plain words. No account, no cloud, no telemetry.</p>
+<p>Find anomalies, group incidents and investigate errors in Python, Docker, Kubernetes, nginx and JSON logs.<br>
+Local-first AI observability for developers, DevOps and SRE teams. Core detection works offline, without a hosted LLM or API key.</p>
 
 <p>
   <a href="https://pypi.org/project/loglensai/"><img src="https://img.shields.io/pypi/v/loglensai?label=PyPI&color=2563eb&logo=pypi&logoColor=white" alt="PyPI version"></a>
@@ -31,17 +31,19 @@ A hundred thousand lines in, a handful of problems out, in plain words. No accou
 
 </div>
 
+**Get started in seconds:** `pip install loglensai` · `loglens demo` · [Docker image](https://hub.docker.com/r/loglensai/loglens) · [Installation guide](https://github.com/LoglensAI/LogLens-AI/blob/main/INSTALL.md)
+
 ## Why LogLens AI
 
 When something breaks, the answer is usually in the logs, between a hundred thousand lines that don't matter. LogLens reads them for you. It
 learns what is normal, finds what is not, and tells you each problem once.
 
-- **Local by design.** The detection runs on your computer, also without internet. Nothing is uploaded and there is no telemetry.
-- **Works on the first log.** No rules, no configuration, no training. Level, time and service of 93 loggers, servers and platforms are read automatically and checked with every change: Log4j, Logback, Spring Boot,
+- **Local by design.** Core detection runs on your computer, including offline. No account or hosted AI service is required; configured integrations can send data outside the machine.
+- **Works on the first log.** Start without writing rules, configuring a parser or training a model. Level, time and service of common loggers, servers and platforms are read automatically and checked with every change: Log4j, Logback, Spring Boot,
   Python logging, Loguru, zap, logrus, slog, pino, winston, Serilog, Laravel, nginx, PostgreSQL, MySQL, Redis, Kafka, Kubernetes, syslog, OpenTelemetry and more. The layout of others is learned from the lines.
 - **Knows what a problem reads like.** A small model that is part of the package learned it from 2.5 million different failure
   messages of 4,216 open-source programs, 27 million examples in all, and the logs of real servers that were broken on purpose. No GPU and no download.
-- **Shows the file and the line.** From a stack trace in 15 languages it takes the line of *your* code that is responsible, and says in plain words what went wrong and what to look at first.
+- **Stack trace analysis.** From a stack trace in 15 languages it takes a likely relevant line of *your* code, and says in plain words what went wrong and what to look at first.
 - **Few answers instead of many alerts.** Repeated messages, stack traces and the same crash on many machines become one problem, with how
   often, since when and why it is unusual.
 - **Gets better on your system.** It learns by itself what is always there and, from how requests end, which errors do no harm.
@@ -79,7 +81,7 @@ kubectl logs deploy/api --all-containers | loglens analyze -   # Kubernetes
 loglens analyze /var/log/nginx/access.log                      # nginx, Apache
 journalctl -u api --since today | loglens analyze -            # systemd
 loglens analyze app.json.log.gz                                # JSON lines, also compressed
-loglens analyze huge.log --turbo                               # millions of lines in seconds
+loglens analyze huge.log --turbo                               # fast template-based triage of large files
 ```
 
 ## Installation
@@ -96,7 +98,9 @@ The installers for Linux, macOS and Windows need no Python. An MSI for Windows, 
 
 ## What you can do with it
 
-### Understand a log
+<a id="understand-a-log"></a>
+
+### AI log analysis, anomaly detection and root cause investigation
 
 ```bash
 loglens analyze app.log                    # every problem once, the worst first
@@ -119,10 +123,11 @@ An error with a stack trace is told like this:
 
 It reads the traces of Python, Java, Kotlin, JavaScript, TypeScript, Go, C#, Ruby, PHP, Rust, C, C++, Elixir, Dart and Perl, and skips the frames of libraries.
 
-Finding problems needs no language model. Only `ask` and `--rca` use one (OpenAI, Azure or Groq, with your key). They send the problems that were
-found, with secrets masked, and never the log.
+Finding problems needs no language model. Only `ask` and `--rca` use one (OpenAI, Azure or Groq, with your key). They can send incident context to the configured provider. Known secret patterns are masked; inspect the data policy and use local detection for sensitive workloads.
 
-### Watch applications and containers
+<a id="watch-applications-and-containers"></a>
+
+### Live monitoring and incident alerts for Docker and Kubernetes
 
 ```bash
 loglens agent start --docker --alert-to https://hooks.slack.com/services/...
@@ -136,7 +141,9 @@ webhook. One problem is one message, not five hundred.
 It runs next to your containers as [one service in your compose file or a DaemonSet in Kubernetes](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AGENT.md), and your applications
 need no change.
 
-### Set limits of your own
+<a id="set-limits-of-your-own"></a>
+
+### Alerting, SLO burn rate and infrastructure monitoring
 
 ```toml
 [[alert]]
@@ -149,7 +156,9 @@ for  = "5m"
 `loglens alerts init` writes a file with examples, `loglens serve --rules loglens-alerts.toml` uses it: p99 latency, error budgets, processor, memory, disks, restarts, queues, your
 addresses from outside, certificates, any search in the logs and any PromQL. [Alert rules](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/ALERTS.md)
 
-### See it in Grafana
+<a id="see-it-in-grafana"></a>
+
+### Grafana dashboards, logs and metrics
 
 ```bash
 loglens grafana             # LogLens, Grafana, a dashboard and alert rules, ready to start
@@ -160,7 +169,9 @@ loglens grafana             # LogLens, Grafana, a dashboard and alert rules, rea
 Metrics and logs work in any Grafana, without a plugin. The **LogLens app for Grafana** is a separate, free download. It opens with what is broken, not with a search box: which service broke first, each problem once with its file and line, log search with a live view, and patterns that turn a hundred
 thousand lines into forty. [LogLens in Grafana](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/GRAFANA.md)
 
-### Build it into your application
+<a id="build-it-into-your-application"></a>
+
+### Python logging SDK for FastAPI, Flask and Django
 
 ```python
 import loglens
@@ -226,7 +237,7 @@ A debugger that goes backwards from the error to its cause, and Live, with the
 
 ## Accuracy and speed
 
-Measured on public logs with known answers from [Loghub](https://github.com/logpai/loghub), with default settings.
+Reproducible log anomaly detection benchmarks on public [Loghub](https://github.com/logpai/loghub) datasets and a separately labeled format suite. Reported results are dataset- and configuration-specific, not a production SLA.
 
 | | Precision | Recall | F1 |
 |---|---:|---:|---:|
@@ -240,15 +251,13 @@ Measured on public logs with known answers from [Loghub](https://github.com/logp
 | BGL, tested on 30,000 later lines | 1.000 | 1.000 | **1.000** |
 | Thunderbird, the noisiest, tested on the later 30% | 0.980 | 1.000 | **0.989** |
 
-It rarely misses a problem. On some logs it reports harmless messages too, as the fourth row shows; there `--turbo` (0.796), `loglens teach` or training help.
-What is a problem in the [49 formats](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BENCHMARK.md#49-log-formats) was said by an AI assistant that read every kind of line first; in the other rows by those who published the logs.
+The independent HDFS session test scored 0.908 F1. The 49-format result (0.951 F1) uses AI-assisted labels and development-exposed data; it is not an independent test. Noisy Thunderbird data scored 0.604 F1 before training. See the [benchmark methodology and limitations](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BENCHMARK.md#49-log-formats). Use feedback and representative held-out data to evaluate your environment. Turbo is quick template triage, not a substitute for full detection.
 
-In a real Kubernetes with a small shop, we broke eight things that LogLens had not been tested with before. It told all eight within 12 seconds, and nothing else, in 220,979 lines.
+In a controlled Kubernetes shop experiment, LogLens detected all eight injected faults within 12 seconds, with no additional alerts in that run (220,979 lines). This is a small test, not a claim of universal incident coverage.
 
 In the logs of a web shop with ten services, 1.67 million lines of JSON, it lists 9 problems. All nine come from faults that were put in on purpose.
 
-200,000 log lines take 3 seconds on two processor cores, or 1 second with `--turbo`. `loglens serve` takes in and checks 43,000 lines of JSON a second without a pause, and
-250,000 short ones for a while.
+On the documented two-core test, full BGL analysis took 3 seconds for 200,000 lines. In a separate nine-minute server load experiment, logs from 300 programs supplied 14,800 lines per second and all were checked. These measurements are hardware-, workload- and configuration-dependent.
 
 Your logs are different from these. [The benchmark page](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/BENCHMARK.md) explains how this was measured, where LogLens is weak, and how it compares
 with OpenObserve and earlier versions. It also says how to repeat it.
@@ -265,6 +274,8 @@ locally (`pip install "loglensai[deep]"`). [Architecture](https://github.com/Log
 
 ## Questions
 
+Frequently asked questions about local AI log analysis and self-hosted observability.
+
 **What is LogLens AI?** A log analyzer that runs on your own machine. It reads log files, containers and streams, finds errors and unusual behavior without rules or training, and lists each problem
 once, with its cause, its file and line, and what to look at. It is a command line tool, a server that works with Grafana, and a Python library in one package. An extension for VS Code and an app for Grafana come as separate downloads.
 
@@ -273,22 +284,20 @@ once, with its cause, its file and line, and what to look at. It is a command li
 **Is it free?** Yes, also at work and in production. The code is [source-available](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/LICENSING.md): you may read, change and share it, but not sell a competing
 product made from it.
 
-**Do my logs leave my computer?** No. The detection needs no internet. Only alerts, your own LogLens server or a language model send something, and only
-after you set them up.
+**Can I analyze logs locally without uploading them?** Yes. Core detection needs no internet. Configured alert destinations, remote collection and optional language-model providers may receive data. Review the security model before enabling them.
 
 **Does it need ChatGPT or a GPU?** No. A language model is an option for questions in your own words.
 
-**Is it an alternative to Splunk, Datadog, ELK or Loki?** For finding what is wrong on one machine, in a few dozen containers or in a pipeline: yes, without a cluster
-to run or a bill by the gigabyte. For terabytes a day, many teams and long archives, keep those, and let LogLens read from the same collectors.
+**Can LogLens complement or replace a log analyzer such as Splunk, Datadog, ELK or Loki?** For local anomaly detection and incident triage on a machine, containers or a CI pipeline, evaluate LogLens as a lighter self-hosted option. For large-scale distributed ingestion, long archives and mature enterprise observability, keep the required platform capabilities and use LogLens alongside them.
 
 **Can I use it in CI?** Yes: `loglens analyze build.log --fail-on error`. There is also a
 [GitHub Action](https://github.com/LoglensAI/LogLens-AI/blob/main/docs/AUTOMATION.md).
 
 ## Security and privacy
 
-- **Nothing leaves your machine** unless you set it up: a channel for alerts, your own LogLens server, or a language model.
+- **Local-first detection.** Configure network integrations only when needed, with appropriate access and egress controls.
 - **Encrypted storage.** Logs, models and everything that LogLens learns are encrypted with AES-256-GCM.
-- **Secrets are masked.** Known kinds of passwords, tokens and card numbers are removed before anything is sent.
+- **Secret masking.** Known patterns are redacted; this is not a guarantee that all sensitive data is recognized. Validate your redaction policy and output destinations.
 - **Control for administrators.** One rule file can forbid network addresses and the use of AI for a whole computer.
 - **A checked supply chain.** Our builds use dependencies pinned with their hashes, and the Python package carries a proof of where it was built.
 
@@ -306,9 +315,9 @@ Read [what is protected and what is not](https://github.com/LoglensAI/LogLens-AI
 
 ## Reviews
 
-Did you use LogLens? Tell others how it went, good or bad. Every review is public.
+Used LogLens? Share genuine feedback, positive or negative. New website submissions are published after validation and consent, without email confirmation; native GitHub reviews are listed after moderation. Your website email is not published.
 
-**[Read the reviews](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Areviews-page)** · **[Write one](https://loglensai.com/reviews)** with only your email address, or [with your GitHub account](https://github.com/LoglensAI/LogLens-AI/issues/new?template=review.yml) · [How reviews work](https://github.com/LoglensAI/LogLens-AI/blob/main/REVIEWS.md)
+**[Read the reviews](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Areviews-page)** · **[Write one](https://loglensai.com/reviews)** without a GitHub account or email confirmation, or [with your GitHub account](https://github.com/LoglensAI/LogLens-AI/issues/new?template=review.yml) · [How reviews work](https://github.com/LoglensAI/LogLens-AI/blob/main/REVIEWS.md)
 
 [Suggest something](https://github.com/LoglensAI/LogLens-AI/issues/new?template=feature_request.yml) · [Offer to contribute](https://github.com/LoglensAI/LogLens-AI/issues/new?template=contribution.yml) · [Report a problem](https://github.com/LoglensAI/LogLens-AI/issues/new?template=bug_report.yml) · [Ask about a paid plan](https://github.com/LoglensAI/LogLens-AI/issues/new?template=premium_request.yml)
 

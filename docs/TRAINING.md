@@ -2,6 +2,8 @@
 
 # Learning on your own logs
 
+Train anomaly detection on representative application logs, test changes against held-out data, and use feedback to reduce false alerts. Baseline learning and model selection are separate from the optional language-model integration.
+
 LogLens finds problems without training, and it gets better on your system in three ways. Everything happens on your computer and needs no GPU.
 
 | | What you do | What it gave in our tests (F1) |

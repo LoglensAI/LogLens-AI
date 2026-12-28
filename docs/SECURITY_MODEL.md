@@ -2,6 +2,8 @@
 
 # Security model
 
+Threat model and data protection for local AI log analysis: trust boundaries, encryption, secret masking, network policy and known security limitations. Use the [security policy](../SECURITY.md) for vulnerability reports.
+
 What LogLens protects, how, and where the limits are. How to set it up in a company: [ENTERPRISE.md](ENTERPRISE.md).
 
 ## Data on disk

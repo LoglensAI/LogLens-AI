@@ -2,6 +2,8 @@
 
 # What is new in 1.0
 
+Release notes for the 1.0 codebase: local anomaly detection, incident monitoring, log search, Grafana integration, security and migration from 0.13.1. Check [published releases](https://github.com/LoglensAI/LogLens-AI/releases) and [PyPI](https://pypi.org/project/loglensai/) before installing a particular version.
+
 Compared with 0.13.1, the last version on PyPI.
 
 ## Finds more, tells less

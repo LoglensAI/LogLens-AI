@@ -2,6 +2,8 @@
 
 # Licensing
 
+Review terms for the source-available 1.0 release, including company use, internal modifications and redistribution. Earlier MIT-licensed versions retain their original terms.
+
 LogLens AI is **source-available**. You can read the whole code, use it, change it and help to
 improve it. What you cannot do is turn it into a competitor. The terms are the
 [PolyForm Shield License 1.0.0](../LICENSE), a standard text; this page explains it and does not

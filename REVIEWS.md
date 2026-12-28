@@ -1,31 +1,26 @@
 # Reviews of LogLens
 
-**[Read the reviews](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Areviews-page)** · also on [loglensai.com/reviews](https://loglensai.com/reviews)
+**[Read the reviews on the website](https://www.loglensai.com/reviews)** · [GitHub review board](https://github.com/LoglensAI/LogLens-AI/issues?q=is%3Aissue%20label%3Areviews-page)
 
 ## Write one
 
 | | |
 |---|---|
-| **Without a GitHub account** | [Write it on loglensai.com](https://loglensai.com/reviews). You get an email, open the link in it and press "Publish". Your address is not published. |
-| **With a GitHub account** | [Fill in the form here](https://github.com/LoglensAI/LogLens-AI/issues/new?template=review.yml). |
+| **Without a GitHub account** | [Write a review on loglensai.com](https://www.loglensai.com/reviews). New valid submissions appear automatically after explicit consent and a human-verification challenge. No confirmation email or administrator approval is required. Your email is used for duplicate prevention and is not published. |
+| **With a GitHub account** | [Fill in this form](https://github.com/LoglensAI/LogLens-AI/issues/new?template=review.yml). The issue is immediately public; it appears in official listings after moderation and the `published` label. |
 
-Say what you used it for, what it found, what it missed and what got in the way. Bad reviews help as much as good ones.
+Share what you used, what worked, what was missed and what could be better. Positive and negative feedback are treated equally.
 
-## The rules, for you and for us
+## Review policy
 
-1. **Public from the start.** Every review is an issue in this repository. Nobody at LogLens can hold it back before you see it here.
-2. **A person reads it, then it is shown.** It gets the label `published` and appears on the review page and on the website. The rating plays no part.
-3. **Four reasons to leave one out:** advertising or nonsense, not about using LogLens, private data, insults. The review page names the reason, and the original stays. If the original holds private data or insults, we remove those words from it.
-4. **We do not change your words.** GitHub keeps the history of every issue, so everybody can see an edit.
-5. **You may change it, we read it again.** When you edit a published review, it leaves the page until somebody has read the new text.
-6. **One review for each person.** On the website, that means one for each email address.
-7. **Nobody is paid.** We give no money, discount or gift for a review, and people who work on LogLens do not write any.
-8. **We answer in public,** under the review.
-
-## What the checks can and cannot tell you
-
-A review from the website comes from a real email address that somebody confirmed. A review from GitHub comes from the account you see. Neither proves that the person used LogLens. Every reviewer confirms that they did, and you can judge for yourself from what they write.
+1. **New website reviews publish directly.** Website records are mirrored to GitHub; synchronization may be delayed or retried. Historical private submissions are retained and may be approved without email confirmation, respecting their original consent.
+2. **Repository-native reviews are moderated.** The rating does not determine eligibility, and changes to a native review are reviewed again.
+3. **Moderation is rating-neutral.** Spam, duplicate entries, off-topic content, private data, abuse and test records can be excluded. Sensitive information may be removed when necessary.
+4. **Authentic feedback only.** Do not invent testimonials, impersonate users or post multiple reviews to inflate ratings. Disclose any employment, founder or contributor affiliation; such feedback is not independent customer evidence.
+5. **No incentives.** We do not offer money, discounts or gifts for reviews.
+6. **Email status is honest.** Website email addresses are self-reported unless explicitly confirmed by a legacy verification flow. A GitHub identity and a human-verification challenge do not prove product usage.
+7. **Public display.** The website automatically loads reviews five at a time without showing an aggregate rating or total review count.
 
 ## Change or remove your review
 
-With a GitHub account, edit or close it yourself. Without one, write to <paras@loglensai.com> from the address you used.
+For a native GitHub issue, edit or close it from your account. For website feedback, contact <paras@loglensai.com> from the address you submitted. Historical copies and third-party caches may remain outside our control.

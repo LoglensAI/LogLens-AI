@@ -12,12 +12,13 @@ while IFS='|' read -r name color text; do
   gh label create "$name" --color "$color" --description "$text" --force >/dev/null
 done <<'EOF'
 review|0E8A16|A review by a user
-from-website|C2E0C6|Written on loglensai.com, email address confirmed
-published|1D76DB|Read by a person; shown on the review page and on loglensai.com
+from-website|C2E0C6|Written on loglensai.com; email may be unverified
+published|1D76DB|Eligible for public listing on the review page and website
 off-topic|EEEEEE|Not shown: it is not about using LogLens
 private-data|EEEEEE|Not shown: it holds private data
 insult|EEEEEE|Not shown: it insults somebody
 spam|EEEEEE|Not shown: advertising or nonsense
+invalid|EEEEEE|Not eligible for the public review listing
 contribution|5319E7|Somebody offers to contribute
 premium|FBCA04|A question about a paid plan
 planned|C5DEF5|We will do it
@@ -34,7 +35,7 @@ rules='def clean($n): gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&amp;"; "&")
 def has($l): any(.labels[]; .name == $l);
 def votes: ([.reactionGroups[]? | select(.content == "THUMBS_UP") | .users.totalCount] | add) // 0;
 def part($name): ("\n" + ((.body // "") | gsub("\r"; "")) | split("\n### ") | map(select(startswith($name))) | .[0] // "") | sub("^[^\n]*\n?"; "") | sub("^\\s+"; "") | sub("\\s+$"; "") | if . == "_No response_" then "" else . end;
-def reason: if has("spam") then "advertising or nonsense" elif has("off-topic") then "not about using LogLens" elif has("private-data") then "it holds private data" elif has("insult") then "it insults somebody" elif has("duplicate") then "the same person wrote it twice" else null end;'
+def reason: if has("spam") then "advertising or nonsense" elif has("off-topic") then "not about using LogLens" elif has("private-data") then "it holds private data" elif has("insult") then "it insults somebody" elif has("duplicate") then "the same person wrote it twice" elif has("review") and has("invalid") then "not eligible for listing" elif has("review") and .state == "CLOSED" then "review closed" else null end;'
 
 # save LABEL TITLE FILE: writes FILE into the open issue with this label, or makes it.
 save() {
@@ -65,13 +66,13 @@ list review >"$work/reviews.json"
       "", "---", "",
       "**\(((part("Your rating") | capture("^\\s*(?<n>10|[1-9])\\b") | .n) // "–")) / 10** · \((part("Who are you") | clean(120)) as $who | if $who != "" then $who elif has("from-website") then "no name given" else .author.login end) · \(.createdAt[0:10])", "",
       "> \(part("What did you use it for") | clean(1500))", "",
-      "[The original](\($web)/issues/\(.number)) · \(if has("from-website") then "written on loglensai.com, email address confirmed" else "written with the GitHub account \(.author.login)" end)"),
+      "[The original](\($web)/issues/\(.number)) · \(if has("from-website") then "written on loglensai.com; email may be unverified" else "written with the GitHub account \(.author.login)" end)"),
     (map(select((has("published") | not) and reason == null)) | if length > 0 then "", "---", "", "**Waiting to be read:** " + (sort_by(-.number) | map("[#\(.number)](\($web)/issues/\(.number))") | join(", ")) else empty end),
     (map(select(reason != null)) | if length > 0 then "", "---", "", "**Not shown, and why:** " + (sort_by(-.number) | map("[#\(.number)](\($web)/issues/\(.number)) \(reason)") | join(", ")) else empty end)' "$work/reviews.json"
   echo
   echo "---"
   echo
-  echo "Every review is public from the start. A person reads it before it appears here, and the rating plays no part in that. If one is left out, the reason is written here. We do not pay for reviews and do not change their words: [how reviews work]($web/blob/main/REVIEWS.md). A workflow writes this page."
+  echo "New website reviews publish after validation and consent without email confirmation; GitHub synchronization may take a moment. Native GitHub reviews are public issues and appear here after moderation. Ratings do not determine eligibility. We do not pay for reviews or present affiliated feedback as independent customer evidence: [how reviews work]($web/blob/main/REVIEWS.md). A workflow writes this page."
 } >"$work/reviews.md"
 save reviews-page "Reviews of LogLens" "$work/reviews.md"
 

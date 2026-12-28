@@ -2,6 +2,8 @@
 
 # Automation: flow, fleet, autopilot, cluster, timeline
 
+Automate repeatable DevOps workflows, CI/CD checks and multi-machine operations with explicit approval boundaries. Start with [project configuration](PROJECT.md) and [security controls](SECURITY_MODEL.md).
+
 ## `loglens flow job.toml`
 
 A job of several steps. `loglens flow --example` prints one.
