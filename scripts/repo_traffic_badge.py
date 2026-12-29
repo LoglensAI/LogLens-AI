@@ -75,11 +75,44 @@ def merge(payload: dict, previous: dict) -> tuple[dict, dict, dict]:
     return archive, views_badge, visitors_badge
 
 
+def initialize(output: Path) -> None:
+    """Create honest placeholders before the first successful API collection."""
+    files = {
+        "history.json": {"schema": 1, "days": {}},
+        "views.json": {
+            "schemaVersion": 1,
+            "label": "Recorded repo views",
+            "message": "Pending",
+            "color": "9ca3af",
+        },
+        "visitors.json": {
+            "schemaVersion": 1,
+            "label": "Unique visitors (14d)",
+            "message": "Pending",
+            "color": "9ca3af",
+        },
+    }
+    output.mkdir(parents=True, exist_ok=True)
+    # Never replace an existing archive or a successfully collected badge.
+    if any((output / name).exists() for name in files):
+        raise FileExistsError("Traffic archive already exists")
+    for name, data in files.items():
+        (output / name).write_text(json.dumps(data, indent=2) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshot", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("--initialize", type=Path, metavar="OUTPUT")
+    parser.add_argument("snapshot", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
     args = parser.parse_args()
+    if args.initialize is not None:
+        if args.snapshot is not None or args.output is not None:
+            parser.error("--initialize cannot be combined with snapshot/output arguments")
+        initialize(args.initialize)
+        return
+    if args.snapshot is None or args.output is None:
+        parser.error("snapshot and output are required for collection")
     history = args.output / "history.json"
     previous = json.loads(history.read_text()) if history.exists() else {}
     if previous and previous.get("schema") != 1:

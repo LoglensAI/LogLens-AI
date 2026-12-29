@@ -1,5 +1,10 @@
 name: Repository traffic
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/repo-traffic.yml"
+      - "scripts/repo_traffic_badge.py"
   schedule:
     - cron: "26 3 * * *"
   workflow_dispatch:
@@ -23,6 +28,35 @@ jobs:
         with:
           persist-credentials: false
 
+      # Publish real files before attempting the privileged traffic API call.
+      # This also makes the first run useful if the read token is not configured.
+      - name: Initialize public badge archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          data_dir="$(mktemp -d)"
+          echo "TRAFFIC_DATA_DIR=$data_dir" >> "$GITHUB_ENV"
+          git -C "$data_dir" init -q -b traffic-stats
+          git -C "$data_dir" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -C "$data_dir" config user.name 'github-actions[bot]'
+          git -C "$data_dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Authentication is scoped to the job token; no secret in URLs or files.
+          gh auth setup-git --hostname github.com
+          if git -C "$data_dir" ls-remote --exit-code origin refs/heads/traffic-stats >/dev/null; then
+            git -C "$data_dir" fetch --depth=1 origin refs/heads/traffic-stats
+            git -C "$data_dir" checkout -B traffic-stats FETCH_HEAD
+            test -f "$data_dir/history.json"
+          else
+            rc=$?
+            if [[ "$rc" != 2 ]]; then exit "$rc"; fi
+            python3 scripts/repo_traffic_badge.py --initialize "$data_dir"
+            git -C "$data_dir" add history.json views.json visitors.json
+            git -C "$data_dir" commit -m "Initialize repository traffic badges"
+            git -C "$data_dir" push origin HEAD:refs/heads/traffic-stats
+          fi
+
       - name: Read official GitHub traffic
         env:
           GH_TOKEN: ${{ secrets.REPO_TRAFFIC_TOKEN }}
@@ -41,22 +75,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          data_dir="$(mktemp -d)"
-          trap 'rm -rf "$data_dir"' EXIT
-          git -C "$data_dir" init -q -b traffic-stats
-          git -C "$data_dir" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          # The ephemeral Actions token is resolved by gh; do not embed it in URLs or files.
-          gh auth setup-git --hostname github.com
-          if git -C "$data_dir" ls-remote --exit-code origin refs/heads/traffic-stats >/dev/null; then
-            git -C "$data_dir" fetch --depth=1 origin refs/heads/traffic-stats
-            git -C "$data_dir" checkout -B traffic-stats FETCH_HEAD
-            test -f "$data_dir/history.json"
-          else
-            rc=$?
-            if [[ "$rc" != 2 ]]; then exit "$rc"; fi
-          fi
-          python3 scripts/repo_traffic_badge.py "$RUNNER_TEMP/repo-traffic.json" "$data_dir"
-          git -C "$data_dir" add history.json views.json visitors.json
-          if git -C "$data_dir" diff --cached --quiet; then exit 0; fi
-          git -C "$data_dir" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Update recorded repository traffic"
-          git -C "$data_dir" push origin HEAD:refs/heads/traffic-stats
+          python3 scripts/repo_traffic_badge.py "$RUNNER_TEMP/repo-traffic.json" "$TRAFFIC_DATA_DIR"
+          git -C "$TRAFFIC_DATA_DIR" add history.json views.json visitors.json
+          if git -C "$TRAFFIC_DATA_DIR" diff --cached --quiet; then exit 0; fi
+          git -C "$TRAFFIC_DATA_DIR" commit -m "Update recorded repository traffic"
+          git -C "$TRAFFIC_DATA_DIR" push origin HEAD:refs/heads/traffic-stats
