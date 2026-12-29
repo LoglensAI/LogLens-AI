@@ -1,4 +1,5 @@
 """Local packaging regression checks (skip where Debian tools are unavailable)."""
+
 import gzip
 import hashlib
 import shutil
