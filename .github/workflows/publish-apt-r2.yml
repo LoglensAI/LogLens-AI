@@ -13,12 +13,22 @@ on:
         type: string
         required: true
     secrets:
+      R2_ACCOUNT_ID:
+        required: true
+      R2_BUCKET:
+        required: true
+      R2_PUBLIC_URL:
+        required: true
+      APT_SIGNING_FINGERPRINT:
+        required: true
       R2_ACCESS_KEY_ID:
         required: true
       R2_SECRET_ACCESS_KEY:
         required: true
       APT_SIGNING_PRIVATE_KEY:
-        required: true
+        required: false
+      APT_GPG_PRIVATE_KEY:
+        required: false
       APT_SIGNING_PASSPHRASE:
         required: true
 
@@ -37,6 +47,32 @@ jobs:
       - name: Require trusted branch
         run: |
           test "$GITHUB_REF" = refs/heads/main || { echo "::error::Run from main only"; exit 1; }
+      - name: Check all required repository secrets
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          APT_SIGNING_FINGERPRINT: ${{ secrets.APT_SIGNING_FINGERPRINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          APT_SIGNING_PRIVATE_KEY: ${{ secrets.APT_SIGNING_PRIVATE_KEY || secrets.APT_GPG_PRIVATE_KEY }}
+          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in R2_ACCOUNT_ID R2_BUCKET R2_PUBLIC_URL APT_SIGNING_FINGERPRINT \
+                      R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY APT_SIGNING_PRIVATE_KEY APT_SIGNING_PASSPHRASE; do
+            if [[ -z "${!name:-}" ]]; then
+              if [[ "$name" == APT_SIGNING_PRIVATE_KEY ]]; then
+                echo "::error::Missing repository secret: APT_SIGNING_PRIVATE_KEY (or legacy APT_GPG_PRIVATE_KEY)"
+              else
+                echo "::error::Missing repository secret: $name"
+              fi
+              missing=1
+            fi
+          done
+          (( missing == 0 )) || exit 1
+          echo "All required R2 publishing secrets are present."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -49,12 +85,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
-          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
-          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
-          APT_SIGNING_FINGERPRINT: ${{ vars.APT_SIGNING_FINGERPRINT }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          APT_SIGNING_FINGERPRINT: ${{ secrets.APT_SIGNING_FINGERPRINT }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          APT_SIGNING_PRIVATE_KEY: ${{ secrets.APT_SIGNING_PRIVATE_KEY }}
+          APT_SIGNING_PRIVATE_KEY: ${{ secrets.APT_SIGNING_PRIVATE_KEY || secrets.APT_GPG_PRIVATE_KEY }}
           APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
         run: bash scripts/publish_apt_r2.sh

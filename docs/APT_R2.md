@@ -19,22 +19,30 @@ longer triggered by the release workflows.
   R2 storage and operations separately. Exceeding included usage can cost
   money. Do not automatically delete existing releases to save space.
 
-Set these repository-level GitHub Actions variables and secrets:
+Set these eight **repository-level GitHub Actions secrets** (Settings → Secrets and variables → Actions → Secrets, not Variables):
 
-| Variables | Values |
+| Secret | Value |
 |---|---|
-| R2_ACCOUNT_ID | R2 account ID |
+| R2_ACCOUNT_ID | Cloudflare R2 account ID (32 hexadecimal characters) |
 | R2_BUCKET | loglensai-packages |
 | R2_PUBLIC_URL | https://packages.loglensai.com |
-| APT_SIGNING_FINGERPRINT | uppercase fingerprint of dedicated signing key |
-| R2_APT_AUTO_PUBLISH | leave unset until manual publishing and install verification succeed |
-
-| Secrets | Values |
-|---|---|
 | R2_ACCESS_KEY_ID | bucket-scoped access key ID |
 | R2_SECRET_ACCESS_KEY | bucket-scoped secret access key |
-| APT_SIGNING_PRIVATE_KEY | ASCII-armored private OpenPGP key |
-| APT_SIGNING_PASSPHRASE | private key passphrase |
+| APT_SIGNING_FINGERPRINT | uppercase 40-hex-character fingerprint of the selected signing key |
+| APT_SIGNING_PRIVATE_KEY | ASCII-armored private OpenPGP key (legacy APT_GPG_PRIVATE_KEY is accepted if the new name is absent) |
+| APT_SIGNING_PASSPHRASE | passphrase matching the selected private key |
+
+The account ID, bucket, URL and fingerprint are configuration values, not intrinsically confidential; this repository stores them as secrets for uniform configuration. Publish the **public** fingerprint separately for client trust. The optional non-secret switch `R2_APT_AUTO_PUBLISH` remains a repository variable; leave it unset until a manual publication and install succeed.
+
+For the known bucket and custom domain, set the secrets with:
+
+```bash
+gh secret set R2_BUCKET --body loglensai-packages --repo LoglensAI/LogLens-AI
+gh secret set R2_PUBLIC_URL --body https://packages.loglensai.com --repo LoglensAI/LogLens-AI
+gh secret list --repo LoglensAI/LogLens-AI
+```
+
+Do not regenerate working R2 credentials just to move configuration from Variables to Secrets. If you already have `APT_GPG_PRIVATE_KEY`, the workflow can reuse it, provided the fingerprint and passphrase match and the key can sign. GitHub does not let you read an existing secret's value back. If you have the original key locally, select and verify its fingerprint; do not create a new key for an existing signed repository. If both private-key secret names are configured, the new name takes precedence.
 
 ## Create a dedicated APT signing key (one time)
 
@@ -61,7 +69,7 @@ gpg --batch --pinentry-mode loopback --passphrase-fd 3 \
   --quick-generate-key 'LogLens AI APT Repository <paras@loglensai.com>' rsa3072 sign 2y 3<<< "$APT_PASS"
 FPR="$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1=="fpr" {print $10; exit}')"
 [[ "$FPR" =~ ^[0-9A-F]{40}$ ]]
-gh variable set APT_SIGNING_FINGERPRINT --body "$FPR" --repo LoglensAI/LogLens-AI
+gh secret set APT_SIGNING_FINGERPRINT --body "$FPR" --repo LoglensAI/LogLens-AI
 gpg --batch --pinentry-mode loopback --passphrase-fd 3 --armor \
   --export-secret-keys "$FPR" 3<<< "$APT_PASS" \
   | gh secret set APT_SIGNING_PRIVATE_KEY --repo LoglensAI/LogLens-AI
@@ -79,7 +87,7 @@ rather than replacing their trusted key silently.
 ## First publish of v1.0.0
 
 After this workflow is committed to main, the cloud domain is active and
-all variables and secrets are set:
+all required secrets are set:
 
 ```bash
 gh workflow run publish-apt-r2.yml --ref main -f version=1.0.0 --repo LoglensAI/LogLens-AI
