@@ -200,17 +200,6 @@ jobs:
       ref: ${{ needs.prepare.outputs.tag }}
     secrets: inherit
 
-  publish-apt:
-    needs: [prepare, build-linux]
-    permissions:
-      contents: write # reusable installer upload; other channel jobs restrict to read
-    uses: ./.github/workflows/release-channels.yml
-    with:
-      channel: cloudsmith
-      version: ${{ needs.prepare.outputs.version }}
-      ref: ${{ needs.prepare.outputs.tag }}
-    secrets: inherit
-
   verify-draft-assets:
     needs: [prepare, build-linux, build-macos, build-windows, attach-installers]
     permissions:
@@ -278,6 +267,18 @@ jobs:
         run: |
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           echo "::notice::Published ${TAG}."
+
+  # APT is an independent, opt-in distribution channel; never a gate to
+  # publishing PyPI or the GitHub Release.
+  publish-apt-r2:
+    needs: [prepare, publish]
+    if: vars.R2_APT_AUTO_PUBLISH == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-apt-r2.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
 
   # These manifests point at GitHub release downloads, which are not public
   # while the release is a draft. Never upgrade either tap to a broken URL.

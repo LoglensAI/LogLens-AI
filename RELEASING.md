@@ -50,10 +50,11 @@ step only starts if the previous one succeeded:
 | Job | What it does | Guards |
 |---|---|---|
 | `prepare` | Bumps `_version.py`, regenerates `CHANGELOG.md`, commits, tags `vX.Y.Z`, pushes with `RELEASE_KEY`, creates a **draft** GitHub Release. The tag also starts **Publish Docker image** | Must run on `main`; CI must be green on the commit (override: `skip_ci_check`); the new tag must not exist; the version must not already be on PyPI |
-| `binaries` | Calls `release-binaries.yml`: builds Linux / macOS arm64 / Windows (zip + MSI) / .deb, smoke-tests each binary (Windows also through `install.ps1`), attaches them and `install.sh` / `install.ps1` to the draft, pushes .deb to Cloudsmith, updates the Homebrew tap and Scoop bucket | Any failed build stops the release before PyPI |
+| `binaries` | Calls `release-binaries.yml`: builds Linux / macOS arm64 / Windows (zip + MSI) / .deb, smoke-tests each binary (Windows also through `install.ps1`), attaches them and `install.sh` / `install.ps1` to the draft | Any failed build stops the release before PyPI |
 | `pypi-files` | Calls `publish-pypi.yml` for the same tag: builds, checks and signs the wheel and the source archive | Nothing is uploaded yet |
 | `pypi` | Uploads them | PyPI only accepts this workflow in the environment `pypi`; skips files already uploaded |
 | `publish` | Takes the release out of draft and marks it latest | Only after binaries and PyPI succeeded, so `/releases/latest` never points at a release without assets |
+| `publish-apt-r2` | Optionally publishes the existing signed APT repository to R2 after the GitHub release is public | Opt-in: `R2_APT_AUTO_PUBLISH=true`; independent of the public release gate |
 | `verify` | Runs `scripts/verify_release.sh X.Y.Z --pypi --installers` | Fails unless tag == `_version.py` == PyPI latest == every asset present and downloadable via `/releases/latest/download/` |
 
 Expected assets on every release:
@@ -141,6 +142,8 @@ its row to `INSTALL.md` and `README.md`:
 | Windows | `winget install LoglensAI.LogLens` |
 | Windows | `scoop bucket add loglens https://github.com/LoglensAI/scoop-bucket`, then `scoop install loglens` |
 
-APT works through Cloudsmith with the secret `CLOUDSMITH_API_KEY`; check it with
-`curl -1sLf 'https://dl.cloudsmith.io/public/loglensai/loglensai-363o/setup.deb.sh' | sudo -E bash && sudo apt install loglens`. DNF and YUM are not
-possible yet, because the pipeline builds no `.rpm`.
+APT distribution uses a separate signed repository on Cloudflare R2; see
+[APT repository setup and recovery](docs/APT_R2.md). Cloudsmith publication
+has been removed from both native and full release workflows. Existing GitHub
+Release .deb assets remain available. DNF and YUM are not advertised because
+the pipeline builds no `.rpm` yet.

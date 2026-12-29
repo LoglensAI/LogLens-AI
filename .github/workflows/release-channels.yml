@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       channel:
-        description: "installers, cloudsmith, homebrew or scoop"
+        description: "installers, homebrew or scoop"
         type: string
         required: true
       version:
@@ -14,8 +14,6 @@ on:
         type: string
         default: ""
     secrets:
-      CLOUDSMITH_API_KEY:
-        required: false
       TAP_TOKEN:
         required: false
 
@@ -65,48 +63,12 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
-          case "$CHANNEL" in cloudsmith|homebrew|scoop) ;; *) echo "::error::Unknown release channel"; exit 1;; esac
+          case "$CHANNEL" in homebrew|scoop) ;; *) echo "::error::Unknown release channel"; exit 1;; esac
           source_version="$(python3 -c "import runpy; print(runpy.run_path('src/loglens/_version.py')['__version__'])")"
           V="${IN_VERSION:-$source_version}"
           V="${V#v}"
           [[ "$V" == "$source_version" && "$V" =~ ^[0-9][0-9A-Za-z.+~-]*$ ]] || { echo "::error::Release version mismatch"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"
-
-      - name: Download Linux build artifacts
-        if: inputs.channel == 'cloudsmith'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: loglens-linux-x86_64
-          path: dist/
-
-      - name: Check Linux package and Cloudsmith credentials
-        if: inputs.channel == 'cloudsmith'
-        env:
-          V: ${{ steps.ver.outputs.version }}
-          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
-        run: |
-          set -euo pipefail
-          [ -s "dist/loglens_${V}_amd64.deb" ] || { echo "::error::Required Debian package is missing or empty"; exit 1; }
-          [ -n "$CLOUDSMITH_API_KEY" ] || { echo "::error::CLOUDSMITH_API_KEY secret is not set"; exit 1; }
-
-      - name: Install Cloudsmith CLI
-        if: inputs.channel == 'cloudsmith'
-        run: pipx install cloudsmith-cli
-
-      - name: Push Linux packages to Cloudsmith
-        if: inputs.channel == 'cloudsmith'
-        env:
-          V: ${{ steps.ver.outputs.version }}
-          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
-        run: |
-          set -euo pipefail
-          # --republish supports recovery of the same unchanged release tag.
-          cloudsmith push deb --republish loglensai/loglensai-363o/any-distro/any-version "dist/loglens_${V}_amd64.deb"
-          shopt -s nullglob
-          for f in dist/loglens-*.x86_64.rpm; do
-            [ -s "$f" ] || { echo "::error::Empty RPM: $f"; exit 1; }
-            cloudsmith push rpm --republish loglensai/loglensai-363o/any-distro/any-version "$f"
-          done
 
       - name: Download public assets and update Homebrew
         if: inputs.channel == 'homebrew' && env.TAP_TOKEN != ''

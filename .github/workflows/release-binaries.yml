@@ -69,18 +69,6 @@ jobs:
       version: ${{ inputs.version || '' }}
       ref: ${{ inputs.ref || '' }}
 
-  publish-apt:
-    needs: build-linux
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: write # reusable installer upload; other channel jobs restrict to read
-    uses: ./.github/workflows/release-channels.yml
-    with:
-      channel: cloudsmith
-      version: ${{ inputs.version || '' }}
-      ref: ${{ inputs.ref || '' }}
-    secrets: inherit
-
   update-homebrew:
     needs: [build-linux, build-macos]
     if: github.event_name == 'release'
