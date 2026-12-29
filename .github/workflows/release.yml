@@ -8,6 +8,11 @@ on:
         default: patch
         type: choice
         options: [patch, minor, major]
+      resume_tag:
+        description: "Resume an existing draft (e.g. v1.0.0); leave blank for a new release."
+        required: false
+        type: string
+        default: ""
       skip_ci_check:
         description: "Release even if CI on this commit is not green (emergencies only)"
         required: false
@@ -63,15 +68,47 @@ jobs:
           python-version: "3.12"
 
       - name: Install tooling
+        if: inputs.resume_tag == ''
         run: pip install --require-hashes -r ci/requirements/release.txt
 
-      - name: Bump version
+      - name: Resolve new or existing release version
         id: bump
+        env:
+          RESUME_TAG: ${{ inputs.resume_tag }}
+          BUMP: ${{ inputs.bump }}
         run: |
-          hatch version ${{ inputs.bump }}
-          echo "new=$(hatch version)" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [ -z "$RESUME_TAG" ]; then
+            hatch version "$BUMP"
+            echo "new=$(hatch version)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Resume only a real, existing draft whose source version agrees.
+          # No version bump, force-push, tag rewrite or new release is allowed.
+          V="${RESUME_TAG#v}"
+          if [[ ! "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Resume requires a version such as v1.0.0."
+            exit 1
+          fi
+          TAG="v$V"
+          git rev-parse --verify "refs/tags/$TAG^{commit}" >/dev/null
+          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" HEAD
+          source_version="$(git show "refs/tags/$TAG:src/loglens/_version.py" | python -c 'import re,sys; print(re.search(r"__version__\s*=\s*[\x22\x27]([^\x22\x27]+)", sys.stdin.read()).group(1))')"
+          if [ "$source_version" != "$V" ]; then
+            echo "::error::Tag and source version do not agree."
+            exit 1
+          fi
+          draft="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id")"
+          if [[ ! "$draft" =~ ^[0-9]+$ ]]; then
+            echo "::error::An existing draft release is required to resume $TAG."
+            exit 1
+          fi
+          echo "Resuming $TAG (draft $draft), without modifying it."
+          echo "new=$V" >> "$GITHUB_OUTPUT"
 
       - name: Guard - version not already released
+        if: inputs.resume_tag == ''
         env:
           NEW: ${{ steps.bump.outputs.new }}
         run: |
@@ -85,6 +122,7 @@ jobs:
           echo "v${NEW} is free on GitHub and PyPI."
 
       - name: Update changelog + release notes
+        if: inputs.resume_tag == ''
         env:
           NEW: ${{ steps.bump.outputs.new }}
         run: |
@@ -92,6 +130,7 @@ jobs:
           git cliff --unreleased --tag "v${NEW}" --strip header -o RELEASE_NOTES.md
 
       - name: Commit, tag, push
+        if: inputs.resume_tag == ''
         env:
           NEW: ${{ steps.bump.outputs.new }}
         run: |
@@ -103,6 +142,7 @@ jobs:
           git push --atomic origin HEAD:main "refs/tags/v${NEW}"
 
       - name: Create draft GitHub Release
+        if: inputs.resume_tag == ''
         env:
           NEW: ${{ steps.bump.outputs.new }}
         run: |
@@ -123,8 +163,33 @@ jobs:
       publish: true
     secrets: inherit
 
-  pypi-files:
+  verify-draft-assets:
     needs: [prepare, binaries]
+    permissions:
+      contents: write # drafts require a token with repository push access
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      V: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Require every nonempty installer asset before publishing
+        run: |
+          set -euo pipefail
+          id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id")"
+          [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::Draft release not found."; exit 1; }
+          assets="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets" | jq -s 'add // []')"
+          for name in loglens-linux-x86_64.tar.gz loglens-macos-arm64.tar.gz \
+                      loglens-windows-x86_64.zip loglens-windows-x86_64.msi \
+                      "loglens_${V}_amd64.deb" install.sh install.ps1; do
+            if ! jq -e --arg name "$name" 'any(.name == $name and .size > 0 and .state == "uploaded")' <<< "$assets" >/dev/null; then
+              echo "::error::Missing or empty asset: $name"
+              exit 1
+            fi
+          done
+
+  pypi-files:
+    needs: [prepare, verify-draft-assets]
     permissions: # what publish-pypi.yml asks for
       contents: read
       id-token: write

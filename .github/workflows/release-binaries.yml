@@ -70,17 +70,15 @@ jobs:
         id: ver
         shell: bash
         run: |
-          # Source of truth is src/loglens/_version.py, so the .deb version always
-          # matches what `loglens version` reports. A tag or manual input overrides it.
-          V="$IN_VERSION"
-          [ -z "$V" ] && V="${GITHUB_REF_NAME#v}"
-          case "$V" in ""|refs/*|main|master)
-            V="$(python -c "import runpy; print(runpy.run_path('src/loglens/_version.py')['__version__'])")"
-          ;; esac
-          # Strip any leading 'v' — .deb/.rpm versions must start with a digit, and
-          # the MSI/WiX ProductVersion must be numeric. A tag or manual input may
-          # carry it (e.g. 'v0.13.1'); the package version is always '0.13.1'.
+          # Always derive the default version from the checked-out source. Ref
+          # and version inputs must never relabel a different source version.
+          source_version="$(python -c "import runpy; print(runpy.run_path('src/loglens/_version.py')['__version__'])")"
+          V="${IN_VERSION:-$source_version}"
           V="${V#v}"
+          if [ "$V" != "$source_version" ]; then
+            echo "::error::Requested version '$V' does not match source '$source_version'."
+            exit 1
+          fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "Building LogLens $V"
 
@@ -89,7 +87,7 @@ jobs:
         run: |
           # Written into the binary so `loglens version --json` reports real values.
           printf 'COMMIT = "%s"\nBUILD_DATE = "%s"\n' \
-            "${GITHUB_SHA:0:12}" "$(date -u +%Y-%m-%d)" > src/loglens/_build.py
+            "$(git rev-parse --short=12 HEAD)" "$(date -u +%Y-%m-%d)" > src/loglens/_build.py
           cat src/loglens/_build.py
 
       - name: Install build deps
@@ -171,26 +169,34 @@ jobs:
           bash packaging/linux/build_deb.sh "${{ steps.ver.outputs.version }}" dist amd64
           # (optional) also build an .rpm here with alien/nfpm if desired.
 
+      - name: Validate exact release assets
+        id: assets
+        env:
+          ASSET: ${{ matrix.asset }}
+          V: ${{ steps.ver.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          files="$(python _wf/scripts/release_assets.py "$RUNNER_OS" "$ASSET" "$V")"
+          {
+            echo "files<<RELEASE_ASSETS_EOF"
+            printf '%s\n' "$files"
+            echo "RELEASE_ASSETS_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.asset }}
-          path: |
-            ${{ matrix.asset }}.tar.gz
-            ${{ matrix.asset }}.zip
-            ${{ matrix.asset }}.msi
-            loglens_*_amd64.deb
-          if-no-files-found: ignore
+          path: ${{ steps.assets.outputs.files }}
+          if-no-files-found: error
 
       - name: Attach to GitHub Release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
-          files: |
-            ${{ matrix.asset }}.tar.gz
-            ${{ matrix.asset }}.zip
-            ${{ matrix.asset }}.msi
-            loglens_*_amd64.deb
+          files: ${{ steps.assets.outputs.files }}
+          fail_on_unmatched_files: true
 
       - name: Attach to GitHub Release (manual dispatch)
         # A manual "Run workflow" is not a `release` event, so the step above is
@@ -203,23 +209,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ steps.ver.outputs.version }}
+          ASSET_FILES: ${{ steps.assets.outputs.files }}
         shell: bash
         run: |
+          set -euo pipefail
           tag="v${V}"
           # List via REST (includes drafts) so we upload to release.yml's draft
           # instead of creating a second release for the same tag.
           existing="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
-            --jq ".[] | select(.tag_name == \"${tag}\") | .id" | head -1)"
+            --jq ".[] | select(.tag_name == \"${tag}\") | .id")"
           if [ -z "$existing" ]; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
               --title "$tag" \
               --notes "Automated build from a manual workflow_dispatch run."
           fi
-          shopt -s nullglob
-          files=( "${{ matrix.asset }}.tar.gz" "${{ matrix.asset }}.zip" "${{ matrix.asset }}.msi" loglens_*_amd64.deb )
-          if [ ${#files[@]} -gt 0 ]; then
-            gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          fi
+          # Bash 3.2 on macOS has no mapfile. Read the validated newline list
+          # into an array; do not pass nonexistent cross-platform paths to gh.
+          files=()
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            [ -s "$file" ] || { echo "::error::Missing asset $file"; exit 1; }
+            files+=("$file")
+          done <<< "$ASSET_FILES"
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::No release assets"; exit 1; }
+          gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
   # --------------------------------------------------------------------------- #
   publish-apt:

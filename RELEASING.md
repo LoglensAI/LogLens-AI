@@ -91,10 +91,16 @@ It prints `OK` / `MISSING` per item and exits non-zero if anything is missing.
 
 ## Recovery
 
-- **A job after `prepare` failed** (build, PyPI, publish, verify): fix the cause
-  (for code fixes, push to `main` first), then open the same run and click
-  **Re-run failed jobs**. The tag and draft already exist, uploads use
-  `--clobber`, and PyPI uploads use `--skip-existing`, so re-runs are safe.
+- **A job after `prepare` failed** (build, PyPI, publish): keep the tag and
+  draft. Fix the workflow or packaging cause on `main` and wait for green CI. Then run
+  **Actions > Release > Run workflow**, select `main` and set
+  `resume_tag` to the existing draft version (e.g. `v1.0.0`). Leave
+  `skip_ci_check` unchecked. The bump option is ignored when resuming;
+  this rebuilds the existing tag rather than creating or rewriting a tag. The
+  draft must exist, and its source version must match the tag. The original
+  failed run uses its original workflow revision, so re-running it would not
+  pick up workflow fixes. After publication, a verify failure should be
+  investigated with `scripts/verify_release.sh` rather than resuming a public release.
 - **An existing release is missing assets** (e.g. the verify step or the
   script reports `MISSING`): run **Actions > release-binaries > Run workflow**
   from `main` with `ref` set to the release tag (e.g. `v0.13.1`). It builds that
