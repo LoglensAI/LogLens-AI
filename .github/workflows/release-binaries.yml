@@ -177,7 +177,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          files="$(python _wf/scripts/release_assets.py "$RUNNER_OS" "$ASSET" "$V")"
+          # Windows Python writes CRLF to its output pipe. Normalize the
+          # validated filenames before exposing them to other Actions steps.
+          files="$(python _wf/scripts/release_assets.py "$RUNNER_OS" "$ASSET" "$V" | tr -d '\r')"
           {
             echo "files<<RELEASE_ASSETS_EOF"
             printf '%s\n' "$files"
@@ -227,6 +229,8 @@ jobs:
           # into an array; do not pass nonexistent cross-platform paths to gh.
           files=()
           while IFS= read -r file; do
+            # The runner may still use CRLF for multiline step outputs.
+            file="${file%$'\r'}"
             [ -n "$file" ] || continue
             [ -s "$file" ] || { echo "::error::Missing asset $file"; exit 1; }
             files+=("$file")
