@@ -268,6 +268,69 @@ def test_blocked_external_probe_cannot_delay_critical_heartbeat(state, monkeypat
         stop.set()
         t.join(3)
         store.close()
+    assert not t.is_alive()
+
+
+def test_late_probe_does_not_reopen_closed_metrics_store(state, monkeypatch):
+    file = state / "rules.toml"
+    file.write_text(
+        '[[alert]]\nname="Heartbeat"\napp="checkout"\nwhen="heartbeat(checkout_ok) missing for 30s"\nseverity="critical"\n[[check]]\nurl="http://site"\n'
+    )
+    store = MetricsStore(state / "m.db")
+    logs = LogStore(state / "logs")
+    entered, release, finished, delivered, stop = (threading.Event() for _ in range(5))
+    writes = []
+
+    def blocked(_):
+        entered.set()
+        assert release.wait(15)
+        return [("check_up", {}, time.time(), 1.0)]
+
+    monkeypatch.setattr(watching, "ask", blocked)
+    w = Watching(
+        store, logs, file, lambda *_: delivered.set(), durable=True, critical_apps=["checkout"]
+    )
+    monkeypatch.setattr(w._host, "samples", lambda: [])
+    append = store.append
+
+    def tracked(samples):
+        writes.append(True)
+        return append(samples)
+
+    monkeypatch.setattr(store, "append", tracked)
+    measure_loop = w._measure_loop
+
+    def tracked_loop(*args):
+        try:
+            measure_loop(*args)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(w, "_measure_loop", tracked_loop)
+    t = threading.Thread(target=w.run, args=(stop, 0.1), daemon=True)
+    t.start()
+    try:
+        assert entered.wait(5)
+        assert delivered.wait(5)
+        stop.set()
+        t.join(3)
+        assert not t.is_alive(), "shutdown must not wait for the external probe"
+        assert not finished.is_set()
+        store.close()
+        # Windows requires all SQLite handles to be released before rename.
+        moved = state / "closed.db"
+        store.path.rename(moved)
+        release.set()
+        assert finished.wait(5)
+        assert not writes, "late probe results must not reopen the database"
+        assert not store.path.exists()
+        moved.rename(store.path)
+    finally:
+        stop.set()
+        release.set()
+        t.join(5)
+        finished.wait(5)
+        store.close()
 
 
 def test_otlp_packed_scalar_rejected_without_decoder_crash():

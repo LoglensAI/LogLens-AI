@@ -128,6 +128,7 @@ class Watching:
         )
         self._due: dict[tuple, float] = {}
         self._measurement_failure = ""
+        self._measurement_write = threading.Lock()
         self._host = Host()
 
     @staticmethod
@@ -256,7 +257,9 @@ class Watching:
             self.outbox.configure(list(senders.values()))
         self._note(f"{self.file}: {len(rules.alerts)} alerts are in use now.")
 
-    def _measure(self, pool: ThreadPoolExecutor | None = None) -> None:
+    def _measure(
+        self, pool: ThreadPoolExecutor | None = None, *, stop: threading.Event | None = None
+    ) -> None:
         now = time.time()
         found: list[Sample] = self._host.samples()
         # Distinct checks may probe the same URL with different expected
@@ -273,11 +276,17 @@ class Watching:
                 self._due[key] = now + c.every - 1
         for some in pool.map(ask, due) if pool is not None else map(ask, due):
             found += some
-        try:
-            self.store.append(found)
-        except sqlite3.Error as exc:
-            if not reason(exc):  # a full disk is told once, by the collector
-                raise
+        # External probes can finish after shutdown. Never reopen the store
+        # with their late samples. Drain only the actual database write, not
+        # a network-bound probe, when the critical evaluator exits.
+        with self._measurement_write:
+            if stop is not None and stop.is_set():
+                return
+            try:
+                self.store.append(found)
+            except sqlite3.Error as exc:
+                if not reason(exc):  # a full disk is told once, by the collector
+                    raise
 
     def _evaluate(self) -> None:
         self.reload()
@@ -288,17 +297,20 @@ class Watching:
             if before.get(name) != why:
                 self._note(f'The alert "{name}" can\'t be asked: {why}')
 
-    def step(self, pool: ThreadPoolExecutor | None = None) -> None:
+    def step(
+        self, pool: ThreadPoolExecutor | None = None, *, stop: threading.Event | None = None
+    ) -> None:
         """Synchronous measurement/evaluation for callers and ordinary mode."""
         self.reload()
-        self._measure(pool)
-        self._evaluate()
+        self._measure(pool, stop=stop)
+        if stop is None or not stop.is_set():
+            self._evaluate()
 
     def _measure_loop(self, stop: threading.Event, every: float) -> None:
         with ThreadPoolExecutor(4, thread_name_prefix="loglens-check") as pool:
             while not stop.is_set():
                 try:
-                    self._measure(pool)
+                    self._measure(pool, stop=stop)
                     self._measurement_failure = ""
                 except Exception:  # noqa: BLE001 — next probe round can recover
                     self._measurement_failure = "external or host measurement failed"
@@ -316,19 +328,26 @@ class Watching:
                 name="loglens-measurements",
                 daemon=True,
             ).start()
-            while not stop.is_set():
-                try:
-                    self._evaluate()
-                    self._failure = ""
-                except Exception:  # noqa: BLE001 — next round can recover
-                    self._failure = "alert rule evaluation or durable acceptance failed"
-                    logger.exception("looking at the alert rules failed")
-                stop.wait(every)
+            try:
+                while not stop.is_set():
+                    try:
+                        self._evaluate()
+                        self._failure = ""
+                    except Exception:  # noqa: BLE001 — next round can recover
+                        self._failure = "alert rule evaluation or durable acceptance failed"
+                        logger.exception("looking at the alert rules failed")
+                    stop.wait(every)
+            finally:
+                stop.set()
+                # Once this barrier returns, no measurement worker can touch
+                # the metrics store. A blocked probe may finish later.
+                with self._measurement_write:
+                    pass
             return
         with ThreadPoolExecutor(4, thread_name_prefix="loglens-check") as pool:
             while not stop.is_set():
                 try:
-                    self.step(pool)
+                    self.step(pool, stop=stop)
                     self._failure = ""
                 except Exception:  # noqa: BLE001 — the next round may work
                     self._failure = "alert rule evaluation or durable acceptance failed"
