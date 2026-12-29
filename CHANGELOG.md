@@ -3,6 +3,196 @@
 All notable changes to LogLens AI are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## [1.0.0] - 2026-12-29
+
+### Bug Fixes
+- Fixed custom resource not found (159bb96)
+- Add the missing script of the review page (b6c1e99)
+- Search without a word, and context in loglens errors (763a534)
+- Remove the packages with known vulnerabilities from the tools (4114b84)
+- Brew install gives a command that starts; one script for Homebrew, Scoop and winget (7d3bab7)
+- LogLens on Windows (bf9e44e)
+- Describe every target so make help lists them; add lint and fmt rules (d6244b6)
+- Show tail -F rotation notices as file events, not log lines (8191759)
+- Handle input with no word tokens; report the real slice error instead of guessing OOM (a4821b3)
+- Report the last line before a quiet period without waiting for the next line (cef936b)
+- Print the summary on SIGTERM; stop the watched command's whole process group (dd5892a)
+- Escape log text in Rich output; clip long messages in watch (de309a0)
+- Read command output in chunks; cap lines at 1 MiB instead of hanging (5deaf8f)
+- Reject invalid enum and time option values with a usage error (3675ec1)
+- Bundled model only on BGL/HPC logs; INFO filter keeps rate/param/session findings (56cd8c2)
+- Judge bursts per minute against each message's own history (7a7d3de)
+- Stage 1 P0 — worker-independent results, 3.6x faster exact mode, GitHub Action injection, parameter-detector false positives (18cec68)
+- Resolve partially-done issues (fixes #5, fixes #11, fixes #16, fixes #17, fixes #18, fixes #19, fixes #20) (024b12b)
+- Resolve parallel scan type mismatch (e872753)
+- Gh templates, release-attach-on-dispatch, install.ps1 lint, RELEASING, env-caps, model-mismatch warning (5963593)
+- Make explain a standalone boolean flag (8a3f627)
+- Clarify positional source support in analyze (8a7b505)
+- Terminate Windows process trees (f10bec4)
+- Add native Windows support for watch (37c0a7f)
+- Add python -m loglens entry point (e7884a5)
+- Windows installer falls back to PyPI; correct PyPI name to loglensai (cf42f7b)
+- Windows installer falls back to PyPI; correct PyPI name to loglensai (064edc4)
+
+### CI/Build
+- Publish the Docker image to GitHub Packages too (55a6244)
+- Installers without the neural model, 44 MB instead of 1.2 GB (da44e6f)
+- Publish to PyPI without a stored password (f3434ed)
+- Verify Windows process tree cleanup (6656742)
+- Trigger workflow on feature branch (a3d01da)
+- Strip 'v' from package version; Intel macOS non-blocking (5bc5f6d)
+- Strip 'v' from package version; Intel macOS non-blocking (553ae60)
+- Strip 'v' from package version; Intel macOS non-blocking (78e0916)
+
+### Chores
+- The owner may push to main; everybody else needs his approval (d8be0f2)
+- The good Dependabot updates in one go; config reports typing mistakes (f32e70e)
+- Update pytest requirement from >=8.0.0 to >=9.2.0 (7e9a6c1)
+- Update aiofiles requirement from >=23.0.0 to >=25.1.0 (25d98d3)
+- Update platformdirs requirement from >=4.0.0 to >=4.12.4 (ab181ae)
+- Bump vscode-languageclient in /editors/vscode (75dca41)
+- Update import-linter requirement from >=2.0 to >=2.15 (32c7ce7)
+- Update scikit-learn requirement (dcde622)
+- Bump the actions group with 14 updates (89fc3f9)
+- Clean up Windows watch PR (63ef985)
+
+### Documentation
+- Label throughput by mode, add measured worker matrix; fix make test on paths with spaces (34f3516)
+- Drop stale 0.8339 threshold from reproduce steps; turbo re-measured 0.946 (55349ab)
+- Add issue forms and a PR template (5d66ca0)
+
+### Features
+- A public review page, and reviews without a GitHub account (d7eaa5c)
+- Live detection that is right more often, with trained models and version comparison (e83a9ac)
+- Ready for companies: agent, log store, trained models, source-available license (b46073e)
+- Version 1 (30bc6d0)
+
+### Other
+- Removed traffic badge (41f37bd)
+- Fixed windows checks (e9dbc78)
+- Added repo visitors in readme.md (9935da0)
+- Updated documentation (8993d81)
+- Worked on bgl data pull integrity (08158bb)
+- Merge pull request #57 from LoglensAI/engine
+
+added security checks and increasedperformance (05ebceb)
+- Fixed consistency and type issues (4c83bf6)
+- Added codwQL security fix (4b4e7cd)
+- Windows test cases pass fix (c06420c)
+- Added security checks and increasedperformance (d3a05bd)
+- Merge pull request #56 from LoglensAI/engine
+
+Find outages that no line calls an error, and stay up when the disk i… (759f320)
+- License hardening (bfc0706)
+- Bug fixes (70ffad3)
+- Find outages that no line calls an error, and stay up when the disk is full (e71582c)
+- Merge pull request #55 from LoglensAI/engine
+
+Engine (0cef7e6)
+- Take broken input without an internal error, and let an Intel Mac stand in (8d0802a)
+- Find file names in log lines without a pattern that CodeQL doubts (d88a84f)
+- Do not hang up on a gRPC sender that still speaks & Tests on macOS no longer depend on one kind of Mac & A second server as a backup, and every line is looked at under load (9fe66fa)
+- OpenTelemetry over gRPC, one alert for one crash, faster under load (49547ea)
+- Fix what the first full run on Windows and macOS found (c672810)
+- Run Windows and macOS tests in pull requests (8eab56c)
+- Find more on 49 log formats, hold more load, move the VS Code extension and the Grafana app out (15f0ec5)
+- Grafana app, alert rules, file and line of errors, stronger detection (807e869)
+- Improve detection engine added auto training (dff9257)
+- Tested in a real Kubernetes, one-key teaching, training that proves its effect (adb82d2)
+- Merge pull request #54 from LoglensAI/engine
+
+Stronger detection, reads JSON logs properly, learns without labels, … (321e17b)
+- Stronger detection, reads JSON logs properly, learns without labels, several times faster (c7c2840)
+- Merge pull request #53 from LoglensAI/stable
+
+Stable (3b0b28f)
+- Applied codeql fixes (d6f0829)
+- Extension test: wait until the simulated page has loaded (120c3eb)
+- VS Code: a demo without any setup, and a side bar with nothing in the way (0dd8a03)
+- VS Code: one window for all tools, Premium on every page; package fixes (37298d9)
+- Replay debugger, live app, load checks, and fixes from a full check (63a4b0c)
+- Added issue template and fezture request forms (db44d81)
+- Merge pull request #50 from LoglensAI/fix-alerts
+
+fix: remove the packages with known vulnerabilities from the tools (9d4d2dc)
+- Merge pull request #49 from LoglensAI/updates
+
+chore: the good Dependabot updates in one go; config reports typing mistakes (6b492c0)
+- Merge pull request #48 from LoglensAI/trusted-publishing
+
+ci: publish to PyPI without a stored password (0b6bc08)
+- Merge pull request #47 from LoglensAI/feature/run-blame
+
+Adde rules to protect loglensai (21a77cd)
+- Added repo protection (33c5528)
+- Added name product scanning pipeline (6d09654)
+- Adde rules to protect loglensai (e15c403)
+- Merge pull request #38 from LoglensAI/feature/run-blame
+
+Feature/run blame (fd70b80)
+- Fixed codeql error (39ba252)
+- Merge branch 'main' into feature/run-blame (2172334)
+- Merge pull request #30 from LoglensAI/dependabot/pip/pytest-gte-9.2.0
+
+chore(deps-dev): update pytest requirement from >=8.0.0 to >=9.2.0 (b992d6f)
+- Merge pull request #31 from LoglensAI/dependabot/pip/aiofiles-gte-25.1.0
+
+chore(deps): update aiofiles requirement from >=23.0.0 to >=25.1.0 (a39e3ab)
+- Merge pull request #33 from LoglensAI/dependabot/pip/platformdirs-gte-4.12.4
+
+chore(deps): update platformdirs requirement from >=4.0.0 to >=4.12.4 (cd79092)
+- Merge pull request #34 from LoglensAI/dependabot/npm_and_yarn/editors/vscode/vscode-languageclient-12.0.0
+
+chore(deps): bump vscode-languageclient from 9.0.1 to 12.0.0 in /editors/vscode (8ef84be)
+- Merge pull request #35 from LoglensAI/dependabot/pip/import-linter-gte-2.15
+
+chore(deps-dev): update import-linter requirement from >=2.0 to >=2.15 (97411d5)
+- Merge pull request #36 from LoglensAI/dependabot/pip/scikit-learn-gte-1.7.2-and-lt-2.0
+
+chore(deps): update scikit-learn requirement from <2.0,>=1.4 to >=1.7.2,<2.0 (4b4bb10)
+- Merge pull request #37 from LoglensAI/dependabot/github_actions/actions-41d13684bc
+
+chore(deps): bump the actions group with 14 updates (bf8b086)
+- Merge pull request #29 from LoglensAI/feature/run-blame
+
+Feature/run blame (22d062e)
+- Updated documentation (1b8e085)
+- Fixed the ci run issue (244d273)
+- Added mcp integration and seam (383db3c)
+- Added blame verict run command (dacfec5)
+- Added loglens bugs patch (8da6c5c)
+- Remove whitespace-only line left after docstring cleanup (9bfbc11)
+- Added bug fixes and increased test coverage acorss services (5cdf013)
+- Fixed testcli (1aee2ec)
+- Merge pull request #27 from sayandebnath-creator/fix/explain-boolean-flag
+
+fix: make explain a standalone boolean flag (c5a71bd)
+- Merge branch 'main' into fix/explain-boolean-flag (2b1fbb0)
+- Merge pull request #25 from qiaobochi040726-source/20261106-explain-flag
+
+Make analyze --explain a boolean flag, add --explain-top (3e06d0f)
+- Make analyze --explain a boolean flag, add --explain-top (97b79af)
+- Merge pull request #26 from sayandebnath-creator/fix/analyze-positional-source
+
+fix: clarify positional source support in analyze (1feb156)
+- Merge pull request #22 from sayandebnath-creator/fix/native-windows-watch
+
+fix: add native Windows support for watch (c8847cb)
+- Format ingestion, transport and SDK tests (27b112b)
+- Merge pull request #23 from Rustaman1280/fix/python-module-entrypoint
+
+Fix `python -m loglens` entry point (25c46e9)
+- Merge pull request #24 from qiaobochi040726-source/20261105-analyze-positional-path
+
+analyze: accept the log path positionally (683964a)
+- Accept the log path positionally (b917e8c)
+- Ruff --fix + format (fix consistency gate) (8517a83)
+- Ruff format transport.py (d2f1889)
+- Fixed the GROQ key issue (6121e88)
+
+### Testing
+- Work in a folder with a space in its name (a20e3e5)
+
 ## [0.13.1] - 2026-10-09
 
 ### Other
