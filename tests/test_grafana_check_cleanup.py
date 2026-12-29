@@ -43,7 +43,7 @@ fi
         """
 case "${@: -1}" in
   */healthz) [ -f "$STARTED" ] ;;
-  */api/health) echo '{}' ;;
+  */api/health) echo '{"database":"ok"}' ;;
   */v1/lines*) echo '{"accepted":61}' ;;
   */api/dashboards/*) echo '{"title":"LogLens"}' ;;
   */loki/api/v1/query_range*)
@@ -70,6 +70,7 @@ exec "$REAL_RM" "$@"
         STOPPED=str(stopped),
         REAL_RM=real_rm,
         FAILED=str(int(failed)),
+        LOGLENS_GRAFANA_CHECK_TIMEOUT_SECONDS="5",
     )
     script = Path(__file__).resolve().parents[1] / "scripts" / "grafana_check.sh"
     result = subprocess.run(
