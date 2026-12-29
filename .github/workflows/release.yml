@@ -152,19 +152,67 @@ jobs:
             --title "v${NEW}" \
             --notes-file RELEASE_NOTES.md
 
-  binaries:
+  # Each channel starts as soon as its own prerequisite succeeds.
+  build-linux:
+    name: Build linux-x86_64
     needs: prepare
     permissions:
       contents: write
-    uses: ./.github/workflows/release-binaries.yml
+    uses: ./.github/workflows/release-native.yml
     with:
+      runner: ubuntu-22.04
+      asset: loglens-linux-x86_64
       version: ${{ needs.prepare.outputs.version }}
       ref: ${{ needs.prepare.outputs.tag }}
-      publish: true
+
+  build-macos:
+    name: Build macos-arm64
+    needs: prepare
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-native.yml
+    with:
+      runner: macos-15
+      asset: loglens-macos-arm64
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.tag }}
+
+  build-windows:
+    name: Build windows-x86_64
+    needs: prepare
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-native.yml
+    with:
+      runner: windows-latest
+      asset: loglens-windows-x86_64
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.tag }}
+
+  attach-installers:
+    needs: prepare
+    permissions:
+      contents: write # reusable installer upload; other channel jobs restrict to read
+    uses: ./.github/workflows/release-channels.yml
+    with:
+      channel: installers
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
+
+  publish-apt:
+    needs: [prepare, build-linux]
+    permissions:
+      contents: write # reusable installer upload; other channel jobs restrict to read
+    uses: ./.github/workflows/release-channels.yml
+    with:
+      channel: cloudsmith
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.tag }}
     secrets: inherit
 
   verify-draft-assets:
-    needs: [prepare, binaries]
+    needs: [prepare, build-linux, build-macos, build-windows, attach-installers]
     permissions:
       contents: write # drafts require a token with repository push access
     runs-on: ubuntu-latest
@@ -189,7 +237,7 @@ jobs:
           done
 
   pypi-files:
-    needs: [prepare, verify-draft-assets]
+    needs: prepare
     permissions: # what publish-pypi.yml asks for
       contents: read
       id-token: write
@@ -218,7 +266,7 @@ jobs:
           skip-existing: true # so that a run that stopped halfway can be repeated
 
   publish:
-    needs: [prepare, pypi]
+    needs: [prepare, pypi, verify-draft-assets]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -230,6 +278,30 @@ jobs:
         run: |
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           echo "::notice::Published ${TAG}."
+
+  # These manifests point at GitHub release downloads, which are not public
+  # while the release is a draft. Never upgrade either tap to a broken URL.
+  update-homebrew:
+    needs: [prepare, publish]
+    permissions:
+      contents: write # reusable installer upload; other channel jobs restrict to read
+    uses: ./.github/workflows/release-channels.yml
+    with:
+      channel: homebrew
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
+
+  update-scoop:
+    needs: [prepare, publish]
+    permissions:
+      contents: write # reusable installer upload; other channel jobs restrict to read
+    uses: ./.github/workflows/release-channels.yml
+    with:
+      channel: scoop
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
 
   verify:
     needs: [prepare, publish]

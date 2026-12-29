@@ -1,0 +1,178 @@
+name: Publish a release channel
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: "installers, cloudsmith, homebrew or scoop"
+        type: string
+        required: true
+      version:
+        type: string
+        default: ""
+      ref:
+        type: string
+        default: ""
+    secrets:
+      CLOUDSMITH_API_KEY:
+        required: false
+      TAP_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  IN_VERSION: ${{ inputs.version }}
+
+jobs:
+  attach-installers:
+    if: inputs.channel == 'installers'
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || '' }}
+      - name: Attach install.sh + install.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_version="$(python3 -c "import runpy; print(runpy.run_path('src/loglens/_version.py')['__version__'])")"
+          V="${IN_VERSION:-$source_version}"
+          V="${V#v}"
+          [[ "$V" == "$source_version" ]] || { echo "::error::Installer version mismatch"; exit 1; }
+          gh release upload "v$V" scripts/install.sh scripts/install.ps1 \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+  distribute:
+    if: inputs.channel != 'installers'
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    env:
+      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: Validate channel and source version
+        id: ver
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in cloudsmith|homebrew|scoop) ;; *) echo "::error::Unknown release channel"; exit 1;; esac
+          source_version="$(python3 -c "import runpy; print(runpy.run_path('src/loglens/_version.py')['__version__'])")"
+          V="${IN_VERSION:-$source_version}"
+          V="${V#v}"
+          [[ "$V" == "$source_version" && "$V" =~ ^[0-9][0-9A-Za-z.+~-]*$ ]] || { echo "::error::Release version mismatch"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Download Linux build artifacts
+        if: inputs.channel == 'cloudsmith'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: loglens-linux-x86_64
+          path: dist/
+
+      - name: Check Linux package and Cloudsmith credentials
+        if: inputs.channel == 'cloudsmith'
+        env:
+          V: ${{ steps.ver.outputs.version }}
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
+        run: |
+          set -euo pipefail
+          [ -s "dist/loglens_${V}_amd64.deb" ] || { echo "::error::Required Debian package is missing or empty"; exit 1; }
+          [ -n "$CLOUDSMITH_API_KEY" ] || { echo "::error::CLOUDSMITH_API_KEY secret is not set"; exit 1; }
+
+      - name: Install Cloudsmith CLI
+        if: inputs.channel == 'cloudsmith'
+        run: pipx install cloudsmith-cli
+
+      - name: Push Linux packages to Cloudsmith
+        if: inputs.channel == 'cloudsmith'
+        env:
+          V: ${{ steps.ver.outputs.version }}
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
+        run: |
+          set -euo pipefail
+          # --republish supports recovery of the same unchanged release tag.
+          cloudsmith push deb --republish loglensai/loglensai-363o/any-distro/any-version "dist/loglens_${V}_amd64.deb"
+          shopt -s nullglob
+          for f in dist/loglens-*.x86_64.rpm; do
+            [ -s "$f" ] || { echo "::error::Empty RPM: $f"; exit 1; }
+            cloudsmith push rpm --republish loglensai/loglensai-363o/any-distro/any-version "$f"
+          done
+
+      - name: Download public assets and update Homebrew
+        if: inputs.channel == 'homebrew' && env.TAP_TOKEN != ''
+        env:
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The formula supports Linux x86_64 as well as macOS arm64.
+          # Fetch anonymously: an authenticated download could hide a private draft.
+          mkdir -p assets
+          for name in loglens-macos-arm64.tar.gz loglens-linux-x86_64.tar.gz; do
+            curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 5 \
+              --connect-timeout 10 --max-time 180 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/$name" -o "assets/$name"
+            [ -s "assets/$name" ] || { echo "::error::Empty public asset: $name"; exit 1; }
+          done
+          ARM64="$(sha256sum assets/loglens-macos-arm64.tar.gz | cut -d' ' -f1)"
+          LINUX="$(sha256sum assets/loglens-linux-x86_64.tar.gz | cut -d' ' -f1)"
+          git config --global user.name "loglens-release-bot"
+          git config --global user.email "release-bot@loglensai.com"
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/LoglensAI/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          sed -e "s|^  version .*|  version \"$V\"|" \
+              -e "s|/download/v[0-9][^/]*/|/download/v$V/|g" \
+              -e "s|REPLACED_BY_CI_ARM64|$ARM64|" \
+              -e "s|REPLACED_BY_CI_LINUX|$LINUX|" \
+              packaging/homebrew/loglens.rb > tap/Formula/loglens.rb
+          grep -Fq "sha256 \"$ARM64\"" tap/Formula/loglens.rb
+          grep -Fq "sha256 \"$LINUX\"" tap/Formula/loglens.rb
+          ( cd tap
+            git add Formula/loglens.rb
+            if ! git diff --cached --quiet; then
+              git commit -m "loglens $V"
+              git push
+            fi
+          )
+
+      - name: Download public asset and update Scoop
+        if: inputs.channel == 'scoop' && env.TAP_TOKEN != ''
+        env:
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          name=loglens-windows-x86_64.zip
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 5 \
+            --connect-timeout 10 --max-time 180 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/$name" -o "$name"
+          [ -s "$name" ] || { echo "::error::Empty public asset: $name"; exit 1; }
+          WIN="$(sha256sum "$name" | cut -d' ' -f1)"
+          git config --global user.name "loglens-release-bot"
+          git config --global user.email "release-bot@loglensai.com"
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/LoglensAI/scoop-bucket.git" bucket
+          sed -e "s|\"version\": *\"[^\"]*\"|\"version\": \"$V\"|" \
+              -e "s|/download/v[0-9][^/]*/|/download/v$V/|g" \
+              -e "s|REPLACED_BY_CI_WIN64|$WIN|" \
+              packaging/scoop/loglens.json > bucket/loglens.json
+          jq -e --arg version "$V" --arg hash "$WIN" \
+            '.version == $version and .architecture."64bit".hash == $hash' bucket/loglens.json >/dev/null
+          ( cd bucket
+            git add loglens.json
+            if ! git diff --cached --quiet; then
+              git commit -m "loglens $V"
+              git push
+            fi
+          )
+
+      - name: Report unconfigured tap
+        if: (inputs.channel == 'homebrew' || inputs.channel == 'scoop') && env.TAP_TOKEN == ''
+        run: echo "::notice::TAP_TOKEN is not configured; tap update skipped."

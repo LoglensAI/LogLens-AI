@@ -22,7 +22,7 @@ on:
         type: string
         required: true
       publish:
-        description: "Run the release-only jobs (taps, installer scripts)."
+        description: "Attach installer scripts for an already-prepared release."
         type: boolean
         default: false
 
@@ -35,397 +35,86 @@ env:
   IN_REF: ${{ inputs.ref }}
 
 jobs:
-  # --------------------------------------------------------------------------- #
-  build:
+  # Native builds have separate job IDs: one unavailable runner is not a prerequisite of another.
+  build-linux:
+    name: Build linux-x86_64
     permissions:
-      contents: write # the files of the release
-    name: build (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: linux-x86_64,  os: ubuntu-22.04,  asset: loglens-linux-x86_64 }
-          - { name: macos-arm64,   os: macos-15,      asset: loglens-macos-arm64 }
-          - { name: windows-x86_64, os: windows-latest, asset: loglens-windows-x86_64 }
-          # Native macOS builds require Apple Silicon; Intel users need a Linux VM/container.
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || '' }}
+      contents: write
+    uses: ./.github/workflows/release-native.yml
+    with:
+      runner: ubuntu-22.04
+      asset: loglens-linux-x86_64
+      version: ${{ inputs.version || '' }}
+      ref: ${{ inputs.ref || '' }}
 
-      # The installer users run is always main's scripts/install.ps1, so smoke-test
-      # that one (from this workflow's commit), even when building an older tag.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: _wf
-          sparse-checkout: scripts
+  build-macos:
+    name: Build macos-arm64
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-native.yml
+    with:
+      runner: macos-15
+      asset: loglens-macos-arm64
+      version: ${{ inputs.version || '' }}
+      ref: ${{ inputs.ref || '' }}
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
+  build-windows:
+    name: Build windows-x86_64
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-native.yml
+    with:
+      runner: windows-latest
+      asset: loglens-windows-x86_64
+      version: ${{ inputs.version || '' }}
+      ref: ${{ inputs.ref || '' }}
 
-      - name: Resolve version
-        id: ver
-        shell: bash
-        run: |
-          # Always derive the default version from the checked-out source. Ref
-          # and version inputs must never relabel a different source version.
-          source_version="$(python -c "import runpy; print(runpy.run_path('src/loglens/_version.py')['__version__'])")"
-          V="${IN_VERSION:-$source_version}"
-          V="${V#v}"
-          if [ "$V" != "$source_version" ]; then
-            echo "::error::Requested version '$V' does not match source '$source_version'."
-            exit 1
-          fi
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "Building LogLens $V"
-
-      - name: Bake build provenance (commit + date)
-        shell: bash
-        run: |
-          # Written into the binary so `loglens version --json` reports real values.
-          printf 'COMMIT = "%s"\nBUILD_DATE = "%s"\n' \
-            "$(git rev-parse --short=12 HEAD)" "$(date -u +%Y-%m-%d)" > src/loglens/_build.py
-          cat src/loglens/_build.py
-
-      - name: Install build deps
-        shell: bash
-        run: |
-          if [ ! -f ci/requirements/release.txt ]; then
-            echo "::error::Release ref lacks a hash-locked dependency manifest; refusing an unpinned build."
-            exit 1
-          fi
-          pip install --require-hashes -r ci/requirements/release.txt
-          python -m build --wheel --no-isolation --outdir wheel .
-          pip install --no-deps wheel/*.whl
-
-      - name: Build binary (PyInstaller)
-        shell: bash
-        run: pyinstaller packaging/pyinstaller/loglens.spec --noconfirm
-
-      - name: Smoke test
-        shell: bash
-        run: |
-          P=./dist/loglens/loglens
-          "$P" version
-          "$P" analyze demo_incident.log --format json > found.json
-          python -c 'import json; n = json.load(open("found.json"))["anomaly_count"]; print(n, "found"); assert n'
-          # The neural model must not slip in again: it makes the download ten times larger.
-          MB=$(du -sm dist/loglens | cut -f1)
-          echo "$MB MB on disk"
-          if [ "$MB" -gt 500 ]; then echo "::error::$MB MB: something large was added to the program"; exit 1; fi
-
-      - name: Package (tar.gz / zip)
-        shell: bash
-        run: |
-          cd dist
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            7z a -tzip "../${{ matrix.asset }}.zip" loglens >/dev/null
-          else
-            tar -czf "../${{ matrix.asset }}.tar.gz" loglens
-          fi
-
-      - name: Smoke test install.ps1 with the built zip (Windows only)
-        # Installs the zip we just packaged through the real installer script, then
-        # runs the installed binary, so a broken installer or archive layout fails
-        # the release build instead of reaching users.
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'loglens-install-test'
-          ./_wf/scripts/install.ps1 -ZipPath "${{ matrix.asset }}.zip" -InstallDir $dir
-          $out = & (Join-Path $dir 'loglens.exe') version
-          if ($LASTEXITCODE -ne 0) { throw "installed loglens.exe version exited $LASTEXITCODE" }
-          Write-Host $out
-          if ($out -notmatch 'LogLens AI version ${{ steps.ver.outputs.version }}') {
-            throw "installed binary reports '$out', expected version ${{ steps.ver.outputs.version }}"
-          }
-
-      - name: Build MSI (Windows only)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          # Build a machine-wide MSI from the PyInstaller onedir (dist\loglens\**).
-          # Pin to WiX v5 — v7 requires accepting the Open Source Maintenance Fee
-          # (OSMF) EULA (error WIX7015), which can't be accepted non-interactively
-          # in CI. v5.0.2 is the last stable release without that gate (v6 is only
-          # a prerelease) and builds this .wxs (v4 schema) unchanged.
-          dotnet tool install --global wix --version 5.0.2 >/dev/null 2>&1 \
-            || dotnet tool update --global wix --version 5.0.2
-          export PATH="$PATH:$HOME/.dotnet/tools"
-          wix --version
-          wix build packaging/windows/loglens.wxs \
-            -arch x64 \
-            -d Version="${{ steps.ver.outputs.version }}" \
-            -o "${{ matrix.asset }}.msi"
-          ls -lh "${{ matrix.asset }}.msi"
-
-      - name: Build .deb + .rpm (Linux only)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          bash packaging/linux/build_deb.sh "${{ steps.ver.outputs.version }}" dist amd64
-          # (optional) also build an .rpm here with alien/nfpm if desired.
-
-      - name: Validate exact release assets
-        id: assets
-        env:
-          ASSET: ${{ matrix.asset }}
-          V: ${{ steps.ver.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Windows Python writes CRLF to its output pipe. Normalize the
-          # validated filenames before exposing them to other Actions steps.
-          files="$(python _wf/scripts/release_assets.py "$RUNNER_OS" "$ASSET" "$V" | tr -d '\r')"
-          {
-            echo "files<<RELEASE_ASSETS_EOF"
-            printf '%s\n' "$files"
-            echo "RELEASE_ASSETS_EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.asset }}
-          path: ${{ steps.assets.outputs.files }}
-          if-no-files-found: error
-
-      - name: Attach to GitHub Release
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
-        with:
-          files: ${{ steps.assets.outputs.files }}
-          fail_on_unmatched_files: true
-
-      - name: Attach to GitHub Release (manual dispatch)
-        # A manual "Run workflow" is not a `release` event, so the step above is
-        # skipped and the built binaries would only live as workflow artifacts —
-        # which means `/releases/latest/download/<asset>` 404s and the one-line
-        # installers fail. Here we ensure a release exists for this version and
-        # upload the assets to it, so a manual run produces an installable release.
-        # Also used when called from release.yml (uploads to its draft release).
-        if: github.event_name != 'release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          V: ${{ steps.ver.outputs.version }}
-          ASSET_FILES: ${{ steps.assets.outputs.files }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="v${V}"
-          # List via REST (includes drafts) so we upload to release.yml's draft
-          # instead of creating a second release for the same tag.
-          existing="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
-            --jq ".[] | select(.tag_name == \"${tag}\") | .id")"
-          if [ -z "$existing" ]; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
-              --title "$tag" \
-              --notes "Automated build from a manual workflow_dispatch run."
-          fi
-          # Bash 3.2 on macOS has no mapfile. Read the validated newline list
-          # into an array; do not pass nonexistent cross-platform paths to gh.
-          files=()
-          while IFS= read -r file; do
-            # The runner may still use CRLF for multiline step outputs.
-            file="${file%$'\r'}"
-            [ -n "$file" ] || continue
-            [ -s "$file" ] || { echo "::error::Missing asset $file"; exit 1; }
-            files+=("$file")
-          done <<< "$ASSET_FILES"
-          [ "${#files[@]}" -gt 0 ] || { echo "::error::No release assets"; exit 1; }
-          gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-
-  # --------------------------------------------------------------------------- #
   publish-apt:
-    name: publish .deb + .rpm to Cloudsmith
-    needs: build
-    # Runs on a real release, and also on a manual dispatch so you can test the
-    # Cloudsmith push without cutting a release or bumping the version. Skips if
-    # the Cloudsmith key isn't set (checked in the push step).
+    needs: build-linux
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-22.04
-    # Cloudsmith hosts the apt/yum repos, signs packages server-side, and handles
-    # large files + bandwidth — so no reprepro / GPG-in-CI / gh-pages needed.
-    env:
-      CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
-    steps:
-      - name: Resolve version
-        id: ver
-        run: |
-          V="$IN_VERSION"
-          [ -z "$V" ] && V="${GITHUB_REF_NAME#v}"
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-
-      - name: Download packages from the release
-        if: github.event_name == 'release'
-        run: |
-          gh release download "v${{ steps.ver.outputs.version }}" \
-            --repo "${{ github.repository }}" \
-            --pattern 'loglens_*_amd64.deb' --dir dist || true
-          gh release download "v${{ steps.ver.outputs.version }}" \
-            --repo "${{ github.repository }}" \
-            --pattern 'loglens-*.x86_64.rpm' --dir dist || true
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-      - name: Download packages from build artifacts
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: _artifacts
-
-      - name: Collect packages into dist/
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          mkdir -p dist
-          find _artifacts -name '*.deb' -exec cp {} dist/ \; 2>/dev/null || true
-          find _artifacts -name '*.rpm' -exec cp {} dist/ \; 2>/dev/null || true
-
-      - name: List packages to publish
-        run: ls -lh dist || echo "no dist/ — nothing to publish"
-
-      - name: Check Cloudsmith key is set
-        run: |
-          if [ -z "$CLOUDSMITH_API_KEY" ]; then
-            echo "::error::CLOUDSMITH_API_KEY secret is not set — add it in repo settings."
-            exit 1
-          fi
-
-      - name: Install Cloudsmith CLI
-        run: pipx install cloudsmith-cli
-
-      - name: Push to Cloudsmith
-        run: |
-          # nullglob: an unmatched pattern (e.g. no .rpm yet) expands to nothing,
-          # so the loop is skipped cleanly instead of leaving a non-zero status.
-          shopt -s nullglob
-          # 'any-distro/any-version' makes one package serve every Debian/Ubuntu (deb)
-          # or RHEL/Fedora (rpm) release.
-          # --republish: re-pushing the same version overwrites it instead of
-          # erroring (safe for re-runs; real upgrades still need a version bump).
-          pushed=0
-          for f in dist/loglens_*_amd64.deb; do
-            cloudsmith push deb --republish loglensai/loglensai-363o/any-distro/any-version "$f"
-            pushed=1
-          done
-          for f in dist/loglens-*.x86_64.rpm; do
-            cloudsmith push rpm --republish loglensai/loglensai-363o/any-distro/any-version "$f"
-            pushed=1
-          done
-          if [ "$pushed" = "0" ]; then
-            echo "::warning::No .deb/.rpm found in dist/ — nothing pushed to Cloudsmith."
-          fi
-
-  # --------------------------------------------------------------------------- #
-  update-taps:
     permissions:
-      contents: write # the files of the release
-    name: update Homebrew tap + Scoop bucket
-    needs: build
-    if: github.event_name == 'release' || inputs.publish
-    runs-on: ubuntu-22.04
-    # `secrets` can't be used directly in an `if:` expression, so expose it as an
-    # env var here and gate the step on that instead.
-    env:
-      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || '' }}
+      contents: write # reusable installer upload; other channel jobs restrict to read
+    uses: ./.github/workflows/release-channels.yml
+    with:
+      channel: cloudsmith
+      version: ${{ inputs.version || '' }}
+      ref: ${{ inputs.ref || '' }}
+    secrets: inherit
 
-      - name: Resolve version
-        id: ver
-        run: |
-          V="$IN_VERSION"
-          [ -z "$V" ] && V="${GITHUB_REF_NAME#v}"
-          echo "version=$V" >> "$GITHUB_OUTPUT"
+  update-homebrew:
+    needs: [build-linux, build-macos]
+    if: github.event_name == 'release'
+    permissions:
+      contents: write # reusable installer upload; other channel jobs restrict to read
+    uses: ./.github/workflows/release-channels.yml
+    with:
+      channel: homebrew
+      version: ${{ inputs.version || '' }}
+      ref: ${{ inputs.ref || '' }}
+    secrets: inherit
 
-      - name: Compute asset checksums
-        id: sums
-        run: |
-          V="${{ steps.ver.outputs.version }}"
-          # Native macOS is Apple Silicon only.
-          for a in loglens-macos-arm64.tar.gz \
-                   loglens-linux-x86_64.tar.gz loglens-windows-x86_64.zip; do
-            gh release download "v$V" --pattern "$a" --dir a || true
-          done
-          sha() { [ -f "a/$1" ] && sha256sum "a/$1" | cut -d' ' -f1 || echo ""; }
-          {
-            echo "arm64=$(sha loglens-macos-arm64.tar.gz)"
-            echo "linux=$(sha loglens-linux-x86_64.tar.gz)"
-            echo "win=$(sha loglens-windows-x86_64.zip)"
-          } >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ github.token }}
+  update-scoop:
+    needs: build-windows
+    if: github.event_name == 'release'
+    permissions:
+      contents: write # reusable installer upload; other channel jobs restrict to read
+    uses: ./.github/workflows/release-channels.yml
+    with:
+      channel: scoop
+      version: ${{ inputs.version || '' }}
+      ref: ${{ inputs.ref || '' }}
+    secrets: inherit
 
-      - name: Update Homebrew tap + Scoop bucket
-        if: ${{ env.TAP_TOKEN != '' }}
-        env:
-          V: ${{ steps.ver.outputs.version }}
-          ARM64: ${{ steps.sums.outputs.arm64 }}
-          LINUX: ${{ steps.sums.outputs.linux }}
-          WIN: ${{ steps.sums.outputs.win }}
-        run: |
-          set -euo pipefail
-          git config --global user.name  "loglens-release-bot"
-          git config --global user.email "release-bot@loglensai.com"
-
-          # --- Homebrew tap: LoglensAI/homebrew-tap (Formula/loglens.rb) --------
-          if git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/LoglensAI/homebrew-tap.git" tap 2>/dev/null; then
-            mkdir -p tap/Formula
-            sed -e "s|^  version .*|  version \"${V}\"|" \
-                -e "s|/download/v[0-9][^/]*/|/download/v${V}/|g" \
-                -e "s|REPLACED_BY_CI_ARM64|${ARM64}|" \
-                -e "s|REPLACED_BY_CI_LINUX|${LINUX}|" \
-                packaging/homebrew/loglens.rb > tap/Formula/loglens.rb
-            ( cd tap
-              git add Formula/loglens.rb
-              git commit -m "loglens ${V}" || { echo "no formula change"; exit 0; }
-              git push )
-            echo "Homebrew tap updated to ${V}."
-          else
-            echo "::warning::Could not clone LoglensAI/homebrew-tap — create it (with Formula/) to enable 'brew install loglensai/tap/loglens'."
-          fi
-
-          # --- Scoop bucket: LoglensAI/scoop-bucket (loglens.json) --------------
-          if git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/LoglensAI/scoop-bucket.git" bucket 2>/dev/null; then
-            sed -e "s|\"version\": *\"[^\"]*\"|\"version\": \"${V}\"|" \
-                -e "s|/download/v[0-9][^/]*/|/download/v${V}/|g" \
-                packaging/scoop/loglens.json > bucket/loglens.json
-            # fill the windows zip hash if the manifest carries a top-level "hash"
-            if grep -q '"hash"' bucket/loglens.json && [ -n "${WIN}" ]; then
-              sed -i "s|\"hash\": *\"[^\"]*\"|\"hash\": \"${WIN}\"|" bucket/loglens.json
-            fi
-            ( cd bucket
-              git add loglens.json
-              git commit -m "loglens ${V}" || { echo "no manifest change"; exit 0; }
-              git push )
-            echo "Scoop bucket updated to ${V}."
-          else
-            echo "::warning::Could not clone LoglensAI/scoop-bucket — create it to enable 'scoop install loglens'."
-          fi
-  # --------------------------------------------------------------------------- #
   attach-installers:
-    permissions:
-      contents: write # the files of the release
-    name: attach install scripts to release
     if: github.event_name == 'release' || inputs.publish
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || '' }}
-      - name: Attach install.sh + install.ps1
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          V="$IN_VERSION"
-          [ -z "$V" ] && V="${GITHUB_REF_NAME#v}"
-          gh release upload "v${V#v}" scripts/install.sh scripts/install.ps1 \
-            --repo "$GITHUB_REPOSITORY" --clobber
+    permissions:
+      contents: write # reusable installer upload; other channel jobs restrict to read
+    uses: ./.github/workflows/release-channels.yml
+    with:
+      channel: installers
+      version: ${{ inputs.version || '' }}
+      ref: ${{ inputs.ref || '' }}
+    secrets: inherit
 
   # --------------------------------------------------------------------------- #
   verify-assets:
@@ -435,7 +124,7 @@ jobs:
     # when a build leg failed (that is exactly the case it must report).
     # When called from release.yml the release is still a draft here; release.yml
     # runs the full check (including PyPI) after publishing it.
-    needs: [build, attach-installers]
+    needs: [build-linux, build-macos, build-windows, attach-installers]
     if: ${{ always() && !inputs.publish }}
     runs-on: ubuntu-22.04
     steps:

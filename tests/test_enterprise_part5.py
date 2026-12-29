@@ -328,7 +328,7 @@ def test_release_never_downgrades_crypto_or_uses_unpinned_fallback():
     assert not (root / "ci/requirements/mac-intel.in").exists()
     assert not (root / "ci/requirements/mac-intel.txt").exists()
     assert "mac-intel" not in (root / ".github/workflows/platforms.yml").read_text()
-    release = (root / ".github/workflows/release-binaries.yml").read_text()
+    release = (root / ".github/workflows/release-native.yml").read_text()
     assert "pip install . pyinstaller" not in release
     assert "pip install --require-hashes -r ci/requirements/release.txt" in release
     assert "FROM ubuntu:24.04@sha256:" in (root / "scripts/server_logs/Dockerfile").read_text()
