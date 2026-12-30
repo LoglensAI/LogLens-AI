@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS builder
 
 ARG INSTALL_DEEP=0
 
@@ -21,7 +21,7 @@ RUN python -m venv /opt/build && /opt/build/bin/pip install --no-cache-dir --req
     pip install --no-cache-dir --no-deps /dist/*.whl && pip uninstall -y pip
 
 
-FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS runtime
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS runtime
 
 LABEL org.opencontainers.image.title="LogLens AI" \
       org.opencontainers.image.description="Self-hosted AI log analyzer: anomaly detection, incident alerts, Docker, Kubernetes, Grafana." \
